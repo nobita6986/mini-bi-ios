@@ -9848,4 +9848,209 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.partnerFinanceContractType, .all)
         XCTAssertEqual(vm.partnerFinanceTransactionPage, 1)
     }
+
+    @MainActor
+    func testSavedLoginAccountsSeparatedBetweenHrpAndPartner() async throws {
+        // 1. Repository isolation, independent 5-account quotas, and cross-bucket delete safety
+        let keychain = KeychainStore(serviceName: "com.aistudio.minibi.savedsep.\(UUID().uuidString)")
+        let repo = MiniBiRepository(httpClient: makeMockHttpClient(), keychain: keychain)
+
+        for idx in 1...6 {
+            repo.saveLoginAccount(
+                identifier: "shared_0\(idx)",
+                password: "hrp_pass_\(idx)",
+                displayName: "HRP User \(idx)",
+                role: "Nhân sự",
+                accountKind: .hrp
+            )
+            repo.saveLoginAccount(
+                identifier: "shared_0\(idx)",
+                password: "vnd_pass_\(idx)",
+                displayName: "Vendor \(idx)",
+                role: "Vendor",
+                accountKind: .partner
+            )
+        }
+
+        let hrpAccounts = repo.getSavedLoginAccounts(accountKind: .hrp)
+        let partnerAccounts = repo.getSavedLoginAccounts(accountKind: .partner)
+        XCTAssertEqual(hrpAccounts.count, 5)
+        XCTAssertEqual(partnerAccounts.count, 5)
+        XCTAssertTrue(hrpAccounts.allSatisfy { $0.accountKind == .hrp && $0.password.hasPrefix("hrp_pass_") })
+        XCTAssertTrue(partnerAccounts.allSatisfy { $0.accountKind == .partner && $0.password.hasPrefix("vnd_pass_") })
+        XCTAssertFalse(hrpAccounts.contains { $0.identifier == "shared_01" })
+        XCTAssertFalse(partnerAccounts.contains { $0.identifier == "shared_01" })
+
+        // Deleting shared_06 from partner must NOT delete shared_06 from HRP
+        repo.removeSavedLoginAccount(identifier: "shared_06", accountKind: .partner)
+        XCTAssertEqual(repo.getSavedLoginAccounts(accountKind: .partner).count, 4)
+        XCTAssertEqual(repo.getSavedLoginAccounts(accountKind: .hrp).count, 5)
+        XCTAssertTrue(repo.getSavedLoginAccounts(accountKind: .hrp).contains { $0.identifier == "shared_06" })
+
+        // Distinct Identifiable IDs across buckets even with matching identifier
+        let hrpSameId = try XCTUnwrap(repo.getSavedLoginAccounts(accountKind: .hrp).first(where: { $0.identifier == "shared_05" }))
+        let partnerSameId = try XCTUnwrap(repo.getSavedLoginAccounts(accountKind: .partner).first(where: { $0.identifier == "shared_05" }))
+        XCTAssertNotEqual(hrpSameId.id, partnerSameId.id)
+        XCTAssertEqual(hrpSameId.id, "hrp::shared_05")
+        XCTAssertEqual(partnerSameId.id, "partner::shared_05")
+
+        // 2. Legacy untagged JSON migration & duplicate cleanup without harming explicit HRP accounts
+        let legacyKeychain = KeychainStore(serviceName: "com.aistudio.minibi.legacysep.\(UUID().uuidString)")
+        let legacyPayload: [[String: Any]] = [
+            ["identifier": "vnd_legacy", "password": "p1", "displayName": "Vendor Cũ", "role": "Vendor", "updatedAtEpochMs": 300],
+            ["identifier": "ctv_legacy", "password": "p2", "displayName": "CTV Cũ", "role": "CTV", "updatedAtEpochMs": 200],
+            ["identifier": "vnd_untagged_nhansu", "password": "p3", "displayName": "Vendor Role Sai", "role": "Nhân sự", "updatedAtEpochMs": 150],
+            ["identifier": "hrp_explicit", "password": "p4", "displayName": "HRP Chính", "role": "Nhân sự", "updatedAtEpochMs": 100, "accountKind": "hrp"]
+        ]
+        legacyKeychain.setData(try JSONSerialization.data(withJSONObject: legacyPayload), forKey: "saved_login_accounts_v1")
+        let legacyRepo = MiniBiRepository(httpClient: makeMockHttpClient(), keychain: legacyKeychain)
+
+        let migratedPartner = legacyRepo.getSavedLoginAccounts(accountKind: .partner)
+        XCTAssertEqual(migratedPartner.map(\.identifier), ["vnd_legacy", "ctv_legacy"])
+        let remainingHrp = legacyRepo.getSavedLoginAccounts(accountKind: .hrp)
+        XCTAssertEqual(remainingHrp.map(\.identifier), ["vnd_untagged_nhansu", "hrp_explicit"])
+
+        // Re-saving vnd_untagged_nhansu as .partner removes the legacy untagged entry from HRP without touching hrp_explicit
+        legacyRepo.saveLoginAccount(
+            identifier: "vnd_untagged_nhansu",
+            password: "p3_new",
+            displayName: "Vendor Mới",
+            role: "Vendor",
+            accountKind: .partner
+        )
+        // Also saving an account with explicit "hrp" kind sharing same id later must remain intact in HRP
+        legacyRepo.saveLoginAccount(
+            identifier: "hrp_explicit",
+            password: "p4",
+            displayName: "HRP Chính",
+            role: "Nhân sự",
+            accountKind: .hrp
+        )
+        legacyRepo.saveLoginAccount(
+            identifier: "hrp_explicit",
+            password: "p4_partner",
+            displayName: "Vendor Same Code",
+            role: "Vendor",
+            accountKind: .partner
+        )
+        let postMigrationHrp = legacyRepo.getSavedLoginAccounts(accountKind: .hrp)
+        XCTAssertEqual(postMigrationHrp.map(\.identifier), ["hrp_explicit"])
+        XCTAssertEqual(postMigrationHrp.first?.password, "p4")
+
+        // 3. ViewModel end-to-end: Login, remember flags, quickLoginWithSavedAccount (login_mode), removeSavedAccount, performLogout
+        var capturedLoginBodies: [[String: Any]] = []
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/auth/login" {
+                var parsedBody: [String: Any] = [:]
+                if let data = req.httpBody,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    parsedBody = json
+                    capturedLoginBodies.append(json)
+                }
+                let loginMode = parsedBody["login_mode"] as? String
+                let email = (parsedBody["email"] as? String) ?? ""
+                if loginMode == "partner" {
+                    let kind = email.uppercased().hasPrefix("CTV") ? "COLLABORATOR" : "VENDOR"
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {"ok":true,"actor":{"app_user_id":"partner-\(email)","username":"\(email)","display_name":"Đối tác \(email)","partner_account":{"partner_kind":"\(kind)","partner_code":"\(email)","account_state":"ACTIVE","must_change_password":false}}}
+                        """
+                    )
+                } else {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {"ok":true,"actor":{"app_user_id":"hrp-\(email)","username":"\(email)","display_name":"Nhân viên \(email)","role":"USER","role_label":"Nhân sự","permissions":["entry_create","attendance_read"],"allowed_worker_tabs":["managed"]}}
+                        """
+                    )
+                }
+            }
+            if path == "/api/auth/logout" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "saved.login.sep", useMockPublicJobsService: true)
+        defer {
+            ctx.cleanup()
+            MockURLProtocol.resetRecordedUrls()
+        }
+        let vm = ctx.viewModel
+
+        XCTAssertEqual(LoginAccountType.hrp.savedAccountKind, .hrp)
+        XCTAssertEqual(LoginAccountType.partner.savedAccountKind, .partner)
+
+        // Login HRP -> stored strictly in savedAccounts (HRP)
+        vm.pendingLoginMode = nil
+        vm.rememberLoginChecked = true
+        vm.loginIdentifierInput = "hrp.user01"
+        vm.loginPasswordInput = "hrpSecret1"
+        await vm.performLogin()
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
+        XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
+        XCTAssertNil(capturedLoginBodies.last?["login_mode"])
+
+        await vm.performLogout()
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.pendingLoginMode)
+        XCTAssertEqual(vm.loginIdentifierInput, "hrp.user01")
+
+        // Login Vendor with rememberPartnerLoginChecked == false -> NOT saved in either bucket
+        vm.pendingLoginMode = "partner"
+        vm.rememberPartnerLoginChecked = false
+        vm.loginIdentifierInput = "VND_TEMP"
+        vm.loginPasswordInput = "tempPass"
+        await vm.performLogin()
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
+        XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
+        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "partner")
+
+        await vm.performLogout()
+        XCTAssertEqual(vm.pendingLoginMode, "partner")
+        XCTAssertEqual(vm.loginIdentifierInput, "")
+
+        // Login Vendor with rememberPartnerLoginChecked == true -> stored strictly in savedPartnerAccounts
+        vm.pendingLoginMode = "partner"
+        vm.rememberPartnerLoginChecked = true
+        vm.loginIdentifierInput = "VND001"
+        vm.loginPasswordInput = "vndSecret1"
+        await vm.performLogin()
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertEqual(vm.savedAccounts(for: .partner).map(\.identifier), ["VND001"])
+        XCTAssertEqual(vm.savedAccounts(for: .partner).first?.role, "Vendor")
+        XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
+
+        await vm.performLogout()
+        XCTAssertEqual(vm.pendingLoginMode, "partner")
+        XCTAssertEqual(vm.loginIdentifierInput, "VND001")
+
+        // Quick-login using saved HRP account from ViewModel -> clears login_mode
+        let savedHrp = try XCTUnwrap(vm.savedAccounts(for: .hrp).first)
+        await vm.quickLoginWithSavedAccount(savedHrp)
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertFalse(vm.currentUser?.isPartner ?? true)
+        XCTAssertNil(capturedLoginBodies.last?["login_mode"])
+        await vm.performLogout()
+
+        // Quick-login using saved Partner account -> sets login_mode = "partner"
+        let savedPartner = try XCTUnwrap(vm.savedAccounts(for: .partner).first)
+        await vm.quickLoginWithSavedAccount(savedPartner)
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertTrue(vm.currentUser?.isVendorPartner ?? false)
+        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "partner")
+        await vm.performLogout()
+
+        // Removing partner saved account does not touch HRP saved account
+        vm.removeSavedAccount(savedPartner)
+        XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
+        XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
+    }
 }

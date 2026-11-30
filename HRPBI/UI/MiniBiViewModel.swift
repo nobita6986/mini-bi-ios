@@ -31,9 +31,20 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var isAuthenticated: Bool = false
     @Published public var currentUser: MiniBiUser?
     @Published public var savedAccounts: [SavedLoginAccount] = []
+    @Published public var savedPartnerAccounts: [SavedLoginAccount] = []
     @Published public var loginIdentifierInput: String = ""
     @Published public var loginPasswordInput: String = ""
     @Published public var rememberLoginChecked: Bool = true
+    @Published public var rememberPartnerLoginChecked: Bool = true
+
+    public func savedAccounts(for accountKind: SavedLoginAccountKind) -> [SavedLoginAccount] {
+        accountKind == .partner ? savedPartnerAccounts : savedAccounts
+    }
+
+    private func reloadSavedLoginAccounts() {
+        savedAccounts = repository.getSavedLoginAccounts(accountKind: .hrp)
+        savedPartnerAccounts = repository.getSavedLoginAccounts(accountKind: .partner)
+    }
     @Published public var isLoggingIn: Bool = false
     @Published public var loginErrorMessage: String?
     /// Login mode selected on the login screen: `nil` = HRP, `"partner"` = Vendor/CTV.
@@ -575,7 +586,7 @@ public final class MiniBiViewModel: ObservableObject {
         self.repository.httpClient.setBaseUrl(resolvedEnv.defaultBaseUrl)
 
         self.selectedTheme = MiniBiThemes.byId(repository.getSelectedThemeId())
-        self.savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
         if let firstAccount = savedAccounts.first {
             self.loginIdentifierInput = firstAccount.identifier
         }
@@ -1033,7 +1044,7 @@ public final class MiniBiViewModel: ObservableObject {
             currentUser = user
         }
         repository.saveResolvedFullName(cleanCandidate, forUserId: user.id, username: user.username)
-        savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
     }
 
     public func refreshTaskReminders() {
@@ -1244,7 +1255,7 @@ public final class MiniBiViewModel: ObservableObject {
     // MARK: - Session Bootstrap, Login & Logout
 
     public func bootstrapSession() async {
-        savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
         guard repository.httpClient.cookieStore.hasSessionCookie() else {
             return
         }
@@ -1282,14 +1293,25 @@ public final class MiniBiViewModel: ObservableObject {
 
         switch result {
         case .success(let user, _):
-            if rememberLoginChecked {
+            let resolvedKind: SavedLoginAccountKind = user.isPartner ? .partner : .hrp
+            let shouldRemember = resolvedKind == .partner ? rememberPartnerLoginChecked : rememberLoginChecked
+            if shouldRemember {
+                let resolvedRoleLabel: String = {
+                    if user.isPartner {
+                        if user.isVendorPartner { return "Vendor" }
+                        if user.isCollaboratorPartner { return "CTV" }
+                        return "Đối tác"
+                    }
+                    return user.roleLabel
+                }()
                 repository.saveLoginAccount(
                     identifier: trimmedId,
                     password: password,
                     displayName: user.fullName,
-                    role: user.roleLabel
+                    role: resolvedRoleLabel,
+                    accountKind: resolvedKind
                 )
-                savedAccounts = repository.getSavedLoginAccounts()
+                reloadSavedLoginAccounts()
             }
             loginPasswordInput = ""
             onAuthenticatedSessionEstablished(user: user)
@@ -1299,15 +1321,20 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func quickLoginWithSavedAccount(_ account: SavedLoginAccount) async {
+        pendingLoginMode = (account.accountKind == .partner) ? "partner" : nil
         loginIdentifierInput = account.identifier
         loginPasswordInput = account.password
-        rememberLoginChecked = true
+        if account.accountKind == .partner {
+            rememberPartnerLoginChecked = true
+        } else {
+            rememberLoginChecked = true
+        }
         await performLogin()
     }
 
     public func removeSavedAccount(_ account: SavedLoginAccount) {
-        repository.removeSavedLoginAccount(identifier: account.identifier)
-        savedAccounts = repository.getSavedLoginAccounts()
+        repository.removeSavedLoginAccount(identifier: account.identifier, accountKind: account.accountKind)
+        reloadSavedLoginAccounts()
     }
 
     private func resetSessionScopedState(clearDraftRows: Bool) {
@@ -1474,7 +1501,7 @@ public final class MiniBiViewModel: ObservableObject {
             }
         }
         currentUser = resolvedUser
-        savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
         selectedWorkerScope = user.isPartner ? "" : (Self.resolveVisibleWorkerTabs(for: user).first?.key ?? "")
         isAuthenticated = true
         closePublicJobDetail()
@@ -1597,6 +1624,7 @@ public final class MiniBiViewModel: ObservableObject {
 
     public func performLogout() async {
         let outgoingUserId = currentUser?.id
+        let outgoingWasPartner = currentUser?.isPartner == true
         sessionGeneration &+= 1
         cancelAllSessionTasks()
         resetPartnerFinanceState()
@@ -1656,7 +1684,9 @@ public final class MiniBiViewModel: ObservableObject {
         isLoadingExplanationInbox = false
         explanationInboxError = nil
         explanationInboxErrorCode = nil
-        savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
+        pendingLoginMode = outgoingWasPartner ? "partner" : nil
+        loginIdentifierInput = (outgoingWasPartner ? savedPartnerAccounts : savedAccounts).first?.identifier ?? ""
     }
 
     // MARK: - Notifications & Deep-Linking
