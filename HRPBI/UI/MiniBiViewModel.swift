@@ -17,6 +17,7 @@ public final class MiniBiViewModel: ObservableObject {
     public let attendanceExplanationService: AttendanceExplanationService
     public let salaryAdvanceService: SalaryAdvanceService
     public let recruitmentPostService: RecruitmentPostService
+    public let publicJobsService: PublicJobsPortalService
     public let taskReminderManager: TaskReminderManager
     private let draftStoreDefaults: UserDefaults
 
@@ -38,6 +39,8 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var pendingLoginMode: String? = nil
 
     // MARK: - Navigation & Global Banner
+    @Published public var unauthenticatedDestination: UnauthenticatedDestination = .publicJobs
+    @Published public var publicJobsPortalTab: PublicJobsPortalSectionTab = .jobs
     @Published public var currentDestination: MiniBiNavDestination = .attendance
     @Published public var selectedPartnerTab: PartnerPortalTab = .recruitment
     @Published public var selectedPartnerAccountSubSection: PartnerAccountSubSection? = nil
@@ -309,6 +312,30 @@ public final class MiniBiViewModel: ObservableObject {
     private var recruitmentPostsFetchGeneration: Int64 = 0
     private var recruitmentPostDetailFetchGeneration: Int64 = 0
 
+    // MARK: - Public Jobs Portal ("Sàn Việc Làm Miền Bắc" — Pre-login & Partner PR #63)
+    @Published public var publicJobs: [PublicJobItem] = []
+    @Published public var publicJobsPagination: PublicJobsPagination? = nil
+    @Published public var publicJobsFacets: PublicJobsFacets? = nil
+    @Published public var publicJobsQuery: PublicJobsQuery = PublicJobsQuery()
+    @Published public var isLoadingPublicJobs: Bool = false
+    @Published public var isLoadingMorePublicJobs: Bool = false
+    @Published public var publicJobsError: String? = nil
+    @Published public var selectedPublicJobSlug: String? = nil
+    @Published public var selectedPublicJobDetail: PublicJobDetailResult? = nil
+    @Published public var isLoadingPublicJobDetail: Bool = false
+    @Published public var publicJobDetailError: String? = nil
+    @Published public var quickApplyTargetJob: PublicJobItem? = nil
+    @Published public var quickApplyApplicantName: String = ""
+    @Published public var quickApplyApplicantPhone: String = ""
+    @Published public var isSubmittingQuickApply: Bool = false
+    @Published public var quickApplyErrorMessage: String? = nil
+    @Published public var quickApplyFieldError: String? = nil
+    @Published public var quickApplyResult: PublicQuickApplyResponse? = nil
+    public private(set) var quickApplyIdempotencyTracker = PublicQuickApplyIdempotencyTracker()
+    private var publicJobsFetchGeneration: Int64 = 0
+    private var publicJobDetailFetchGeneration: Int64 = 0
+    private var quickApplySubmitGeneration: Int64 = 0
+
     // MARK: - Direct Edit ("Sửa trực tiếp") State
     @Published public var directEditWorkerTarget: WorkerItem?
     @Published public var directEditBaselineDetail: WorkerEntryDetail?
@@ -476,7 +503,8 @@ public final class MiniBiViewModel: ObservableObject {
         salaryAdvanceService: SalaryAdvanceService = .shared,
         recruitmentPostService: RecruitmentPostService = .shared,
         taskReminderManager: TaskReminderManager = .shared,
-        draftStoreDefaults: UserDefaults = .standard
+        draftStoreDefaults: UserDefaults = .standard,
+        publicJobsService: PublicJobsPortalService = .shared
     ) {
         self.repository = repository
         self.directEntryService = directEntryService
@@ -488,6 +516,7 @@ public final class MiniBiViewModel: ObservableObject {
         self.attendanceExplanationService = attendanceExplanationService
         self.salaryAdvanceService = salaryAdvanceService
         self.recruitmentPostService = recruitmentPostService
+        self.publicJobsService = publicJobsService
         self.taskReminderManager = taskReminderManager
         self.draftStoreDefaults = draftStoreDefaults
         self.attendanceTimeEvaluation = timeAnchorManager.evaluateAnchor()
@@ -1153,6 +1182,8 @@ public final class MiniBiViewModel: ObservableObject {
         }
         if tab != .recruitment {
             selectedPartnerPublicJobId = nil
+            closePublicJobDetail()
+            closeQuickApply()
         }
         selectedPartnerTab = tab
     }
@@ -1401,6 +1432,9 @@ public final class MiniBiViewModel: ObservableObject {
         savedAccounts = repository.getSavedLoginAccounts()
         selectedWorkerScope = user.isPartner ? "" : (Self.resolveVisibleWorkerTabs(for: user).first?.key ?? "")
         isAuthenticated = true
+        unauthenticatedDestination = .publicJobs
+        closePublicJobDetail()
+        closeQuickApply()
 
         // Partner accounts (Vendor / CTV) go to the Partner Portal; skip all HRP-only loading
         if user.isPartner {
@@ -1528,11 +1562,18 @@ public final class MiniBiViewModel: ObservableObject {
         }
         isAuthenticated = false
         currentUser = nil
+        unauthenticatedDestination = .publicJobs
+        publicJobsPortalTab = .jobs
         hasExplicitDestinationOverride = false
         currentDestination = .attendance
         selectedPartnerTab = .recruitment
         selectedPartnerAccountSubSection = nil
         selectedPartnerPublicJobId = nil
+        closePublicJobDetail()
+        closeQuickApply()
+        quickApplyApplicantName = ""
+        quickApplyApplicantPhone = ""
+        publicJobsError = nil
         resetSessionScopedState(clearDraftRows: true)
         syncBulletinAppBadge()
         await repository.logout()
@@ -6485,5 +6526,235 @@ public final class MiniBiViewModel: ObservableObject {
         recruitmentPostDetailError = nil
         selectedRecruitmentPostDetail = nil
         recruitmentPostDetailBriefId = nil
+    }
+
+    // MARK: - Public Jobs Portal & Quick Apply (`https://vieclammienbac.com.vn` — PR #63)
+
+    public func openLoginFromPublicPortal() {
+        loginErrorMessage = nil
+        unauthenticatedDestination = .login
+    }
+
+    public func backToPublicJobsFromLogin() {
+        loginErrorMessage = nil
+        unauthenticatedDestination = .publicJobs
+    }
+
+    public func selectPublicJobsPortalTab(_ tab: PublicJobsPortalSectionTab) {
+        publicJobsPortalTab = tab
+    }
+
+    public func loadPublicJobs(reset: Bool = true) async {
+        let targetPage: Int
+        if reset {
+            targetPage = 1
+            publicJobsFetchGeneration &+= 1
+            publicJobsQuery.page = 1
+            isLoadingPublicJobs = true
+            isLoadingMorePublicJobs = false
+            publicJobsError = nil
+        } else {
+            guard !isLoadingPublicJobs,
+                  !isLoadingMorePublicJobs,
+                  let currentPagination = publicJobsPagination,
+                  currentPagination.hasMore else {
+                return
+            }
+            targetPage = max(1, currentPagination.page + 1)
+            publicJobsFetchGeneration &+= 1
+            isLoadingMorePublicJobs = true
+            publicJobsError = nil
+        }
+
+        let expectedGen = publicJobsFetchGeneration
+        var requestQuery = publicJobsQuery
+        requestQuery.page = targetPage
+
+        do {
+            let result = try await publicJobsService.fetchJobs(query: requestQuery)
+            guard !Task.isCancelled, publicJobsFetchGeneration == expectedGen else {
+                return
+            }
+            if reset {
+                publicJobs = Self.mergeUniquePublicJobs(current: [], incoming: result.items)
+            } else {
+                publicJobs = Self.mergeUniquePublicJobs(current: publicJobs, incoming: result.items)
+            }
+            publicJobsPagination = result.pagination
+            publicJobsFacets = result.facets
+            publicJobsQuery.page = result.pagination.page
+            publicJobsError = nil
+            isLoadingPublicJobs = false
+            isLoadingMorePublicJobs = false
+        } catch {
+            let isCancelled = (error is CancellationError) || ((error as? URLError)?.code == .cancelled)
+            guard publicJobsFetchGeneration == expectedGen else { return }
+            isLoadingPublicJobs = false
+            isLoadingMorePublicJobs = false
+            if !isCancelled {
+                publicJobsError = (error as? PublicQuickApplyError)?.messageVi
+                    ?? "Không thể tải danh sách việc làm lúc này. Vui lòng thử lại."
+            }
+        }
+    }
+
+    public func loadMorePublicJobs() async {
+        await loadPublicJobs(reset: false)
+    }
+
+    public func clearPublicJobsFilters() async {
+        let preservedPageSize = publicJobsQuery.pageSize
+        publicJobsQuery = PublicJobsQuery(pageSize: preservedPageSize)
+        await loadPublicJobs(reset: true)
+    }
+
+    public func openPublicJobDetail(slug: String) async {
+        let cleanSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSlug.isEmpty else { return }
+
+        publicJobDetailFetchGeneration &+= 1
+        let expectedGen = publicJobDetailFetchGeneration
+        selectedPublicJobSlug = cleanSlug
+        selectedPublicJobDetail = nil
+        publicJobDetailError = nil
+        isLoadingPublicJobDetail = true
+
+        do {
+            let detail = try await publicJobsService.fetchJobDetail(slug: cleanSlug)
+            guard !Task.isCancelled,
+                  publicJobDetailFetchGeneration == expectedGen,
+                  selectedPublicJobSlug == cleanSlug else {
+                return
+            }
+            selectedPublicJobDetail = detail
+            selectedPublicJobSlug = detail.canonicalSlug
+            publicJobDetailError = nil
+            isLoadingPublicJobDetail = false
+        } catch {
+            let isCancelled = (error is CancellationError) || ((error as? URLError)?.code == .cancelled)
+            guard publicJobDetailFetchGeneration == expectedGen else { return }
+            isLoadingPublicJobDetail = false
+            if !isCancelled {
+                publicJobDetailError = (error as? PublicQuickApplyError)?.messageVi
+                    ?? "Không thể tải chi tiết tin tuyển dụng lúc này. Vui lòng thử lại."
+            }
+        }
+    }
+
+    public func closePublicJobDetail() {
+        publicJobDetailFetchGeneration &+= 1
+        selectedPublicJobSlug = nil
+        selectedPublicJobDetail = nil
+        isLoadingPublicJobDetail = false
+        publicJobDetailError = nil
+    }
+
+    public func openQuickApply(for job: PublicJobItem) {
+        quickApplySubmitGeneration &+= 1
+        quickApplyIdempotencyTracker.resetForNewSession()
+        quickApplyTargetJob = job
+        isSubmittingQuickApply = false
+        quickApplyErrorMessage = nil
+        quickApplyFieldError = nil
+        quickApplyResult = nil
+    }
+
+    public func closeQuickApply() {
+        quickApplySubmitGeneration &+= 1
+        quickApplyTargetJob = nil
+        isSubmittingQuickApply = false
+        quickApplyErrorMessage = nil
+        quickApplyFieldError = nil
+        quickApplyResult = nil
+        quickApplyIdempotencyTracker.resetForNewSession()
+    }
+
+    public func resolvedQuickApplyIdempotencyKeyForCurrentDraft() -> String {
+        let targetSlug = quickApplyTargetJob?.publicSlug ?? selectedPublicJobSlug ?? ""
+        return quickApplyIdempotencyTracker.resolveKey(
+            forSlug: targetSlug,
+            name: quickApplyApplicantName,
+            phone: quickApplyApplicantPhone
+        )
+    }
+
+    public func submitQuickApply() async {
+        guard let targetJob = quickApplyTargetJob, !isSubmittingQuickApply else {
+            return
+        }
+
+        quickApplyErrorMessage = nil
+        quickApplyFieldError = nil
+
+        guard let normalizedName = PublicQuickApplyContract.normalizeApplicantName(quickApplyApplicantName) else {
+            quickApplyFieldError = "applicant_name"
+            quickApplyErrorMessage = "Vui lòng nhập họ và tên hợp lệ (từ 2 đến 120 ký tự)."
+            return
+        }
+        guard let normalizedPhone = PublicQuickApplyContract.normalizeVietnamPhone(quickApplyApplicantPhone) else {
+            quickApplyFieldError = "applicant_phone"
+            quickApplyErrorMessage = "Số điện thoại Việt Nam chưa hợp lệ (hỗ trợ đầu số 0 hoặc +84)."
+            return
+        }
+
+        let idempotencyKey = resolvedQuickApplyIdempotencyKeyForCurrentDraft()
+        quickApplySubmitGeneration &+= 1
+        let expectedGen = quickApplySubmitGeneration
+        let targetSlug = targetJob.publicSlug
+
+        isSubmittingQuickApply = true
+        quickApplyResult = nil
+
+        do {
+            let response = try await publicJobsService.submitQuickApply(
+                slug: targetSlug,
+                applicantName: normalizedName,
+                applicantPhone: normalizedPhone,
+                idempotencyKey: idempotencyKey
+            )
+            guard !Task.isCancelled,
+                  quickApplySubmitGeneration == expectedGen,
+                  quickApplyTargetJob?.publicSlug == targetSlug else {
+                return
+            }
+            quickApplyResult = response
+            quickApplyErrorMessage = nil
+            quickApplyFieldError = nil
+            isSubmittingQuickApply = false
+        } catch {
+            let isCancelled = (error is CancellationError) || ((error as? URLError)?.code == .cancelled)
+            guard quickApplySubmitGeneration == expectedGen else { return }
+            isSubmittingQuickApply = false
+            if !isCancelled {
+                if let applyError = error as? PublicQuickApplyError {
+                    quickApplyFieldError = applyError.field
+                    quickApplyErrorMessage = applyError.messageVi
+                } else {
+                    quickApplyFieldError = nil
+                    quickApplyErrorMessage = "Không thể gửi hồ sơ ứng tuyển lúc này. Vui lòng thử lại."
+                }
+            }
+        }
+    }
+
+    private static func mergeUniquePublicJobs(
+        current: [PublicJobItem],
+        incoming: [PublicJobItem]
+    ) -> [PublicJobItem] {
+        var result: [PublicJobItem] = []
+        var indexBySlug: [String: Int] = [:]
+        for item in current {
+            indexBySlug[item.publicSlug] = result.count
+            result.append(item)
+        }
+        for item in incoming {
+            if let existingIdx = indexBySlug[item.publicSlug] {
+                result[existingIdx] = item
+            } else {
+                indexBySlug[item.publicSlug] = result.count
+                result.append(item)
+            }
+        }
+        return result
     }
 }

@@ -44,7 +44,40 @@ public struct LoginScreen: View {
 
             ScrollView {
                 VStack(spacing: 18) {
-                    Spacer(minLength: 28)
+                    Spacer(minLength: 8)
+
+                    HStack {
+                        Button {
+                            KeyboardDismissal.dismiss()
+                            HapticsManager.selection()
+                            viewModel.backToPublicJobsFromLogin()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text("Quay lại")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundColor(SemanticColors.textPrimary)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .background(Color.white.opacity(0.92))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(SemanticColors.borderSubtle.opacity(0.9), lineWidth: 0.8)
+                            )
+                            .shadow(color: Color.black.opacity(0.04), radius: 4, x: 0, y: 1)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(HrpPressableButtonStyle())
+                        .disabled(viewModel.isLoggingIn || viewModel.isBootstrapping)
+                        .accessibilityLabel("Quay lại việc đang tuyển")
+                        .accessibilityIdentifier("login_back_to_public_jobs_button")
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, 18)
 
                     // Brand Header (`HRP BI` or `HRP BI 2`) — Squircle Hero Logo
                     VStack(spacing: 10) {
@@ -381,6 +414,9 @@ public struct LoginScreen: View {
             if let pending = accountPendingDeletion {
                 Text("Tài khoản \(pending.identifier) sẽ được gỡ khỏi danh sách đăng nhập nhanh trên thiết bị này.")
             }
+        }
+        .onAppear {
+            selectedAccountType = (viewModel.pendingLoginMode == "partner") ? .partner : .hrp
         }
     }
 

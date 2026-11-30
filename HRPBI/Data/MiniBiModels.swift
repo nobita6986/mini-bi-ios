@@ -618,6 +618,35 @@ public enum PartnerAccountSubSection: String, CaseIterable, Identifiable, Equata
     }
 }
 
+public enum UnauthenticatedDestination: String, Equatable, Sendable {
+    case publicJobs = "public_jobs"
+    case login = "login"
+}
+
+public enum PublicJobsPortalSectionTab: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case jobs = "jobs"
+    case about = "about"
+    case contact = "contact"
+
+    public var id: String { rawValue }
+
+    public var titleVi: String {
+        switch self {
+        case .jobs: return "Việc đang tuyển"
+        case .about: return "Giới thiệu"
+        case .contact: return "Liên hệ"
+        }
+    }
+
+    public func tabIconName(isSelected: Bool) -> String {
+        switch self {
+        case .jobs: return isSelected ? "briefcase.fill" : "briefcase"
+        case .about: return isSelected ? "info.circle.fill" : "info.circle"
+        case .contact: return isSelected ? "phone.bubble.left.fill" : "phone.bubble.left"
+        }
+    }
+}
+
 // MARK: - Partner Profile (Vendor / CTV)
 
 /// Profile data for a partner account from `GET /api/partner/profile`.

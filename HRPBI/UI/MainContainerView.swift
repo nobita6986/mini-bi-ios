@@ -9,7 +9,7 @@ public struct MainContainerView: View {
     public init() {}
 
     public var body: some View {
-        let authTransitionKey = "\(viewModel.isAuthenticated)-\(viewModel.isBootstrapping)"
+        let authTransitionKey = "\(viewModel.isAuthenticated)-\(viewModel.isBootstrapping)-\(viewModel.unauthenticatedDestination.rawValue)"
 
         Group {
             if viewModel.isAuthenticated {
@@ -22,8 +22,14 @@ public struct MainContainerView: View {
                 )
                 .transition(.opacity)
             } else {
-                LoginScreen(viewModel: viewModel)
-                    .transition(.opacity)
+                switch viewModel.unauthenticatedDestination {
+                case .publicJobs:
+                    PublicJobsPortalScreen(viewModel: viewModel, isEmbeddedInPartnerShell: false)
+                        .transition(.opacity)
+                case .login:
+                    LoginScreen(viewModel: viewModel)
+                        .transition(.opacity)
+                }
             }
         }
         .animation(.easeOut(duration: 0.2), value: authTransitionKey)

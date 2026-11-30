@@ -57,22 +57,15 @@ struct PartnerFinancePlaceholderView: View {
     }
 }
 
-// MARK: - Partner Public Jobs Route (PR #63 / feat/ios-public-jobs-portal Integration Point)
-// Clean route placeholder ready to plug straight into PR #63's Public Jobs 2D flow
-// (`feat/ios-public-jobs-portal`, keyed off `viewModel.selectedPartnerPublicJobId`).
-// SECURITY: Must NEVER call internal `/api/recruitment-posts`.
+// MARK: - Partner Public Jobs Route (PR #63 / feat/ios-public-jobs-portal)
+// Embeds the Public Jobs 2D flow inside the unified HRP Partner shell.
+// SECURITY: Connects exclusively via `PublicJobsPortalService` and NEVER calls `/api/recruitment-posts*`.
 
 struct PartnerPublicJobsRouteView: View {
     @ObservedObject var viewModel: MiniBiViewModel
 
     var body: some View {
-        PartnerStatusPlaceholderCard(
-            theme: viewModel.selectedTheme,
-            iconName: "megaphone.fill",
-            title: "Tin tuyển dụng",
-            message: "Việc đang tuyển công khai (công trình/dự án đang mở tuyển) sẽ hiển thị tại đây khi kết nối cổng công khai.",
-            accessibilityId: "partner_public_jobs_placeholder"
-        )
+        PublicJobsPortalScreen(viewModel: viewModel, isEmbeddedInPartnerShell: true)
     }
 }
 

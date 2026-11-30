@@ -126,6 +126,70 @@ public struct RecruitmentPostCompensationSection: Equatable, Sendable {
     public let ppeProvided: Bool
     public let ppeDetails: String?
     public let otherBenefits: String?
+
+    public init(
+        baseSalaryVnd: String? = nil,
+        baseSalaryConditions: String? = nil,
+        attendanceBonusVnd: String? = nil,
+        attendanceBonusConditions: String? = nil,
+        livingAllowanceVnd: String? = nil,
+        livingAllowanceConditions: String? = nil,
+        seniorityAllowanceVnd: String? = nil,
+        seniorityAllowanceConditions: String? = nil,
+        eyesightAllowanceVnd: String? = nil,
+        eyesightAllowanceConditions: String? = nil,
+        otherAllowanceText: String? = nil,
+        averageIncomeMinVnd: String? = nil,
+        averageIncomeMaxVnd: String? = nil,
+        salaryPaymentSchedule: String? = nil,
+        salaryAdvanceAvailable: Bool = false,
+        salaryAdvanceAmountVnd: String? = nil,
+        salaryAdvanceSchedule: String? = nil,
+        weeklySalaryAvailable: Bool = false,
+        weeklySalaryPaymentSchedule: String? = nil,
+        dayShift8hVnd: String? = nil,
+        dayShift11hVnd: String? = nil,
+        nightShift8hVnd: String? = nil,
+        nightShift11hVnd: String? = nil,
+        sundayDay11hVnd: String? = nil,
+        sundayNight11hVnd: String? = nil,
+        holidayDay11hVnd: String? = nil,
+        holidayNight11hVnd: String? = nil,
+        ppeProvided: Bool = false,
+        ppeDetails: String? = nil,
+        otherBenefits: String? = nil
+    ) {
+        self.baseSalaryVnd = baseSalaryVnd
+        self.baseSalaryConditions = baseSalaryConditions
+        self.attendanceBonusVnd = attendanceBonusVnd
+        self.attendanceBonusConditions = attendanceBonusConditions
+        self.livingAllowanceVnd = livingAllowanceVnd
+        self.livingAllowanceConditions = livingAllowanceConditions
+        self.seniorityAllowanceVnd = seniorityAllowanceVnd
+        self.seniorityAllowanceConditions = seniorityAllowanceConditions
+        self.eyesightAllowanceVnd = eyesightAllowanceVnd
+        self.eyesightAllowanceConditions = eyesightAllowanceConditions
+        self.otherAllowanceText = otherAllowanceText
+        self.averageIncomeMinVnd = averageIncomeMinVnd
+        self.averageIncomeMaxVnd = averageIncomeMaxVnd
+        self.salaryPaymentSchedule = salaryPaymentSchedule
+        self.salaryAdvanceAvailable = salaryAdvanceAvailable
+        self.salaryAdvanceAmountVnd = salaryAdvanceAmountVnd
+        self.salaryAdvanceSchedule = salaryAdvanceSchedule
+        self.weeklySalaryAvailable = weeklySalaryAvailable
+        self.weeklySalaryPaymentSchedule = weeklySalaryPaymentSchedule
+        self.dayShift8hVnd = dayShift8hVnd
+        self.dayShift11hVnd = dayShift11hVnd
+        self.nightShift8hVnd = nightShift8hVnd
+        self.nightShift11hVnd = nightShift11hVnd
+        self.sundayDay11hVnd = sundayDay11hVnd
+        self.sundayNight11hVnd = sundayNight11hVnd
+        self.holidayDay11hVnd = holidayDay11hVnd
+        self.holidayNight11hVnd = holidayNight11hVnd
+        self.ppeProvided = ppeProvided
+        self.ppeDetails = ppeDetails
+        self.otherBenefits = otherBenefits
+    }
 }
 
 public struct RecruitmentPostDocumentsSection: Equatable, Sendable {
@@ -137,6 +201,26 @@ public struct RecruitmentPostDocumentsSection: Equatable, Sendable {
     public let requireSocialInsuranceBook: Bool
     public let requireOtherDocuments: Bool
     public let otherDocumentsText: String?
+
+    public init(
+        requireOriginalCccdAndCopy: Bool = false,
+        requireCertifiedResume: Bool = false,
+        requireHealthCertificateWithin6Months: Bool = false,
+        requirePhoto3x4: Bool = false,
+        requireDegreeOrCertificate: Bool = false,
+        requireSocialInsuranceBook: Bool = false,
+        requireOtherDocuments: Bool = false,
+        otherDocumentsText: String? = nil
+    ) {
+        self.requireOriginalCccdAndCopy = requireOriginalCccdAndCopy
+        self.requireCertifiedResume = requireCertifiedResume
+        self.requireHealthCertificateWithin6Months = requireHealthCertificateWithin6Months
+        self.requirePhoto3x4 = requirePhoto3x4
+        self.requireDegreeOrCertificate = requireDegreeOrCertificate
+        self.requireSocialInsuranceBook = requireSocialInsuranceBook
+        self.requireOtherDocuments = requireOtherDocuments
+        self.otherDocumentsText = otherDocumentsText
+    }
 }
 
 public struct RecruitmentPostAllowedActions: Equatable, Sendable {
@@ -1270,7 +1354,7 @@ public enum RecruitmentPostContract {
         )
     }
 
-    private static func parseCompensationSection(_ obj: [String: Any]) throws -> RecruitmentPostCompensationSection {
+    public static func parseCompensationSection(_ obj: [String: Any]) throws -> RecruitmentPostCompensationSection {
         try requireExactKeys(obj, compensationKeys, label: "compensation")
         let baseSalaryVnd = try requireNullableVndString(obj, "base_salary_vnd")
         let baseSalaryConditions = try requireNullableNonEmptyString(obj, "base_salary_conditions")
@@ -1348,7 +1432,7 @@ public enum RecruitmentPostContract {
         )
     }
 
-    private static func parseDocumentsSection(_ obj: [String: Any]) throws -> RecruitmentPostDocumentsSection {
+    public static func parseDocumentsSection(_ obj: [String: Any]) throws -> RecruitmentPostDocumentsSection {
         try requireExactKeys(obj, documentsKeys, label: "documents")
         let requireOriginalCccdAndCopy = try requireBoolean(obj, "require_original_cccd_and_copy")
         let requireCertifiedResume = try requireBoolean(obj, "require_certified_resume")
@@ -1397,6 +1481,10 @@ public enum RecruitmentPostContract {
             throw RecruitmentPostContractError.invalidContract("Trường \(key) không được rỗng.")
         }
         return trimmed
+    }
+
+    public static func requireOptionalString(_ obj: [String: Any], _ key: String) -> String? {
+        obj.optNullableString(key)
     }
 
     private static func requireNullableNonEmptyString(_ obj: [String: Any], _ key: String) throws -> String? {
