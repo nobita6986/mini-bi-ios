@@ -315,7 +315,8 @@ public final class MiniBiRepository {
                         displayName: cleanName,
                         role: accounts[idx].role,
                         updatedAtEpochMs: accounts[idx].updatedAtEpochMs,
-                        accountKind: .hrp
+                        accountKind: .hrp,
+                        hasExplicitAccountKind: accounts[idx].hasExplicitAccountKind
                     )
                     didChangeAccount = true
                 }
@@ -355,7 +356,8 @@ public final class MiniBiRepository {
                     displayName: item.displayName,
                     role: item.role,
                     updatedAtEpochMs: item.updatedAtEpochMs,
-                    accountKind: accountKind
+                    accountKind: accountKind,
+                    hasExplicitAccountKind: item.hasExplicitAccountKind
                 )
             )
             if normalized.count >= Self.maxSavedAccounts {
@@ -374,9 +376,20 @@ public final class MiniBiRepository {
             rawHrp.filter { $0.accountKind == .hrp },
             enforcingKind: .hrp
         )
+        let promotedPartnerEntries = partnerInHrpBucket.map { item in
+            SavedLoginAccount(
+                identifier: item.identifier,
+                password: item.password,
+                displayName: item.displayName,
+                role: item.role,
+                updatedAtEpochMs: item.updatedAtEpochMs,
+                accountKind: .partner,
+                hasExplicitAccountKind: true
+            )
+        }
         let existingPartner = loadRawSavedLoginAccounts(forKey: Self.keySavedPartnerLoginAccounts)
         let mergedPartner = deduplicateAndCapSavedAccounts(
-            existingPartner + partnerInHrpBucket,
+            existingPartner + promotedPartnerEntries,
             enforcingKind: .partner
         )
 

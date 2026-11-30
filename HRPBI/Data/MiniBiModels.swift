@@ -146,6 +146,7 @@ public struct SavedLoginAccount: Codable, Equatable, Identifiable, Sendable {
     public let role: String
     public let updatedAtEpochMs: Int64
     public let accountKind: SavedLoginAccountKind
+    internal let hasExplicitAccountKind: Bool
 
     private enum CodingKeys: String, CodingKey {
         case identifier
@@ -162,7 +163,8 @@ public struct SavedLoginAccount: Codable, Equatable, Identifiable, Sendable {
         displayName: String = "",
         role: String = "",
         updatedAtEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
-        accountKind: SavedLoginAccountKind = .hrp
+        accountKind: SavedLoginAccountKind = .hrp,
+        hasExplicitAccountKind: Bool = true
     ) {
         self.identifier = identifier
         self.password = password
@@ -170,6 +172,16 @@ public struct SavedLoginAccount: Codable, Equatable, Identifiable, Sendable {
         self.role = role
         self.updatedAtEpochMs = updatedAtEpochMs
         self.accountKind = accountKind
+        self.hasExplicitAccountKind = hasExplicitAccountKind
+    }
+
+    public static func == (lhs: SavedLoginAccount, rhs: SavedLoginAccount) -> Bool {
+        lhs.identifier == rhs.identifier
+            && lhs.password == rhs.password
+            && lhs.displayName == rhs.displayName
+            && lhs.role == rhs.role
+            && lhs.updatedAtEpochMs == rhs.updatedAtEpochMs
+            && lhs.accountKind == rhs.accountKind
     }
 
     public static func inferLegacyAccountKind(role: String) -> SavedLoginAccountKind {
@@ -194,16 +206,28 @@ public struct SavedLoginAccount: Codable, Equatable, Identifiable, Sendable {
         let role = try container.decodeIfPresent(String.self, forKey: .role) ?? ""
         let updatedAtEpochMs = try container.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs)
             ?? Int64(Date().timeIntervalSince1970 * 1000)
-        let decodedKind = try container.decodeIfPresent(SavedLoginAccountKind.self, forKey: .accountKind)
-            ?? Self.inferLegacyAccountKind(role: role)
+        let explicitKind = try container.decodeIfPresent(SavedLoginAccountKind.self, forKey: .accountKind)
         self.init(
             identifier: identifier,
             password: password,
             displayName: displayName,
             role: role,
             updatedAtEpochMs: updatedAtEpochMs,
-            accountKind: decodedKind
+            accountKind: explicitKind ?? Self.inferLegacyAccountKind(role: role),
+            hasExplicitAccountKind: explicitKind != nil
         )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(identifier, forKey: .identifier)
+        try container.encode(password, forKey: .password)
+        try container.encode(displayName, forKey: .displayName)
+        try container.encode(role, forKey: .role)
+        try container.encode(updatedAtEpochMs, forKey: .updatedAtEpochMs)
+        if hasExplicitAccountKind {
+            try container.encode(accountKind, forKey: .accountKind)
+        }
     }
 }
 
