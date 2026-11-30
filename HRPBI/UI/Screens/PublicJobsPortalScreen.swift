@@ -65,22 +65,6 @@ public struct PublicJobsPortalScreen: View {
             PublicJobDetailSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
         }
-        // Feed-level Quick Apply modal sheet (only when detail sheet is not already presenting one)
-        .sheet(
-            isPresented: Binding(
-                get: {
-                    viewModel.selectedPublicJobSlug == nil && viewModel.quickApplyTargetJob != nil
-                },
-                set: { isPresented in
-                    if !isPresented {
-                        viewModel.closeQuickApply()
-                    }
-                }
-            )
-        ) {
-            QuickApplyModalSheet(viewModel: viewModel)
-                .hrpSheetPresentation(detents: [.medium, .large])
-        }
         // Embedded partner info modal (About / Contact)
         .sheet(item: $activeEmbeddedInfoSheet) { sheet in
             NavigationStack {
@@ -305,11 +289,6 @@ public struct PublicJobsPortalScreen: View {
                                         KeyboardDismissal.dismiss()
                                         HapticsManager.selection()
                                         Task { await viewModel.openPublicJobDetail(slug: job.publicSlug) }
-                                    },
-                                    onQuickApply: {
-                                        KeyboardDismissal.dismiss()
-                                        HapticsManager.lightImpact()
-                                        viewModel.openQuickApply(for: job)
                                     }
                                 )
                             }
@@ -789,7 +768,6 @@ private struct PublicJobCardView: View {
     let job: PublicJobItem
     let theme: MiniBiThemePalette
     let onOpenDetail: () -> Void
-    let onQuickApply: () -> Void
 
     var body: some View {
         let baseSalaryDisplay = RecruitmentPostContract.formatVnd(job.compensation.baseSalaryVnd)
@@ -930,42 +908,25 @@ private struct PublicJobCardView: View {
             }
             .buttonStyle(.plain)
 
-            // Action Footer: Chi tiết + Ứng tuyển nhanh
-            HStack(spacing: 10) {
-                Button(action: onOpenDetail) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.caption.weight(.semibold))
-                        Text("Chi tiết")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundColor(theme.primary)
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(theme.primaryLight)
-                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous)
-                            .stroke(theme.primary.opacity(0.25), lineWidth: 0.8)
-                    )
+            // Action Footer: Chi tiết
+            Button(action: onOpenDetail) {
+                HStack(spacing: 5) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.caption.weight(.semibold))
+                    Text("Xem chi tiết")
+                        .font(.subheadline.weight(.semibold))
                 }
-                .buttonStyle(HrpPressableButtonStyle())
-                .accessibilityIdentifier("public_job_detail_btn_\(job.publicSlug)")
-
-                Button(action: onQuickApply) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "paperplane.fill")
-                            .font(.caption.weight(.semibold))
-                        Text("Ứng tuyển nhanh")
-                            .font(.subheadline.weight(.bold))
-                    }
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(theme.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-                }
-                .buttonStyle(HrpPressableButtonStyle())
-                .accessibilityIdentifier("public_job_apply_btn_\(job.publicSlug)")
+                .foregroundColor(theme.primary)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(theme.primaryLight)
+                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous)
+                        .stroke(theme.primary.opacity(0.25), lineWidth: 0.8)
+                )
             }
+            .buttonStyle(HrpPressableButtonStyle())
+            .accessibilityIdentifier("public_job_detail_btn_\(job.publicSlug)")
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1089,34 +1050,6 @@ private struct PublicJobDetailSheet: View {
                             }
                             .padding(14)
                         }
-
-                        // Sticky Bottom Quick Apply Bar
-                        VStack(spacing: 0) {
-                            Rectangle()
-                                .fill(SemanticColors.borderSubtle.opacity(0.65))
-                                .frame(height: 0.5)
-
-                            Button {
-                                HapticsManager.lightImpact()
-                                viewModel.openQuickApply(for: job)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "paperplane.fill")
-                                        .font(.subheadline.weight(.bold))
-                                    Text("Ứng tuyển nhanh")
-                                        .font(.headline.weight(.bold))
-                                }
-                                .foregroundColor(.white)
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(theme.primary)
-                                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-                            }
-                            .buttonStyle(HrpPressableButtonStyle())
-                            .accessibilityIdentifier("public_job_detail_apply_button")
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                        }
-                        .background(.ultraThinMaterial)
                     }
                 }
             }
@@ -1129,20 +1062,6 @@ private struct PublicJobDetailSheet: View {
                     }
                 }
             }
-        }
-        // Stack Quick Apply cleanly over Detail Sheet when triggered from Detail
-        .sheet(
-            isPresented: Binding(
-                get: { viewModel.quickApplyTargetJob != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        viewModel.closeQuickApply()
-                    }
-                }
-            )
-        ) {
-            QuickApplyModalSheet(viewModel: viewModel)
-                .hrpSheetPresentation(detents: [.medium, .large])
         }
     }
 
@@ -1689,263 +1608,6 @@ private struct PublicJobMetaRow: View {
                 .foregroundColor(SemanticColors.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-}
-
-// MARK: - Quick Apply Modal Sheet
-
-private struct QuickApplyModalSheet: View {
-    @ObservedObject var viewModel: MiniBiViewModel
-
-    private enum FocusField: Hashable {
-        case name
-        case phone
-    }
-
-    @FocusState private var focusedField: FocusField?
-
-    var body: some View {
-        let theme = viewModel.selectedTheme
-        let job = viewModel.quickApplyTargetJob
-
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let job {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Vị trí ứng tuyển")
-                                .font(.caption2.weight(.bold))
-                                .foregroundColor(theme.primary)
-                            Text(job.general.customerName)
-                                .font(.subheadline.weight(.bold))
-                                .foregroundColor(SemanticColors.textPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("\(job.location.industrialParkName) · \(job.location.provinceName)")
-                                .font(.caption)
-                                .foregroundColor(SemanticColors.textSecondary)
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .hrpMutedTile(cornerRadius: HrpDesignTokens.radiusMD, fill: theme.primaryLight.opacity(0.65), borderColor: theme.primary.opacity(0.25))
-                    }
-
-                    if let result = viewModel.quickApplyResult, result.status == "ACCEPTED" {
-                        quickApplySuccessCard(result: result, theme: theme)
-                    } else {
-                        quickApplyFormCard(theme: theme)
-                    }
-                }
-                .padding(14)
-            }
-            .background(theme.background)
-            .dismissKeyboardOnTapOutside()
-            .navigationTitle("Ứng tuyển nhanh")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") {
-                        KeyboardDismissal.dismiss()
-                        viewModel.closeQuickApply()
-                    }
-                }
-            }
-        }
-    }
-
-    private func quickApplyFormCard(theme: MiniBiThemePalette) -> some View {
-        let isNameError = viewModel.quickApplyFieldError == "applicant_name"
-        let isPhoneError = viewModel.quickApplyFieldError == "applicant_phone"
-        let hasError = (viewModel.quickApplyErrorMessage?.isEmpty == false)
-
-        return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Họ và tên")
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(SemanticColors.textSecondary)
-
-                HStack(spacing: 8) {
-                    Image(systemName: "person.fill")
-                        .font(.caption)
-                        .foregroundColor(isNameError ? SemanticColors.dangerText : theme.primary)
-                    TextField("Nhập họ và tên (VD: Nguyễn Văn A)", text: $viewModel.quickApplyApplicantName)
-                        .focused($focusedField, equals: .name)
-                        .textContentType(.name)
-                        .textInputAutocapitalization(.words)
-                        .submitLabel(.next)
-                        .onSubmit { focusedField = .phone }
-                        .foregroundColor(SemanticColors.textPrimary)
-                        .tint(theme.primary)
-                        .accessibilityIdentifier("quick_apply_name_field")
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 46)
-                .background(Color.white)
-                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous)
-                        .stroke(
-                            isNameError ? SemanticColors.dangerText : (focusedField == .name ? theme.primary : SemanticColors.borderSubtle),
-                            lineWidth: (isNameError || focusedField == .name) ? 1.4 : 0.9
-                        )
-                )
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Số điện thoại")
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(SemanticColors.textSecondary)
-
-                HStack(spacing: 8) {
-                    Image(systemName: "phone.fill")
-                        .font(.caption)
-                        .foregroundColor(isPhoneError ? SemanticColors.dangerText : theme.primary)
-                    TextField("Nhập số điện thoại", text: $viewModel.quickApplyApplicantPhone)
-                        .focused($focusedField, equals: .phone)
-                        .keyboardType(.phonePad)
-                        .textContentType(.telephoneNumber)
-                        .foregroundColor(SemanticColors.textPrimary)
-                        .tint(theme.primary)
-                        .accessibilityIdentifier("quick_apply_phone_field")
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 46)
-                .background(Color.white)
-                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous)
-                        .stroke(
-                            isPhoneError ? SemanticColors.dangerText : (focusedField == .phone ? theme.primary : SemanticColors.borderSubtle),
-                            lineWidth: (isPhoneError || focusedField == .phone) ? 1.4 : 0.9
-                        )
-                )
-
-                Text("Hỗ trợ 0xxx / +84xxx")
-                    .font(.caption2)
-                    .foregroundColor(SemanticColors.textMuted)
-            }
-
-            if let errorMsg = viewModel.quickApplyErrorMessage, !errorMsg.isEmpty {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.subheadline)
-                        .foregroundColor(SemanticColors.dangerText)
-                    Text(errorMsg)
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(SemanticColors.dangerText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(10)
-                .background(SemanticColors.dangerBg)
-                .overlay(
-                    RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous)
-                        .stroke(SemanticColors.dangerBorder, lineWidth: 0.8)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-            }
-
-            Button {
-                focusedField = nil
-                KeyboardDismissal.dismiss()
-                HapticsManager.lightImpact()
-                Task {
-                    await viewModel.submitQuickApply()
-                    if viewModel.quickApplyResult != nil {
-                        HapticsManager.success()
-                    } else if viewModel.quickApplyErrorMessage != nil {
-                        HapticsManager.error()
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    if viewModel.isSubmittingQuickApply {
-                        ProgressView()
-                            .tint(.white)
-                            .scaleEffect(0.85)
-                    } else {
-                        Image(systemName: hasError ? "arrow.clockwise" : "paperplane.fill")
-                            .font(.subheadline.weight(.bold))
-                    }
-                    Text(viewModel.isSubmittingQuickApply ? "Đang gửi…" : (hasError ? "Gửi lại" : "Gửi đơn ứng tuyển"))
-                        .font(.subheadline.weight(.bold))
-                }
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(theme.primary)
-                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-            }
-            .buttonStyle(HrpPressableButtonStyle())
-            .disabled(viewModel.isSubmittingQuickApply)
-            .accessibilityIdentifier("quick_apply_submit_button")
-        }
-        .padding(14)
-        .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
-    }
-
-    private func quickApplySuccessCard(result: PublicQuickApplyResponse, theme: MiniBiThemePalette) -> some View {
-        VStack(alignment: .center, spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(SemanticColors.successBg)
-                    .frame(width: 60, height: 60)
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundColor(SemanticColors.successText)
-            }
-
-            Text("Ứng tuyển thành công")
-                .font(.title3.weight(.bold))
-                .foregroundColor(SemanticColors.textPrimary)
-
-            VStack(spacing: 6) {
-                Text("Mã đơn: \(result.applicationId)")
-                    .font(.subheadline.weight(.bold))
-                    .monospacedDigit()
-                    .foregroundColor(theme.primary)
-                    .textSelection(.enabled)
-
-                Text("Thời gian tiếp nhận: \(RecruitmentPostContract.formatTimestampVi(result.submittedAt))")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundColor(SemanticColors.textSecondary)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity)
-            .hrpMutedTile(cornerRadius: HrpDesignTokens.radiusMD)
-
-            if result.idempotentReplay {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                        .font(.caption)
-                        .foregroundColor(SemanticColors.infoText)
-                    Text("Đơn ứng tuyển đã được ghi nhận trước đó (không tạo trùng)")
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(SemanticColors.infoText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(10)
-                .background(SemanticColors.infoBg)
-                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-            }
-
-            Button {
-                HapticsManager.selection()
-                viewModel.closeQuickApply()
-            } label: {
-                Text("Đóng")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(theme.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-            }
-            .buttonStyle(HrpPressableButtonStyle())
-            .accessibilityIdentifier("quick_apply_close_button")
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity)
-        .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusHero)
     }
 }
 
