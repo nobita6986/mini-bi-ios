@@ -152,7 +152,7 @@ struct PartnerProfileScreen: View {
             method: "PATCH",
             path: "/api/partner/profile",
             jsonBody: body,
-            extraHeaders: ["Idempotency-Key": idempotencyKey]
+            additionalHeaders: ["Idempotency-Key": idempotencyKey]
         )
         isSaving = false
         if response.statusCode == 409 {

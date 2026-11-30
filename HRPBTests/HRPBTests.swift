@@ -7438,12 +7438,14 @@ final class HRPBTests: XCTestCase {
 
     // MARK: - Partner Account Tests (PR #62)
 
-    func testLoginPayload_HRP_NoLoginMode() throws {
+    @MainActor
+    func testLoginPayload_HRP_NoLoginMode() async throws {
         // HRP login: body must have ONLY "email" + "password" — no "login_mode"
         var capturedBody: [String: Any]? = nil
         MockURLProtocol.resetRecordedUrls()
         MockURLProtocol.requestHandler = { req in
-            if let data = req.httpBody ?? req.httpBodyStream.flatMap({ s in s.open(); let d = try? Data(reading: s); s.close(); return d }),
+            if req.url?.path == "/api/auth/login",
+               let data = req.httpBody,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 capturedBody = json
             }
@@ -7454,19 +7456,12 @@ final class HRPBTests: XCTestCase {
         }
         let client = makeMockHttpClient()
         let repo = MiniBiRepository(httpClient: client, keychain: KeychainStore(serviceName: "com.aistudio.minibi.partnertest1.\(UUID().uuidString)"))
-        Task {
-            _ = await repo.login(identifier: "hrp@example.com", password: "pass123")
-        }
-        // Give the Task time to execute
-        let exp = expectation(description: "login")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exp.fulfill() }
-        wait(for: [exp], timeout: 2)
+        _ = await repo.login(identifier: "hrp@example.com", password: "pass123")
         // Verify no login_mode in body
-        if let body = capturedBody {
-            XCTAssertNotNil(body["email"])
-            XCTAssertNotNil(body["password"])
-            XCTAssertNil(body["login_mode"], "HRP login must NOT send login_mode")
-        }
+        XCTAssertNotNil(capturedBody, "Login body must be captured")
+        XCTAssertNotNil(capturedBody?["email"])
+        XCTAssertNotNil(capturedBody?["password"])
+        XCTAssertNil(capturedBody?["login_mode"], "HRP login must NOT send login_mode")
     }
 
     @MainActor
