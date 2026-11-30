@@ -7495,7 +7495,7 @@ final class HRPBTests: XCTestCase {
             "account_state": "ACTIVE",
             "must_change_password": true
         ]
-        let pa = NotificationService.parsePartnerAccount(raw)
+        let pa = MiniBiRepository.parsePartnerAccount(raw)
         XCTAssertNotNil(pa)
         XCTAssertEqual(pa?.partnerKind, "VENDOR")
         XCTAssertEqual(pa?.partnerCode, "VND-ABC")
@@ -7507,9 +7507,9 @@ final class HRPBTests: XCTestCase {
 
     func testParsePartnerAccount_Absent() throws {
         // parsePartnerAccount must return nil when field is absent (HRP staff)
-        XCTAssertNil(NotificationService.parsePartnerAccount(nil))
-        XCTAssertNil(NotificationService.parsePartnerAccount(NSNull()))
-        XCTAssertNil(NotificationService.parsePartnerAccount(["partner_kind": ""] as [String: Any]))
+        XCTAssertNil(MiniBiRepository.parsePartnerAccount(nil))
+        XCTAssertNil(MiniBiRepository.parsePartnerAccount(NSNull()))
+        XCTAssertNil(MiniBiRepository.parsePartnerAccount(["partner_kind": ""] as [String: Any]))
     }
 
     func testPartnerRouting_Vendor() throws {
