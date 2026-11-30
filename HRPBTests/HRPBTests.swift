@@ -8734,23 +8734,13 @@ final class HRPBTests: XCTestCase {
         defer { ctx.cleanup() }
         let vm = ctx.viewModel
 
-        // 1. Pre-login landing defaults to .publicJobs and .jobs tab
+        // 1. Unauthenticated app entry opens directly into LoginScreen with only HRP & Vendor / CTV options
         XCTAssertFalse(vm.isAuthenticated)
-        XCTAssertEqual(vm.unauthenticatedDestination, .publicJobs)
-        XCTAssertEqual(vm.publicJobsPortalTab, .jobs)
-
-        vm.openLoginFromPublicPortal()
-        XCTAssertEqual(vm.unauthenticatedDestination, .login)
-
-        vm.backToPublicJobsFromLogin()
-        XCTAssertEqual(vm.unauthenticatedDestination, .publicJobs)
-
-        vm.selectPublicJobsPortalTab(.about)
-        XCTAssertEqual(vm.publicJobsPortalTab, .about)
-        vm.selectPublicJobsPortalTab(.contact)
-        XCTAssertEqual(vm.publicJobsPortalTab, .contact)
-        vm.selectPublicJobsPortalTab(.jobs)
-        XCTAssertEqual(vm.publicJobsPortalTab, .jobs)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertNil(vm.pendingLoginMode)
+        XCTAssertEqual(LoginAccountType.allCases, [.hrp, .partner])
+        XCTAssertEqual(LoginAccountType.allCases.map(\.rawValue), ["HRP", "Vendor / CTV"])
+        XCTAssertFalse(LoginAccountType.allCases.map(\.rawValue).contains("NLĐ"))
 
         // 2. HrpCompanyProfileData matches company-profile.ts verbatim
         XCTAssertEqual(HrpCompanyProfileData.taxCode, "2500754513")
@@ -8769,7 +8759,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(HrpCompanyProfileData.aboutSections.flatMap(\.paragraphs).count, 6)
         XCTAssertEqual(HrpCompanyProfileData.services.count, 5)
 
-        // 3. Partner Vendor & CTV .recruitment tabs remain intact and logout resets to .publicJobs
+        // 3. Partner Vendor & CTV .recruitment tabs remain intact and logout returns to unauthenticated LoginScreen
         let vendorUser = MiniBiUser(
             id: "partner-vendor-pr63",
             username: "vnd063",
@@ -8804,13 +8794,9 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.visiblePartnerTabs, [.recruitment, .account])
         XCTAssertEqual(vm.selectedPartnerTab, .recruitment)
 
-        vm.openLoginFromPublicPortal()
-        vm.selectPublicJobsPortalTab(.contact)
         await vm.performLogout()
         XCTAssertFalse(vm.isAuthenticated)
         XCTAssertNil(vm.currentUser)
-        XCTAssertEqual(vm.unauthenticatedDestination, .publicJobs)
-        XCTAssertEqual(vm.publicJobsPortalTab, .jobs)
 
         // 4. HRP internal destinations remain 100% unchanged
         let hrpUser = MiniBiUser(
@@ -8831,6 +8817,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.visiblePartnerTabs, [])
         XCTAssertTrue(vm.shouldShowTopBarBulletinAndReminder)
         await vm.performLogout()
-        XCTAssertEqual(vm.unauthenticatedDestination, .publicJobs)
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
     }
 }

@@ -39,8 +39,6 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var pendingLoginMode: String? = nil
 
     // MARK: - Navigation & Global Banner
-    @Published public var unauthenticatedDestination: UnauthenticatedDestination = .publicJobs
-    @Published public var publicJobsPortalTab: PublicJobsPortalSectionTab = .jobs
     @Published public var currentDestination: MiniBiNavDestination = .attendance
     @Published public var selectedPartnerTab: PartnerPortalTab = .recruitment
     @Published public var selectedPartnerAccountSubSection: PartnerAccountSubSection? = nil
@@ -1432,7 +1430,6 @@ public final class MiniBiViewModel: ObservableObject {
         savedAccounts = repository.getSavedLoginAccounts()
         selectedWorkerScope = user.isPartner ? "" : (Self.resolveVisibleWorkerTabs(for: user).first?.key ?? "")
         isAuthenticated = true
-        unauthenticatedDestination = .publicJobs
         closePublicJobDetail()
         closeQuickApply()
 
@@ -1562,8 +1559,6 @@ public final class MiniBiViewModel: ObservableObject {
         }
         isAuthenticated = false
         currentUser = nil
-        unauthenticatedDestination = .publicJobs
-        publicJobsPortalTab = .jobs
         hasExplicitDestinationOverride = false
         currentDestination = .attendance
         selectedPartnerTab = .recruitment
@@ -6529,20 +6524,6 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     // MARK: - Public Jobs Portal & Quick Apply (`https://vieclammienbac.com.vn` — PR #63)
-
-    public func openLoginFromPublicPortal() {
-        loginErrorMessage = nil
-        unauthenticatedDestination = .login
-    }
-
-    public func backToPublicJobsFromLogin() {
-        loginErrorMessage = nil
-        unauthenticatedDestination = .publicJobs
-    }
-
-    public func selectPublicJobsPortalTab(_ tab: PublicJobsPortalSectionTab) {
-        publicJobsPortalTab = tab
-    }
 
     public func loadPublicJobs(reset: Bool = true) async {
         let targetPage: Int

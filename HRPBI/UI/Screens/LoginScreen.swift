@@ -4,10 +4,9 @@ import SwiftUI
 // Mirrors Android's `ui/screens/LoginScreen.kt` 100%
 
 // MARK: - Account Type Selector
-enum LoginAccountType: String, CaseIterable {
+public enum LoginAccountType: String, CaseIterable {
     case hrp = "HRP"
     case partner = "Vendor / CTV"
-    case worker = "NLĐ"
 }
 
 public struct LoginScreen: View {
@@ -44,40 +43,7 @@ public struct LoginScreen: View {
 
             ScrollView {
                 VStack(spacing: 18) {
-                    Spacer(minLength: 8)
-
-                    HStack {
-                        Button {
-                            KeyboardDismissal.dismiss()
-                            HapticsManager.selection()
-                            viewModel.backToPublicJobsFromLogin()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 13, weight: .bold))
-                                Text("Quay lại")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .foregroundColor(SemanticColors.textPrimary)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .background(Color.white.opacity(0.92))
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule()
-                                    .stroke(SemanticColors.borderSubtle.opacity(0.9), lineWidth: 0.8)
-                            )
-                            .shadow(color: Color.black.opacity(0.04), radius: 4, x: 0, y: 1)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(HrpPressableButtonStyle())
-                        .disabled(viewModel.isLoggingIn || viewModel.isBootstrapping)
-                        .accessibilityLabel("Quay lại việc đang tuyển")
-                        .accessibilityIdentifier("login_back_to_public_jobs_button")
-
-                        Spacer()
-                    }
-                    .padding(.horizontal, 18)
+                    Spacer(minLength: 28)
 
                     // Brand Header (`HRP BI` or `HRP BI 2`) — Squircle Hero Logo
                     VStack(spacing: 10) {
@@ -108,11 +74,10 @@ public struct LoginScreen: View {
                     }
                     .padding(.bottom, 4)
 
-                    // Account type selector (HRP / Vendor·CTV / NLĐ)
+                    // Account type selector (HRP / Vendor · CTV)
                     HStack(spacing: 0) {
                         ForEach(LoginAccountType.allCases, id: \.self) { type in
                             Button {
-                                guard type != .worker else { return }
                                 HapticsManager.selection()
                                 selectedAccountType = type
                                 viewModel.loginIdentifierInput = ""
@@ -123,9 +88,7 @@ public struct LoginScreen: View {
                                 Text(type.rawValue)
                                     .font(.subheadline.weight(selectedAccountType == type ? .bold : .regular))
                                     .foregroundColor(
-                                        type == .worker
-                                            ? SemanticColors.textMuted.opacity(0.4)
-                                            : selectedAccountType == type ? .white : SemanticColors.textSecondary
+                                        selectedAccountType == type ? .white : SemanticColors.textSecondary
                                     )
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
@@ -133,8 +96,8 @@ public struct LoginScreen: View {
                                         selectedAccountType == type ? theme.primary : Color.clear
                                     )
                             }
-                            .disabled(type == .worker || viewModel.isLoggingIn)
-                            .accessibilityLabel(type == .worker ? "\(type.rawValue) — chức năng đang phát triển" : type.rawValue)
+                            .disabled(viewModel.isLoggingIn)
+                            .accessibilityLabel(type.rawValue)
                             .accessibilityAddTraits(selectedAccountType == type ? .isSelected : [])
                         }
                     }

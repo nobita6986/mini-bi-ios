@@ -24,7 +24,7 @@ public struct PublicJobsPortalScreen: View {
         let title: String
     }
 
-    public init(viewModel: MiniBiViewModel, isEmbeddedInPartnerShell: Bool = false) {
+    public init(viewModel: MiniBiViewModel, isEmbeddedInPartnerShell: Bool = true) {
         self.viewModel = viewModel
         self.isEmbeddedInPartnerShell = isEmbeddedInPartnerShell
     }
@@ -32,13 +32,7 @@ public struct PublicJobsPortalScreen: View {
     public var body: some View {
         let theme = viewModel.selectedTheme
 
-        Group {
-            if isEmbeddedInPartnerShell {
-                embeddedPartnerContent(theme: theme)
-            } else {
-                standalonePreLoginScaffold(theme: theme)
-            }
-        }
+        embeddedPartnerContent(theme: theme)
         .background(theme.background)
         .dismissKeyboardOnTapOutside()
         .onAppear {
@@ -119,185 +113,6 @@ public struct PublicJobsPortalScreen: View {
             PublicPortalBaseUrlSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium])
         }
-    }
-
-    // MARK: - Standalone Pre-Login Mode
-
-    private func standalonePreLoginScaffold(theme: MiniBiThemePalette) -> some View {
-        VStack(spacing: 0) {
-            standaloneTopBar(theme: theme)
-
-            Group {
-                switch viewModel.publicJobsPortalTab {
-                case .jobs:
-                    jobsFeedSection(theme: theme)
-                case .about:
-                    PublicPortalAboutView(
-                        theme: theme,
-                        onOpenJobs: {
-                            HapticsManager.selection()
-                            viewModel.selectPublicJobsPortalTab(.jobs)
-                        },
-                        onOpenContact: {
-                            HapticsManager.selection()
-                            viewModel.selectPublicJobsPortalTab(.contact)
-                        }
-                    )
-                case .contact:
-                    PublicPortalContactView(theme: theme)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Rectangle()
-                .fill(SemanticColors.borderSubtle.opacity(0.85))
-                .frame(height: 0.5)
-
-            standaloneBottomBar(theme: theme)
-        }
-    }
-
-    private func standaloneTopBar(theme: MiniBiThemePalette) -> some View {
-        let currentUrl = viewModel.publicJobsService.currentBaseUrl()
-        let isCustomUrl = currentUrl.caseInsensitiveCompare(PublicJobsPortalContract.defaultBaseUrl) != .orderedSame
-
-        return VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.white)
-                            .frame(width: 40, height: 40)
-                            .shadow(color: Color.black.opacity(0.05), radius: 4, x: 0, y: 1)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(theme.topBarBorder.opacity(0.9), lineWidth: 0.8)
-                            )
-                        Image("hrpartner_logo")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 34, height: 34)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .contextMenu {
-                        Button {
-                            showPortalUrlConfigSheet = true
-                        } label: {
-                            Label("Cấu hình URL cổng công khai (UAT)", systemImage: "server.rack")
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text("Sàn Việc Làm Miền Bắc")
-                                .font(.system(size: 16, weight: .heavy))
-                                .foregroundColor(SemanticColors.textPrimary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.82)
-
-                            if isCustomUrl {
-                                Button {
-                                    HapticsManager.selection()
-                                    showPortalUrlConfigSheet = true
-                                } label: {
-                                    Text("UAT")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(SemanticColors.warningBg)
-                                        .foregroundColor(SemanticColors.warningText)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        Text("HRP Việt Nam")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(SemanticColors.textSecondary)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 6)
-
-                Button {
-                    KeyboardDismissal.dismiss()
-                    HapticsManager.selection()
-                    viewModel.openLoginFromPublicPortal()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text("Đăng nhập")
-                            .font(.caption.weight(.bold))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 36)
-                    .background(theme.primary)
-                    .foregroundColor(.white)
-                    .clipShape(Capsule())
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(HrpPressableButtonStyle())
-                .accessibilityIdentifier("prelogin_login_button")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(
-                ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
-                    Rectangle().fill(theme.topBar.opacity(0.72))
-                }
-                .ignoresSafeArea(edges: .top)
-            )
-
-            Rectangle()
-                .fill(theme.topBarBorder.opacity(0.85))
-                .frame(height: 0.5)
-        }
-    }
-
-    private func standaloneBottomBar(theme: MiniBiThemePalette) -> some View {
-        HStack(spacing: 0) {
-            ForEach(PublicJobsPortalSectionTab.allCases) { tab in
-                let isSelected = viewModel.publicJobsPortalTab == tab
-                Button {
-                    KeyboardDismissal.dismiss()
-                    if !isSelected {
-                        HapticsManager.selection()
-                    }
-                    viewModel.selectPublicJobsPortalTab(tab)
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: tab.tabIconName(isSelected: isSelected))
-                            .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                            .scaleEffect(isSelected ? 1.04 : 1.0)
-                            .animation(.spring(response: 0.26, dampingFraction: 0.78), value: isSelected)
-                        Text(tab.titleVi)
-                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 49)
-                    .padding(.vertical, 4)
-                    .foregroundColor(isSelected ? theme.primary : SemanticColors.textMuted)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("public_portal_tab_\(tab.rawValue)")
-            }
-        }
-        .padding(.horizontal, 6)
-        .background(
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                Rectangle().fill(Color.white.opacity(0.78))
-            }
-            .ignoresSafeArea(edges: .bottom)
-        )
     }
 
     // MARK: - Embedded Partner Shell Mode
