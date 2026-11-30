@@ -413,6 +413,9 @@ public final class MiniBiRepository {
             ?? root
 
         let user = Self.parseUser(userObj, fallbackRoot: root, fallbackIdentifier: trimmedId)
+        if user.isPartner {
+            return .success(user, statusCode: response.statusCode)
+        }
         if !user.username.isEmpty || !user.fullName.isEmpty || !user.id.isEmpty {
             let syncedUser = await syncDirectEntrySession(for: user)
             let resolvedUser = await resolveRealFullNameIfHandle(for: syncedUser)
@@ -437,6 +440,9 @@ public final class MiniBiRepository {
             ?? (root["data"] as? [String: Any])
             ?? root
         let user = Self.parseUser(userObj, fallbackRoot: root)
+        if user.isPartner {
+            return .success(user, statusCode: response.statusCode)
+        }
         let syncedUser = await syncDirectEntrySession(for: user)
         let resolvedUser = await resolveRealFullNameIfHandle(for: syncedUser)
         return .success(resolvedUser, statusCode: response.statusCode)
@@ -447,6 +453,9 @@ public final class MiniBiRepository {
     /// Fails closed (`allowedWorkerTabs = []`) on any network error, HTTP error, user mismatch,
     /// or malformed payload.
     public func syncDirectEntrySession(for user: MiniBiUser) async -> MiniBiUser {
+        if user.isPartner {
+            return user
+        }
         let cleanUserId = user.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUserId.isEmpty else {
             var copy = user
@@ -517,6 +526,9 @@ public final class MiniBiRepository {
     /// Strictly gated by `MiniBiUser.looksLikeLoginHandle(user.fullName, username: user.username) == true`
     /// so accounts that already have a real full name never trigger extra network requests.
     public func resolveRealFullNameIfHandle(for user: MiniBiUser) async -> MiniBiUser {
+        if user.isPartner {
+            return user
+        }
         if !MiniBiUser.looksLikeLoginHandle(user.fullName, username: user.username) {
             saveResolvedFullName(user.fullName, forUserId: user.id, username: user.username)
             return user

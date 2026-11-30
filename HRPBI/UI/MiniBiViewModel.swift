@@ -39,6 +39,9 @@ public final class MiniBiViewModel: ObservableObject {
 
     // MARK: - Navigation & Global Banner
     @Published public var currentDestination: MiniBiNavDestination = .attendance
+    @Published public var selectedPartnerTab: PartnerPortalTab = .recruitment
+    @Published public var selectedPartnerAccountSubSection: PartnerAccountSubSection? = nil
+    @Published public var selectedPartnerPublicJobId: String? = nil
     @Published public var bannerMessage: String?
     @Published public var bannerIsError: Bool = false
     private var bannerDismissTask: Task<Void, Never>?
@@ -263,6 +266,19 @@ public final class MiniBiViewModel: ObservableObject {
     public var visibleMainDestinations: [MiniBiNavDestination] {
         guard isAuthenticated else { return [] }
         return MiniBiNavDestination.resolveMainNavigationDestinations(for: currentUser)
+    }
+
+    public var visiblePartnerTabs: [PartnerPortalTab] {
+        guard isAuthenticated else { return [] }
+        return PartnerPortalTab.resolveTabs(for: currentUser)
+    }
+
+    public var shouldShowTopBarBulletinAndReminder: Bool {
+        isAuthenticated && currentUser?.isPartner != true
+    }
+
+    public var headerUserDisplayName: String {
+        currentUser?.topBarDisplayName ?? ""
     }
 
     public var canAccessNewWorkerEntry: Bool {
@@ -496,7 +512,10 @@ public final class MiniBiViewModel: ObservableObject {
 
         self.attendanceOutboxService.onOutboxChanged = { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, let username = self.currentUser?.username, !username.isEmpty else { return }
+                guard let self,
+                      self.currentUser?.isPartner != true,
+                      let username = self.currentUser?.username,
+                      !username.isEmpty else { return }
                 self.attendanceOutboxItems = self.attendanceOutboxService.listItemsForUser(userKey: username)
                 self.todayServerAttendanceCount = max(
                     self.todayServerAttendanceCount,
@@ -531,7 +550,7 @@ public final class MiniBiViewModel: ObservableObject {
     // MARK: - HRPartner Bulletin ("Thông báo" — Live /api/bulletins* + App Icon Badge Sync)
 
     public func syncBulletinAppBadge() {
-        let targetBadge = isAuthenticated ? unreadBulletinCount : 0
+        let targetBadge = (isAuthenticated && currentUser?.isPartner != true) ? unreadBulletinCount : 0
         taskReminderManager.syncAppIconBadgeCount(targetBadge)
     }
 
@@ -554,6 +573,11 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func reloadBulletins(notifyNewItems: Bool = false) {
+        guard currentUser?.isPartner != true else {
+            bulletinUnreadTotal = 0
+            syncBulletinAppBadge()
+            return
+        }
         if !HrpBulletinContract.REMOTE_API_ENABLED {
             let readIds = loadPersistedReadBulletinIds()
             bulletinItems = HrpBulletinItem.defaultMockupItems.map { item in
@@ -580,6 +604,14 @@ public final class MiniBiViewModel: ObservableObject {
         reset: Bool = true,
         notifyNewItems: Bool = false
     ) async {
+        guard currentUser?.isPartner != true else {
+            bulletinItems = []
+            bulletinUnreadTotal = 0
+            bulletinNextCursor = nil
+            bulletinHasMore = false
+            syncBulletinAppBadge()
+            return
+        }
         guard HrpBulletinContract.REMOTE_API_ENABLED else {
             reloadBulletins(notifyNewItems: notifyNewItems)
             return
@@ -666,6 +698,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func loadBulletinDetail(bulletinId: String) async {
+        guard currentUser?.isPartner != true else { return }
         let cleanId = bulletinId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else { return }
         if let localMatch = bulletinItems.first(where: { $0.id == cleanId }) {
@@ -735,6 +768,7 @@ public final class MiniBiViewModel: ObservableObject {
 
     /// Opens the Bulletin sheet and navigates directly to the specified bulletin detail (if matched).
     public func openBulletinFromNotification(bulletinId: String) {
+        guard currentUser?.isPartner != true else { return }
         let cleanId = bulletinId.trimmingCharacters(in: .whitespacesAndNewlines)
         selectedBulletinCategory = .all
         if !cleanId.isEmpty {
@@ -917,7 +951,7 @@ public final class MiniBiViewModel: ObservableObject {
     // MARK: - Local Task Reminders ("Nhắc việc")
 
     public func applyResolvedCurrentUserFullNameIfNeeded(_ candidateName: String) {
-        guard var user = currentUser else { return }
+        guard var user = currentUser, !user.isPartner else { return }
         let cleanCandidate = candidateName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCandidate.isEmpty,
               !MiniBiUser.looksLikeLoginHandle(cleanCandidate, username: user.username) else {
@@ -1039,6 +1073,9 @@ public final class MiniBiViewModel: ObservableObject {
     // MARK: - Navigation (Preserves `newWorkerDraftRows`)
 
     public func navigateTo(_ destination: MiniBiNavDestination) {
+        if isAuthenticated && currentUser?.isPartner == true && destination != .partnerPortal {
+            return
+        }
         // Switching destinations NEVER resets `newWorkerDraftRows`
         if destination == .workers && currentDestination == .workers && salaryAdvanceSheetOpen {
             closeSalaryAdvanceSheet()
@@ -1102,6 +1139,32 @@ public final class MiniBiViewModel: ObservableObject {
                 Task { await loadWorkReportsData() }
             }
         }
+    }
+
+    public func selectPartnerTab(_ tab: PartnerPortalTab) {
+        guard isAuthenticated, currentUser?.isPartner == true else { return }
+        guard visiblePartnerTabs.contains(tab) else { return }
+        if tab == .account && selectedPartnerTab == .account && selectedPartnerAccountSubSection != nil {
+            selectedPartnerAccountSubSection = nil
+            return
+        }
+        if tab != .account {
+            selectedPartnerAccountSubSection = nil
+        }
+        if tab != .recruitment {
+            selectedPartnerPublicJobId = nil
+        }
+        selectedPartnerTab = tab
+    }
+
+    public func openPartnerAccountSubSection(_ subSection: PartnerAccountSubSection) {
+        guard isAuthenticated, currentUser?.isPartner == true else { return }
+        selectedPartnerTab = .account
+        selectedPartnerAccountSubSection = subSection
+    }
+
+    public func closePartnerAccountSubSection() {
+        selectedPartnerAccountSubSection = nil
     }
 
     // MARK: - Session Bootstrap, Login & Logout
@@ -1282,6 +1345,9 @@ public final class MiniBiViewModel: ObservableObject {
         isLoadingBulletins = false
         isLoadingMoreBulletins = false
         isLoadingBulletinDetail = false
+        selectedPartnerTab = .recruitment
+        selectedPartnerAccountSubSection = nil
+        selectedPartnerPublicJobId = nil
         if clearDraftRows {
             if let prevUserId = currentUser?.id, !prevUserId.isEmpty {
                 DirectEntryDraftStore.clear(forUserId: prevUserId, defaults: draftStoreDefaults)
@@ -1323,22 +1389,34 @@ public final class MiniBiViewModel: ObservableObject {
             resetRecruitmentPostsState()
         }
         var resolvedUser = user
-        if MiniBiUser.looksLikeLoginHandle(resolvedUser.fullName, username: resolvedUser.username),
-           let cachedName = repository.getCachedResolvedFullName(forUserId: resolvedUser.id, username: resolvedUser.username) {
-            resolvedUser.fullName = cachedName
-        } else if !MiniBiUser.looksLikeLoginHandle(resolvedUser.fullName, username: resolvedUser.username) {
-            repository.saveResolvedFullName(resolvedUser.fullName, forUserId: resolvedUser.id, username: resolvedUser.username)
+        if !user.isPartner {
+            if MiniBiUser.looksLikeLoginHandle(resolvedUser.fullName, username: resolvedUser.username),
+               let cachedName = repository.getCachedResolvedFullName(forUserId: resolvedUser.id, username: resolvedUser.username) {
+                resolvedUser.fullName = cachedName
+            } else if !MiniBiUser.looksLikeLoginHandle(resolvedUser.fullName, username: resolvedUser.username) {
+                repository.saveResolvedFullName(resolvedUser.fullName, forUserId: resolvedUser.id, username: resolvedUser.username)
+            }
         }
         currentUser = resolvedUser
         savedAccounts = repository.getSavedLoginAccounts()
-        selectedWorkerScope = Self.resolveVisibleWorkerTabs(for: user).first?.key ?? ""
+        selectedWorkerScope = user.isPartner ? "" : (Self.resolveVisibleWorkerTabs(for: user).first?.key ?? "")
         isAuthenticated = true
 
         // Partner accounts (Vendor / CTV) go to the Partner Portal; skip all HRP-only loading
         if user.isPartner {
+            notificationService.stopSseStream()
+            attendanceOutboxService.stopNetworkAutoFlush()
             hasExplicitDestinationOverride = false
             currentDestination = .partnerPortal
+            selectedPartnerTab = PartnerPortalTab.resolveDefaultTab(for: user)
+            selectedPartnerAccountSubSection = nil
+            selectedPartnerPublicJobId = nil
             pendingLoginMode = nil
+            isBulletinSheetPresented = false
+            isTaskReminderSheetPresented = false
+            isNotificationSheetPresented = false
+            bulletinUnreadTotal = 0
+            syncBulletinAppBadge()
             return
         }
 
@@ -1452,6 +1530,9 @@ public final class MiniBiViewModel: ObservableObject {
         currentUser = nil
         hasExplicitDestinationOverride = false
         currentDestination = .attendance
+        selectedPartnerTab = .recruitment
+        selectedPartnerAccountSubSection = nil
+        selectedPartnerPublicJobId = nil
         resetSessionScopedState(clearDraftRows: true)
         syncBulletinAppBadge()
         await repository.logout()
@@ -1497,6 +1578,11 @@ public final class MiniBiViewModel: ObservableObject {
     // MARK: - Notifications & Deep-Linking
 
     public func refreshNotifications() async {
+        guard currentUser?.isPartner != true else {
+            notifications = []
+            unreadNotificationCount = 0
+            return
+        }
         let res = await notificationService.fetchNotifications()
         if case .success(let data, _) = res {
             notifications = data.items
@@ -1508,6 +1594,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func markAllNotificationsRead() async {
+        guard currentUser?.isPartner != true else { return }
         _ = await notificationService.markAllAsRead()
         for i in notifications.indices {
             notifications[i].isRead = true
@@ -1516,6 +1603,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func handleNotificationTap(_ item: AppNotificationItem) async {
+        guard currentUser?.isPartner != true else { return }
         if !item.isRead {
             _ = await notificationService.markAsRead(notificationId: item.id)
             if let idx = notifications.firstIndex(where: { $0.id == item.id }) {
@@ -6156,7 +6244,7 @@ public final class MiniBiViewModel: ObservableObject {
         reset: Bool,
         isSnapshotInvalidRetry: Bool
     ) async {
-        guard let token = captureSessionToken() else {
+        guard currentUser?.isPartner != true, let token = captureSessionToken() else {
             resetRecruitmentPostsState()
             return
         }
@@ -6330,7 +6418,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func openRecruitmentPostDetail(briefId: String) async {
-        guard let token = captureSessionToken() else {
+        guard currentUser?.isPartner != true, let token = captureSessionToken() else {
             return
         }
         let cleanBriefId = briefId.trimmingCharacters(in: .whitespacesAndNewlines)

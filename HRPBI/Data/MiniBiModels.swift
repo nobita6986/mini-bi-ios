@@ -231,6 +231,18 @@ public struct MiniBiUser: Codable, Equatable, Identifiable, Sendable {
     public var isVendorPartner: Bool { partnerAccount?.isVendor ?? false }
     public var isCollaboratorPartner: Bool { partnerAccount?.isCollaborator ?? false }
 
+    public var topBarDisplayName: String {
+        let cleanFullName = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanFullName.isEmpty {
+            return cleanFullName
+        }
+        if let partnerCode = partnerAccount?.partnerCode.trimmingCharacters(in: .whitespacesAndNewlines),
+           !partnerCode.isEmpty {
+            return partnerCode
+        }
+        return username
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id
         case username
@@ -452,6 +464,9 @@ public enum MiniBiNavDestination: String, CaseIterable, Identifiable, Equatable,
 
     public static func resolveMainNavigationDestinations(for user: MiniBiUser?) -> [MiniBiNavDestination] {
         guard let user else { return [] }
+        if user.isPartner {
+            return [.partnerPortal]
+        }
         return mainMenuDestinations.filter { dest in
             switch dest {
             case .dashboard:
@@ -465,6 +480,9 @@ public enum MiniBiNavDestination: String, CaseIterable, Identifiable, Equatable,
     }
 
     public static func resolveDefaultDestination(for user: MiniBiUser?) -> MiniBiNavDestination {
+        if user?.isPartner == true {
+            return .partnerPortal
+        }
         let allowed = resolveMainNavigationDestinations(for: user)
         if allowed.contains(.attendance) {
             return .attendance
@@ -539,6 +557,63 @@ public enum MiniBiNavDestination: String, CaseIterable, Identifiable, Equatable,
             return isSelected ? "person.fill.badge.plus" : "person.badge.plus"
         case .partnerPortal:
             return isSelected ? "building.2.fill" : "building.2"
+        }
+    }
+}
+
+public enum PartnerPortalTab: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case overview = "overview"
+    case workers = "workers"
+    case finance = "finance"
+    case recruitment = "recruitment"
+    case account = "account"
+
+    public var id: String { rawValue }
+
+    public static func resolveTabs(for user: MiniBiUser?) -> [PartnerPortalTab] {
+        guard let user, user.isPartner else { return [] }
+        if user.isVendorPartner {
+            return [.overview, .workers, .finance, .recruitment, .account]
+        }
+        return [.recruitment, .account]
+    }
+
+    public static func resolveDefaultTab(for user: MiniBiUser?) -> PartnerPortalTab {
+        guard let user, user.isPartner else { return .recruitment }
+        return user.isVendorPartner ? .overview : .recruitment
+    }
+
+    public var titleVi: String {
+        switch self {
+        case .overview: return "Tổng quan"
+        case .workers: return "Nhân sự"
+        case .finance: return "Tài chính"
+        case .recruitment: return "Tin tuyển dụng"
+        case .account: return "Tài khoản"
+        }
+    }
+
+    public func tabIconName(isSelected: Bool) -> String {
+        switch self {
+        case .overview: return isSelected ? "chart.bar.fill" : "chart.bar"
+        case .workers: return isSelected ? "person.3.fill" : "person.3"
+        case .finance: return isSelected ? "banknote.fill" : "banknote"
+        case .recruitment: return isSelected ? "megaphone.fill" : "megaphone"
+        case .account: return isSelected ? "person.crop.circle.fill" : "person.crop.circle"
+        }
+    }
+}
+
+public enum PartnerAccountSubSection: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case profile = "profile"
+    case changePassword = "change_password"
+
+    public var id: String { rawValue }
+
+    public var titleVi: String {
+        switch self {
+        case .profile: return "Hồ sơ cá nhân"
+        case .changePassword: return "Đổi mật khẩu"
         }
     }
 }

@@ -56,98 +56,152 @@ struct PartnerWorkersScreen: View {
 
     var body: some View {
         let theme = viewModel.selectedTheme
-        List {
-            // ── Filters ────────────────────────────────────────
-            Section {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundColor(SemanticColors.textMuted)
-                    TextField("Tìm theo tên hoặc mã NV", text: $searchQuery)
-                        .onSubmit { Task { await reload() } }
+        VStack(spacing: 0) {
+            // Compact header/count strip below fixed HRPartner Top Bar
+            HStack(spacing: 8) {
+                Image(systemName: "person.3.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(theme.primary)
+
+                Text("Danh sách NLĐ")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(SemanticColors.textPrimary)
+                    .lineLimit(1)
+
+                if !isLoading || totalCount > 0 {
+                    Text("\(totalCount)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(totalCount > 0 ? theme.primaryLight : SemanticColors.surfaceMuted)
+                        .foregroundColor(totalCount > 0 ? theme.primary : SemanticColors.textMuted)
+                        .clipShape(Capsule())
+                        .accessibilityIdentifier("partner_workers_count_badge")
                 }
-                if !availableProjects.isEmpty {
-                    Picker("Dự án", selection: $selectedProjectId) {
-                        Text("Tất cả dự án").tag("")
-                        ForEach(availableProjects) { proj in
-                            Text(proj.name).tag(proj.id)
-                        }
-                    }
-                    .onChange(of: selectedProjectId) { _ in Task { await reload() } }
+
+                Spacer()
+
+                if isLoading && !workers.isEmpty {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                        .tint(theme.primary)
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.white)
 
-            // ── Results ────────────────────────────────────────
-            if isLoading && workers.isEmpty {
-                Section { HStack { Spacer(); ProgressView(); Spacer() } }
-            } else if let err = errorMessage {
+            Rectangle()
+                .fill(SemanticColors.borderSubtle.opacity(0.65))
+                .frame(height: 0.5)
+
+            List {
+                // ── Filters ────────────────────────────────────────
                 Section {
-                    Text(err).foregroundColor(SemanticColors.dangerText).font(.caption)
-                    Button("Thử lại") { Task { await reload() } }
-                }
-            } else {
-                if !workers.isEmpty {
-                    Section("NLĐ (\(totalCount))") {
-                        ForEach(workers) { worker in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(worker.displayName)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundColor(SemanticColors.textPrimary)
-                                    Spacer()
-                                    Text(worker.statusLabel)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(worker.statusColor)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(worker.statusColor.opacity(0.12))
-                                        .clipShape(Capsule())
-                                }
-                                HStack(spacing: 8) {
-                                    if !worker.employeeCode.isEmpty {
-                                        Text(worker.employeeCode).font(.caption).foregroundColor(SemanticColors.textMuted)
-                                    }
-                                    if !worker.projectName.isEmpty {
-                                        Text("·").foregroundColor(SemanticColors.textMuted)
-                                        Text(worker.projectName).font(.caption).foregroundColor(SemanticColors.textMuted)
-                                    }
-                                }
-                                if !worker.firstWorkDate.isEmpty {
-                                    Text("Vào làm: \(worker.firstWorkDate)")
-                                        .font(.caption2).foregroundColor(SemanticColors.textMuted)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-
-                        if hasMore {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundColor(SemanticColors.textMuted)
+                        TextField("Tìm theo tên hoặc mã NV", text: $searchQuery)
+                            .submitLabel(.search)
+                            .onSubmit { Task { await reload() } }
+                        if !searchQuery.isEmpty {
                             Button {
-                                Task { await loadMore() }
+                                HapticsManager.selection()
+                                searchQuery = ""
+                                Task { await reload() }
                             } label: {
-                                HStack {
-                                    Spacer()
-                                    if isLoadingMore {
-                                        ProgressView()
-                                    } else {
-                                        Text("Tải thêm...").foregroundColor(theme.primary).font(.subheadline)
-                                    }
-                                    Spacer()
-                                }
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(SemanticColors.textMuted)
+                                    .frame(minWidth: 32, minHeight: 32)
+                                    .contentShape(Rectangle())
                             }
-                            .disabled(isLoadingMore)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Xóa tìm kiếm")
+                            .accessibilityIdentifier("partner_workers_clear_search_button")
                         }
                     }
-                } else if !isLoading {
+                    if !availableProjects.isEmpty {
+                        Picker("Dự án", selection: $selectedProjectId) {
+                            Text("Tất cả dự án").tag("")
+                            ForEach(availableProjects) { proj in
+                                Text(proj.name).tag(proj.id)
+                            }
+                        }
+                        .onChange(of: selectedProjectId) { _ in Task { await reload() } }
+                    }
+                }
+
+                // ── Results ────────────────────────────────────────
+                if isLoading && workers.isEmpty {
+                    Section { HStack { Spacer(); ProgressView(); Spacer() } }
+                } else if let err = errorMessage {
                     Section {
-                        Text("Không tìm thấy NLĐ nào").foregroundColor(SemanticColors.textMuted)
+                        Text(err).foregroundColor(SemanticColors.dangerText).font(.caption)
+                        Button("Thử lại") { Task { await reload() } }
+                    }
+                } else {
+                    if !workers.isEmpty {
+                        Section("NLĐ (\(totalCount))") {
+                            ForEach(workers) { worker in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(worker.displayName)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                        Spacer()
+                                        Text(worker.statusLabel)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(worker.statusColor)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(worker.statusColor.opacity(0.12))
+                                            .clipShape(Capsule())
+                                    }
+                                    HStack(spacing: 8) {
+                                        if !worker.employeeCode.isEmpty {
+                                            Text(worker.employeeCode).font(.caption).foregroundColor(SemanticColors.textMuted)
+                                        }
+                                        if !worker.projectName.isEmpty {
+                                            Text("·").foregroundColor(SemanticColors.textMuted)
+                                            Text(worker.projectName).font(.caption).foregroundColor(SemanticColors.textMuted)
+                                        }
+                                    }
+                                    if !worker.firstWorkDate.isEmpty {
+                                        Text("Vào làm: \(worker.firstWorkDate)")
+                                            .font(.caption2).foregroundColor(SemanticColors.textMuted)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            if hasMore {
+                                Button {
+                                    Task { await loadMore() }
+                                } label: {
+                                    HStack {
+                                        Spacer()
+                                        if isLoadingMore {
+                                            ProgressView()
+                                        } else {
+                                            Text("Tải thêm...").foregroundColor(theme.primary).font(.subheadline)
+                                        }
+                                        Spacer()
+                                    }
+                                }
+                                .disabled(isLoadingMore)
+                            }
+                        }
+                    } else if !isLoading {
+                        Section {
+                            Text("Không tìm thấy NLĐ nào").foregroundColor(SemanticColors.textMuted)
+                        }
                     }
                 }
             }
+            .refreshable { await reload() }
         }
-        .navigationTitle("Danh sách NLĐ")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchQuery, prompt: "Tìm NLĐ")
-        .onSubmit(of: .search) { Task { await reload() } }
+        .navigationBarHidden(true)
         .task { await reload() }
-        .refreshable { await reload() }
     }
 
     // MARK: - Load

@@ -13,13 +13,8 @@ public struct MainContainerView: View {
 
         Group {
             if viewModel.isAuthenticated {
-                if viewModel.currentDestination == .partnerPortal {
-                    PartnerPortalScreen(viewModel: viewModel)
-                        .transition(.opacity)
-                } else {
-                    authenticatedScaffold
-                        .transition(.opacity)
-                }
+                authenticatedScaffold
+                    .transition(.opacity)
             } else if viewModel.isBootstrapping {
                 BootstrapLaunchView(
                     theme: viewModel.selectedTheme,
@@ -81,8 +76,9 @@ public struct MainContainerView: View {
                                     )
                                     .foregroundColor(.white)
                             }
-                            if let user = viewModel.currentUser {
-                                Text(user.fullName)
+                            let headerDisplayName = viewModel.headerUserDisplayName
+                            if !headerDisplayName.isEmpty {
+                                Text(headerDisplayName)
                                     .font(.caption.weight(.medium))
                                     .foregroundColor(SemanticColors.textSecondary)
                                     .lineLimit(1)
@@ -94,76 +90,78 @@ public struct MainContainerView: View {
                     Spacer(minLength: 6)
 
                     HStack(spacing: 6) {
-                        // HRPartner Bulletin ("Bản tin HRPartner") Button right next to Task Reminder Bell
-                        Button {
-                            HapticsManager.lightImpact()
-                            viewModel.isBulletinSheetPresented = true
-                        } label: {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: "newspaper.fill")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(theme.primary)
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.white.opacity(0.92))
-                                    .clipShape(Circle())
-                                    .overlay(
-                                        Circle()
-                                            .stroke(theme.topBarBorder, lineWidth: 0.8)
-                                    )
-                                if viewModel.unreadBulletinCount > 0 {
-                                    Text("\(min(99, viewModel.unreadBulletinCount))")
-                                        .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                        .contentTransition(.numericText())
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(Color.red)
-                                        .foregroundColor(.white)
-                                        .clipShape(Capsule())
-                                        .offset(x: 4, y: -2)
+                        if viewModel.shouldShowTopBarBulletinAndReminder {
+                            // HRPartner Bulletin ("Bản tin HRPartner") Button right next to Task Reminder Bell
+                            Button {
+                                HapticsManager.lightImpact()
+                                viewModel.isBulletinSheetPresented = true
+                            } label: {
+                                ZStack(alignment: .topTrailing) {
+                                    Image(systemName: "newspaper.fill")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(theme.primary)
+                                        .frame(width: 36, height: 36)
+                                        .background(Color.white.opacity(0.92))
+                                        .clipShape(Circle())
+                                        .overlay(
+                                            Circle()
+                                                .stroke(theme.topBarBorder, lineWidth: 0.8)
+                                        )
+                                    if viewModel.unreadBulletinCount > 0 {
+                                        Text("\(min(99, viewModel.unreadBulletinCount))")
+                                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                            .contentTransition(.numericText())
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.red)
+                                            .foregroundColor(.white)
+                                            .clipShape(Capsule())
+                                            .offset(x: 4, y: -2)
+                                    }
                                 }
+                                .frame(minWidth: 40, minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            .frame(minWidth: 40, minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(HrpPressableButtonStyle())
-                        .accessibilityLabel(HrpBulletinContract.screenTitle)
-                        .accessibilityIdentifier("topbar_bulletin_button")
+                            .buttonStyle(HrpPressableButtonStyle())
+                            .accessibilityLabel(HrpBulletinContract.screenTitle)
+                            .accessibilityIdentifier("topbar_bulletin_button")
 
-                        // Task Reminder Bell with Enabled Count Badge (>= 40x44pt hit target)
-                        Button {
-                            HapticsManager.lightImpact()
-                            viewModel.refreshTaskReminders()
-                            viewModel.isTaskReminderSheetPresented = true
-                        } label: {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: "bell.fill")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(theme.primary)
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.white.opacity(0.92))
-                                    .clipShape(Circle())
-                                    .overlay(
-                                        Circle()
-                                            .stroke(theme.topBarBorder, lineWidth: 0.8)
-                                    )
-                                if viewModel.enabledRemindersCount > 0 {
-                                    Text("\(min(99, viewModel.enabledRemindersCount))")
-                                        .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                        .contentTransition(.numericText())
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(Color.red)
-                                        .foregroundColor(.white)
-                                        .clipShape(Capsule())
-                                        .offset(x: 4, y: -2)
+                            // Task Reminder Bell with Enabled Count Badge (>= 40x44pt hit target)
+                            Button {
+                                HapticsManager.lightImpact()
+                                viewModel.refreshTaskReminders()
+                                viewModel.isTaskReminderSheetPresented = true
+                            } label: {
+                                ZStack(alignment: .topTrailing) {
+                                    Image(systemName: "bell.fill")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(theme.primary)
+                                        .frame(width: 36, height: 36)
+                                        .background(Color.white.opacity(0.92))
+                                        .clipShape(Circle())
+                                        .overlay(
+                                            Circle()
+                                                .stroke(theme.topBarBorder, lineWidth: 0.8)
+                                        )
+                                    if viewModel.enabledRemindersCount > 0 {
+                                        Text("\(min(99, viewModel.enabledRemindersCount))")
+                                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                            .contentTransition(.numericText())
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.red)
+                                            .foregroundColor(.white)
+                                            .clipShape(Capsule())
+                                            .offset(x: 4, y: -2)
+                                    }
                                 }
+                                .frame(minWidth: 40, minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            .frame(minWidth: 40, minHeight: 44)
-                            .contentShape(Rectangle())
+                            .buttonStyle(HrpPressableButtonStyle())
+                            .accessibilityLabel("Nhắc việc")
+                            .accessibilityIdentifier("topbar_reminder_button")
                         }
-                        .buttonStyle(HrpPressableButtonStyle())
-                        .accessibilityLabel("Nhắc việc")
-                        .accessibilityIdentifier("topbar_reminder_button")
 
                         // Theme Selector & Logout Menu (>= 44x44pt hit target)
                         Menu {
@@ -228,25 +226,29 @@ public struct MainContainerView: View {
             // Active Screen Content + Floating Toast Layer (does not occupy layout space or shift UI)
             ZStack(alignment: .top) {
                 Group {
-                    switch viewModel.currentDestination {
-                    case .dashboard:
-                        DashboardScreen(viewModel: viewModel)
-                    case .newEntry:
-                        if viewModel.canAccessNewWorkerEntry {
-                            DirectEntryNewWorkersScreen(viewModel: viewModel)
-                        } else {
-                            DashboardScreen(viewModel: viewModel)
-                        }
-                    case .workers:
-                        WorkersScreen(viewModel: viewModel)
-                    case .recruitment:
-                        RecruitmentPostsScreen(viewModel: viewModel)
-                    case .attendance:
-                        AttendanceScreen(viewModel: viewModel)
-                    case .workReports:
-                        WorkReportsScreen(viewModel: viewModel)
-                    case .partnerPortal:
+                    if viewModel.currentUser?.isPartner == true || viewModel.currentDestination == .partnerPortal {
                         PartnerPortalScreen(viewModel: viewModel)
+                    } else {
+                        switch viewModel.currentDestination {
+                        case .dashboard:
+                            DashboardScreen(viewModel: viewModel)
+                        case .newEntry:
+                            if viewModel.canAccessNewWorkerEntry {
+                                DirectEntryNewWorkersScreen(viewModel: viewModel)
+                            } else {
+                                DashboardScreen(viewModel: viewModel)
+                            }
+                        case .workers:
+                            WorkersScreen(viewModel: viewModel)
+                        case .recruitment:
+                            RecruitmentPostsScreen(viewModel: viewModel)
+                        case .attendance:
+                            AttendanceScreen(viewModel: viewModel)
+                        case .workReports:
+                            WorkReportsScreen(viewModel: viewModel)
+                        case .partnerPortal:
+                            PartnerPortalScreen(viewModel: viewModel)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -322,32 +324,42 @@ public struct MainContainerView: View {
                 .frame(height: 0.5)
 
             // Bottom Navigation Bar (Native HIG translucent bar, filled vs outline SF Symbols, >= 49pt height)
-            let visibleDestinations = viewModel.visibleMainDestinations
             HStack(spacing: 0) {
-                ForEach(visibleDestinations) { dest in
-                    let isSelected = viewModel.currentDestination == dest
-                    Button {
-                        KeyboardDismissal.dismiss()
-                        if viewModel.currentDestination != dest {
-                            HapticsManager.selection()
+                if viewModel.currentUser?.isPartner == true {
+                    let visiblePartnerTabs = viewModel.visiblePartnerTabs
+                    ForEach(visiblePartnerTabs) { tab in
+                        let isSelected = viewModel.selectedPartnerTab == tab
+                        bottomTabBarItem(
+                            title: tab.titleVi,
+                            iconName: tab.tabIconName(isSelected: isSelected),
+                            isSelected: isSelected,
+                            primaryColor: theme.primary,
+                            accessibilityId: "partner_footer_tab_\(tab.rawValue)"
+                        ) {
+                            if viewModel.selectedPartnerTab != tab ||
+                                (tab == .account && viewModel.selectedPartnerAccountSubSection != nil) {
+                                HapticsManager.selection()
+                            }
+                            viewModel.selectPartnerTab(tab)
                         }
-                        viewModel.navigateTo(dest)
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: dest.tabIconName(isSelected: isSelected))
-                                .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                                .scaleEffect(isSelected ? 1.04 : 1.0)
-                                .animation(.spring(response: 0.26, dampingFraction: 0.78), value: isSelected)
-                            Text(dest.titleVi)
-                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 49)
-                        .padding(.vertical, 4)
-                        .foregroundColor(isSelected ? theme.primary : SemanticColors.textMuted)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                } else {
+                    let visibleDestinations = viewModel.visibleMainDestinations
+                    ForEach(visibleDestinations) { dest in
+                        let isSelected = viewModel.currentDestination == dest
+                        bottomTabBarItem(
+                            title: dest.titleVi,
+                            iconName: dest.tabIconName(isSelected: isSelected),
+                            isSelected: isSelected,
+                            primaryColor: theme.primary,
+                            accessibilityId: nil
+                        ) {
+                            if viewModel.currentDestination != dest {
+                                HapticsManager.selection()
+                            }
+                            viewModel.navigateTo(dest)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 6)
@@ -359,18 +371,64 @@ public struct MainContainerView: View {
                 .ignoresSafeArea(edges: .bottom)
             )
         }
-        .sheet(isPresented: $viewModel.isBulletinSheetPresented) {
+        .sheet(isPresented: hrpOnlySheetBinding($viewModel.isBulletinSheetPresented)) {
             HrpBulletinSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
         }
-        .sheet(isPresented: $viewModel.isTaskReminderSheetPresented) {
+        .sheet(isPresented: hrpOnlySheetBinding($viewModel.isTaskReminderSheetPresented)) {
             TaskReminderSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
         }
-        .sheet(isPresented: $viewModel.isNotificationSheetPresented) {
+        .sheet(isPresented: hrpOnlySheetBinding($viewModel.isNotificationSheetPresented)) {
             NotificationDrawerSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
         }
+    }
+
+    @ViewBuilder
+    private func bottomTabBarItem(
+        title: String,
+        iconName: String,
+        isSelected: Bool,
+        primaryColor: Color,
+        accessibilityId: String?,
+        action: @escaping () -> Void
+    ) -> some View {
+        let button = Button {
+            KeyboardDismissal.dismiss()
+            action()
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: iconName)
+                    .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
+                    .scaleEffect(isSelected ? 1.04 : 1.0)
+                    .animation(.spring(response: 0.26, dampingFraction: 0.78), value: isSelected)
+                Text(title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity, minHeight: 49)
+            .padding(.vertical, 4)
+            .foregroundColor(isSelected ? primaryColor : SemanticColors.textMuted)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+
+        if let accessibilityId {
+            button.accessibilityIdentifier(accessibilityId)
+        } else {
+            button
+        }
+    }
+
+    private func hrpOnlySheetBinding(_ source: Binding<Bool>) -> Binding<Bool> {
+        Binding(
+            get: { viewModel.shouldShowTopBarBulletinAndReminder && source.wrappedValue },
+            set: { newValue in
+                source.wrappedValue = viewModel.shouldShowTopBarBulletinAndReminder ? newValue : false
+            }
+        )
     }
 }
 

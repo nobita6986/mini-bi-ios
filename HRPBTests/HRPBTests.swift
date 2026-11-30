@@ -7578,4 +7578,374 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(capturedBody?["confirmPassword"] as? String, "newpass1")
         XCTAssertEqual(capturedBody?.keys.count, 3, "Change-password body must have exactly 3 keys")
     }
+
+    // MARK: - Partner Portal Unified Shell Header & Role-Specific Footer Tests (PR #9)
+
+    @MainActor
+    private func makeIsolatedPartnerTestContext() -> (
+        client: BackendHttpClient,
+        repository: MiniBiRepository,
+        viewModel: MiniBiViewModel,
+        reminderManager: TaskReminderManager,
+        cleanup: () -> Void
+    ) {
+        let client = makeMockHttpClient()
+        let keychain = KeychainStore(serviceName: "com.aistudio.minibi.partner.shell.\(UUID().uuidString)")
+        let suiteName = "com.aistudio.minibi.partner.shell.\(UUID().uuidString)"
+        let isolatedDefaults = UserDefaults(suiteName: suiteName)
+        let testDefaults = isolatedDefaults ?? .standard
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("partner_shell_outbox_\(UUID().uuidString)", isDirectory: true)
+
+        let repository = MiniBiRepository(httpClient: client, keychain: keychain)
+        let anchorManager = AttendanceTimeAnchorManager(httpClient: client, keychain: keychain)
+        let outboxService = AttendanceOutboxService(
+            httpClient: client,
+            timeAnchorManager: anchorManager,
+            customStorageDirectory: tempDir
+        )
+        let reminderManager = TaskReminderManager(
+            userDefaults: testDefaults,
+            storageKey: "partner_test_reminders_\(UUID().uuidString)",
+            scheduleSystemNotifications: false,
+            playSystemAudioPreview: false
+        )
+        let viewModel = MiniBiViewModel(
+            repository: repository,
+            directEntryService: DirectEntryService(httpClient: client),
+            workReportsService: WorkReportsAndReportingService(httpClient: client),
+            attendanceOutboxService: outboxService,
+            timeAnchorManager: anchorManager,
+            notificationService: NotificationService(httpClient: client),
+            leaveService: LeaveService(httpClient: client),
+            attendanceExplanationService: AttendanceExplanationService(httpClient: client),
+            salaryAdvanceService: SalaryAdvanceService(httpClient: client),
+            recruitmentPostService: RecruitmentPostService(httpClient: client),
+            taskReminderManager: reminderManager,
+            draftStoreDefaults: testDefaults
+        )
+        let cleanup = {
+            try? FileManager.default.removeItem(at: tempDir)
+            isolatedDefaults?.removePersistentDomain(forName: suiteName)
+        }
+        return (client, repository, viewModel, reminderManager, cleanup)
+    }
+
+    func testPartnerPortalTabs_VendorCTVAndHrpParity() throws {
+        let vendorUser = MiniBiUser(
+            id: "partner-vendor-1",
+            username: "vnd001",
+            fullName: "Công ty TNHH Vendor A",
+            partnerAccount: PartnerAccount(
+                partnerKind: "VENDOR",
+                partnerCode: "VND001",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        let vendorTabs = PartnerPortalTab.resolveTabs(for: vendorUser)
+        XCTAssertEqual(vendorTabs, [.overview, .workers, .finance, .recruitment, .account])
+        XCTAssertEqual(
+            vendorTabs.map(\.titleVi),
+            ["Tổng quan", "Nhân sự", "Tài chính", "Tin tuyển dụng", "Tài khoản"]
+        )
+        XCTAssertEqual(PartnerPortalTab.resolveDefaultTab(for: vendorUser), .overview)
+
+        let expectedIcons: [(PartnerPortalTab, String, String)] = [
+            (.overview, "chart.bar.fill", "chart.bar"),
+            (.workers, "person.3.fill", "person.3"),
+            (.finance, "banknote.fill", "banknote"),
+            (.recruitment, "megaphone.fill", "megaphone"),
+            (.account, "person.crop.circle.fill", "person.crop.circle")
+        ]
+        for (tab, filledIcon, outlineIcon) in expectedIcons {
+            XCTAssertEqual(tab.tabIconName(isSelected: true), filledIcon)
+            XCTAssertEqual(tab.tabIconName(isSelected: false), outlineIcon)
+        }
+
+        let ctvUser = MiniBiUser(
+            id: "partner-ctv-1",
+            username: "ctv001",
+            fullName: "Nguyễn Văn CTV",
+            partnerAccount: PartnerAccount(
+                partnerKind: "COLLABORATOR",
+                partnerCode: "CTV001",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        let ctvTabs = PartnerPortalTab.resolveTabs(for: ctvUser)
+        XCTAssertEqual(ctvTabs, [.recruitment, .account])
+        XCTAssertEqual(ctvTabs.map(\.titleVi), ["Tin tuyển dụng", "Tài khoản"])
+        XCTAssertEqual(PartnerPortalTab.resolveDefaultTab(for: ctvUser), .recruitment)
+        XCTAssertFalse(ctvTabs.contains(.overview))
+        XCTAssertFalse(ctvTabs.contains(.workers))
+        XCTAssertFalse(ctvTabs.contains(.finance))
+
+        let hrpUser = MiniBiUser(
+            id: "hrp-user-1",
+            username: "hrp.user",
+            fullName: "Nhân sự HRP",
+            permissions: ["entry_create", "submission_create", "entry_read", "entry_own"],
+            allowedWorkerTabs: ["managed", "recruited"],
+            partnerAccount: nil
+        )
+        XCTAssertEqual(PartnerPortalTab.resolveTabs(for: hrpUser), [])
+        XCTAssertEqual(PartnerPortalTab.resolveTabs(for: nil), [])
+        XCTAssertEqual(
+            MiniBiNavDestination.resolveMainNavigationDestinations(for: hrpUser),
+            [.dashboard, .workReports, .attendance, .workers, .recruitment]
+        )
+        XCTAssertEqual(MiniBiNavDestination.resolveDefaultDestination(for: hrpUser), .attendance)
+        XCTAssertEqual(MiniBiNavDestination.resolveMainNavigationDestinations(for: vendorUser), [.partnerPortal])
+        XCTAssertEqual(MiniBiNavDestination.resolveMainNavigationDestinations(for: ctvUser), [.partnerPortal])
+        XCTAssertEqual(MiniBiNavDestination.resolveDefaultDestination(for: vendorUser), .partnerPortal)
+        XCTAssertEqual(MiniBiNavDestination.resolveDefaultDestination(for: ctvUser), .partnerPortal)
+    }
+
+    @MainActor
+    func testPartnerHeaderPreservedAcrossTabsAndSubSections() throws {
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedPartnerTestContext()
+        defer {
+            ctx.cleanup()
+            MockURLProtocol.resetRecordedUrls()
+        }
+        let viewModel = ctx.viewModel
+
+        let vendorWithName = MiniBiUser(
+            id: "vendor-hdr-1",
+            username: "vnd001",
+            fullName: "Công ty TNHH An Phát",
+            partnerAccount: PartnerAccount(
+                partnerKind: "VENDOR",
+                partnerCode: "VND001",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        let vendorNoName = MiniBiUser(
+            id: "vendor-hdr-2",
+            username: "vnd002",
+            fullName: "   ",
+            partnerAccount: PartnerAccount(
+                partnerKind: "VENDOR",
+                partnerCode: "VND002",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        let hrpHandleFallback = MiniBiUser(
+            id: "hrp-hdr-1",
+            username: "hrp.handle",
+            fullName: "",
+            permissions: ["entry_read"],
+            partnerAccount: nil
+        )
+
+        XCTAssertEqual(vendorWithName.topBarDisplayName, "Công ty TNHH An Phát")
+        XCTAssertEqual(vendorNoName.topBarDisplayName, "VND002")
+        XCTAssertEqual(hrpHandleFallback.topBarDisplayName, "hrp.handle")
+
+        func assertUnifiedHeaderPreserved(expectedDisplayName: String, contextLabel: String) {
+            XCTAssertEqual(viewModel.currentDestination, .partnerPortal, contextLabel)
+            XCTAssertFalse(viewModel.shouldShowTopBarBulletinAndReminder, contextLabel)
+            XCTAssertFalse(viewModel.environmentConfig.appBrandBadgeText.isEmpty, contextLabel)
+            XCTAssertEqual(viewModel.environmentConfig.appBrandBadgeText, "BI", contextLabel)
+            XCTAssertEqual(viewModel.headerUserDisplayName, expectedDisplayName, contextLabel)
+        }
+
+        viewModel.onAuthenticatedSessionEstablished(user: vendorWithName)
+        XCTAssertEqual(viewModel.selectedPartnerTab, .overview)
+        XCTAssertNil(viewModel.selectedPartnerAccountSubSection)
+        XCTAssertEqual(viewModel.visiblePartnerTabs.count, 5)
+        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Vendor initial session")
+
+        for tab in [PartnerPortalTab.workers, .finance, .recruitment, .account] {
+            viewModel.selectPartnerTab(tab)
+            XCTAssertEqual(viewModel.selectedPartnerTab, tab)
+            XCTAssertNil(viewModel.selectedPartnerAccountSubSection)
+            assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Vendor tab \(tab.rawValue)")
+        }
+
+        viewModel.openPartnerAccountSubSection(.profile)
+        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
+        XCTAssertEqual(viewModel.selectedPartnerAccountSubSection, .profile)
+        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Partner profile sub-section")
+
+        viewModel.openPartnerAccountSubSection(.changePassword)
+        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
+        XCTAssertEqual(viewModel.selectedPartnerAccountSubSection, .changePassword)
+        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Partner change password sub-section")
+
+        viewModel.closePartnerAccountSubSection()
+        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
+        XCTAssertNil(viewModel.selectedPartnerAccountSubSection)
+        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Close partner sub-section")
+
+        viewModel.openPartnerAccountSubSection(.profile)
+        XCTAssertEqual(viewModel.selectedPartnerAccountSubSection, .profile)
+        viewModel.selectPartnerTab(.account)
+        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
+        XCTAssertNil(viewModel.selectedPartnerAccountSubSection, "Re-tapping account tab should return to account root")
+        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Re-tap account tab")
+
+        // Partner code fallback when fullName is empty
+        viewModel.onAuthenticatedSessionEstablished(user: vendorNoName)
+        assertUnifiedHeaderPreserved(expectedDisplayName: "VND002", contextLabel: "Vendor partnerCode fallback")
+
+        // CTV role restrictions & non-partner destination guard
+        let ctvUser = MiniBiUser(
+            id: "ctv-hdr-1",
+            username: "ctv001",
+            fullName: "CTV Trần Thị Hoa",
+            partnerAccount: PartnerAccount(
+                partnerKind: "COLLABORATOR",
+                partnerCode: "CTV001",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        viewModel.onAuthenticatedSessionEstablished(user: ctvUser)
+        XCTAssertEqual(viewModel.selectedPartnerTab, .recruitment)
+        XCTAssertEqual(viewModel.visiblePartnerTabs, [.recruitment, .account])
+        assertUnifiedHeaderPreserved(expectedDisplayName: "CTV Trần Thị Hoa", contextLabel: "CTV initial session")
+
+        for forbiddenTab in [PartnerPortalTab.overview, .workers, .finance] {
+            viewModel.selectPartnerTab(forbiddenTab)
+            XCTAssertEqual(viewModel.selectedPartnerTab, .recruitment, "CTV must not switch to \(forbiddenTab.rawValue)")
+        }
+
+        viewModel.selectPartnerTab(.account)
+        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
+        assertUnifiedHeaderPreserved(expectedDisplayName: "CTV Trần Thị Hoa", contextLabel: "CTV account tab")
+
+        for forbiddenDest in [MiniBiNavDestination.dashboard, .attendance, .workers, .workReports, .recruitment, .newEntry] {
+            viewModel.navigateTo(forbiddenDest)
+            XCTAssertEqual(viewModel.currentDestination, .partnerPortal, "Partner must not navigate to \(forbiddenDest.rawValue)")
+        }
+
+        // Verify HRP contrast keeps bulletin + reminder top bar controls visible
+        viewModel.currentUser = hrpHandleFallback
+        viewModel.isAuthenticated = true
+        XCTAssertTrue(viewModel.shouldShowTopBarBulletinAndReminder)
+    }
+
+    @MainActor
+    func testPartnerSessionIsolation_NoInternalHrpApiCalls() async throws {
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/auth/login" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"actor":{"app_user_id":"vendor-iso-1","username":"vnd_iso","display_name":"vnd_iso","partner_account":{"partner_kind":"VENDOR","partner_code":"VND-ISO","account_state":"ACTIVE","must_change_password":false}}}"#
+                )
+            }
+            if path == "/api/auth/session" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"actor":{"app_user_id":"ctv-iso-1","username":"ctv_iso","display_name":"ctv_iso","partner_account":{"partner_kind":"COLLABORATOR","partner_code":"CTV-ISO","account_state":"ACTIVE","must_change_password":false}}}"#
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedPartnerTestContext()
+        defer {
+            ctx.cleanup()
+            MockURLProtocol.resetRecordedUrls()
+        }
+        let repo = ctx.repository
+        let viewModel = ctx.viewModel
+
+        let forbiddenPrefixes = [
+            "/api/direct-entry/",
+            "/api/attendance/",
+            "/api/work-reports/",
+            "/api/bulletins",
+            "/api/notifications",
+            "/api/leave/",
+            "/api/recruitment-posts",
+            "/api/reporting/",
+            "/api/salary-advance/"
+        ]
+
+        // 1. Repository login(loginMode: "partner") + fetchCurrentUser() for Vendor & CTV must hit ONLY auth endpoints
+        let loginRes = await repo.login(identifier: "VND-ISO", password: "secret", loginMode: "partner")
+        guard case .success(let vendorUser, _) = loginRes else {
+            XCTFail("Expected partner login to succeed")
+            return
+        }
+        XCTAssertTrue(vendorUser.isVendorPartner)
+
+        let sessionRes = await repo.fetchCurrentUser()
+        guard case .success(let ctvUser, _) = sessionRes else {
+            XCTFail("Expected partner session fetch to succeed")
+            return
+        }
+        XCTAssertTrue(ctvUser.isCollaboratorPartner)
+
+        let repoUrls = MockURLProtocol.recordedUrls()
+        XCTAssertEqual(repoUrls.count, 2)
+        XCTAssertTrue(repoUrls.contains(where: { $0.contains("/api/auth/login") }))
+        XCTAssertTrue(repoUrls.contains(where: { $0.contains("/api/auth/session") }))
+        for prefix in forbiddenPrefixes {
+            XCTAssertFalse(
+                repoUrls.contains(where: { $0.contains(prefix) }),
+                "Partner auth/session must NEVER call internal HRP endpoint \(prefix); got \(repoUrls)"
+            )
+        }
+
+        // 2. MiniBiViewModel session establishment + guarded HRP actions must fire ZERO internal HRP endpoints
+        MockURLProtocol.resetRecordedUrls()
+        viewModel.onAuthenticatedSessionEstablished(user: vendorUser)
+        viewModel.reloadBulletins(notifyNewItems: true)
+        await viewModel.refreshNotifications()
+        viewModel.openBulletinFromNotification(bulletinId: "b-test-1")
+        await viewModel.loadRecruitmentPosts(reset: true)
+        viewModel.selectPartnerTab(.workers)
+        viewModel.selectPartnerTab(.finance)
+        viewModel.selectPartnerTab(.recruitment)
+        viewModel.selectPartnerTab(.account)
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        let vmUrls = MockURLProtocol.recordedUrls()
+        for prefix in forbiddenPrefixes {
+            XCTAssertFalse(
+                vmUrls.contains(where: { $0.contains(prefix) }),
+                "Partner ViewModel session must NEVER call internal HRP endpoint \(prefix); got \(vmUrls)"
+            )
+        }
+        XCTAssertEqual(vmUrls, [], "No network calls should be triggered during partner shell/tab switching or guarded HRP actions")
+        XCTAssertEqual(viewModel.bulletinUnreadTotal, 0)
+        XCTAssertTrue(viewModel.notifications.isEmpty)
+        XCTAssertEqual(viewModel.unreadNotificationCount, 0)
+        XCTAssertFalse(viewModel.isBulletinSheetPresented)
+        XCTAssertEqual(ctx.reminderManager.lastSyncedAppBadgeCount, 0)
+
+        // 3. Repeat ViewModel isolation check for CTV session
+        MockURLProtocol.resetRecordedUrls()
+        viewModel.onAuthenticatedSessionEstablished(user: ctvUser)
+        viewModel.reloadBulletins(notifyNewItems: true)
+        await viewModel.refreshNotifications()
+        await viewModel.loadRecruitmentPosts(reset: true)
+        viewModel.selectPartnerTab(.account)
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let ctvVmUrls = MockURLProtocol.recordedUrls()
+        for prefix in forbiddenPrefixes {
+            XCTAssertFalse(
+                ctvVmUrls.contains(where: { $0.contains(prefix) }),
+                "CTV Partner ViewModel session must NEVER call internal HRP endpoint \(prefix); got \(ctvVmUrls)"
+            )
+        }
+        XCTAssertEqual(ctvVmUrls, [])
+    }
 }
