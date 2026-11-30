@@ -4,10 +4,9 @@ import SwiftUI
 // Mirrors Android's `ui/screens/LoginScreen.kt` 100%
 
 // MARK: - Account Type Selector
-enum LoginAccountType: String, CaseIterable {
+public enum LoginAccountType: String, CaseIterable {
     case hrp = "HRP"
     case partner = "Vendor / CTV"
-    case worker = "NLĐ"
 }
 
 public struct LoginScreen: View {
@@ -75,11 +74,10 @@ public struct LoginScreen: View {
                     }
                     .padding(.bottom, 4)
 
-                    // Account type selector (HRP / Vendor·CTV / NLĐ)
+                    // Account type selector (HRP / Vendor · CTV)
                     HStack(spacing: 0) {
                         ForEach(LoginAccountType.allCases, id: \.self) { type in
                             Button {
-                                guard type != .worker else { return }
                                 HapticsManager.selection()
                                 selectedAccountType = type
                                 viewModel.loginIdentifierInput = ""
@@ -90,9 +88,7 @@ public struct LoginScreen: View {
                                 Text(type.rawValue)
                                     .font(.subheadline.weight(selectedAccountType == type ? .bold : .regular))
                                     .foregroundColor(
-                                        type == .worker
-                                            ? SemanticColors.textMuted.opacity(0.4)
-                                            : selectedAccountType == type ? .white : SemanticColors.textSecondary
+                                        selectedAccountType == type ? .white : SemanticColors.textSecondary
                                     )
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
@@ -100,8 +96,8 @@ public struct LoginScreen: View {
                                         selectedAccountType == type ? theme.primary : Color.clear
                                     )
                             }
-                            .disabled(type == .worker || viewModel.isLoggingIn)
-                            .accessibilityLabel(type == .worker ? "\(type.rawValue) — chức năng đang phát triển" : type.rawValue)
+                            .disabled(viewModel.isLoggingIn)
+                            .accessibilityLabel(type.rawValue)
                             .accessibilityAddTraits(selectedAccountType == type ? .isSelected : [])
                         }
                     }
@@ -381,6 +377,9 @@ public struct LoginScreen: View {
             if let pending = accountPendingDeletion {
                 Text("Tài khoản \(pending.identifier) sẽ được gỡ khỏi danh sách đăng nhập nhanh trên thiết bị này.")
             }
+        }
+        .onAppear {
+            selectedAccountType = (viewModel.pendingLoginMode == "partner") ? .partner : .hrp
         }
     }
 

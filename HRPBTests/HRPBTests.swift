@@ -7582,20 +7582,25 @@ final class HRPBTests: XCTestCase {
     // MARK: - Partner Portal Unified Shell Header & Role-Specific Footer Tests (PR #9)
 
     @MainActor
-    private func makeIsolatedPartnerTestContext() -> (
+    private func makeIsolatedAppContext(
+        scopePrefix: String,
+        useMockPublicJobsService: Bool = false
+    ) -> (
         client: BackendHttpClient,
         repository: MiniBiRepository,
+        publicJobsService: PublicJobsPortalService,
         viewModel: MiniBiViewModel,
         reminderManager: TaskReminderManager,
+        testDefaults: UserDefaults,
         cleanup: () -> Void
     ) {
         let client = makeMockHttpClient()
-        let keychain = KeychainStore(serviceName: "com.aistudio.minibi.partner.shell.\(UUID().uuidString)")
-        let suiteName = "com.aistudio.minibi.partner.shell.\(UUID().uuidString)"
+        let keychain = KeychainStore(serviceName: "com.aistudio.minibi.\(scopePrefix).\(UUID().uuidString)")
+        let suiteName = "com.aistudio.minibi.\(scopePrefix).\(UUID().uuidString)"
         let isolatedDefaults = UserDefaults(suiteName: suiteName)
         let testDefaults = isolatedDefaults ?? .standard
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("partner_shell_outbox_\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("\(scopePrefix)_outbox_\(UUID().uuidString)", isDirectory: true)
 
         let repository = MiniBiRepository(httpClient: client, keychain: keychain)
         let anchorManager = AttendanceTimeAnchorManager(httpClient: client, keychain: keychain)
@@ -7606,10 +7611,13 @@ final class HRPBTests: XCTestCase {
         )
         let reminderManager = TaskReminderManager(
             userDefaults: testDefaults,
-            storageKey: "partner_test_reminders_\(UUID().uuidString)",
+            storageKey: "\(scopePrefix)_reminders_\(UUID().uuidString)",
             scheduleSystemNotifications: false,
             playSystemAudioPreview: false
         )
+        let publicJobsService = useMockPublicJobsService
+            ? PublicJobsPortalService(defaults: testDefaults, protocolClasses: [MockURLProtocol.self])
+            : .shared
         let viewModel = MiniBiViewModel(
             repository: repository,
             directEntryService: DirectEntryService(httpClient: client),
@@ -7622,13 +7630,26 @@ final class HRPBTests: XCTestCase {
             salaryAdvanceService: SalaryAdvanceService(httpClient: client),
             recruitmentPostService: RecruitmentPostService(httpClient: client),
             taskReminderManager: reminderManager,
-            draftStoreDefaults: testDefaults
+            draftStoreDefaults: testDefaults,
+            publicJobsService: publicJobsService
         )
         let cleanup = {
             try? FileManager.default.removeItem(at: tempDir)
             isolatedDefaults?.removePersistentDomain(forName: suiteName)
         }
-        return (client, repository, viewModel, reminderManager, cleanup)
+        return (client, repository, publicJobsService, viewModel, reminderManager, testDefaults, cleanup)
+    }
+
+    @MainActor
+    private func makeIsolatedPartnerTestContext() -> (
+        client: BackendHttpClient,
+        repository: MiniBiRepository,
+        viewModel: MiniBiViewModel,
+        reminderManager: TaskReminderManager,
+        cleanup: () -> Void
+    ) {
+        let ctx = makeIsolatedAppContext(scopePrefix: "partner.shell", useMockPublicJobsService: false)
+        return (ctx.client, ctx.repository, ctx.viewModel, ctx.reminderManager, ctx.cleanup)
     }
 
     func testPartnerPortalTabs_VendorCTVAndHrpParity() throws {
@@ -7947,5 +7968,856 @@ final class HRPBTests: XCTestCase {
             )
         }
         XCTAssertEqual(ctvVmUrls, [])
+    }
+
+    // MARK: - Public Jobs Portal & Quick Apply Tests (PR #63)
+
+    private static func makePublicJobJson(
+        id: String,
+        briefId: String,
+        publicSlug: String,
+        customerName: String,
+        provinceCode: String = "BAC_GIANG",
+        provinceName: String = "Bắc Giang",
+        industrialParkCode: String = "KCN_QUANG_CHAU",
+        industrialParkName: String = "KCN Quang Châu",
+        salaryAdvanceAvailable: Bool = true
+    ) -> String {
+        let advanceAmountJson = salaryAdvanceAvailable ? #""1000000""# : "null"
+        let advanceScheduleJson = salaryAdvanceAvailable ? #""Thứ 6 hàng tuần""# : "null"
+        return """
+        {
+          "id": "\(id)",
+          "brief_id": "\(briefId)",
+          "public_slug": "\(publicSlug)",
+          "version": 2,
+          "published_at": "2026-11-29T08:00:00Z",
+          "updated_at": "2026-11-30T09:15:00Z",
+          "location": {
+            "province_code": "\(provinceCode)",
+            "province_name": "\(provinceName)",
+            "industrial_park_code": "\(industrialParkCode)",
+            "industrial_park_name": "\(industrialParkName)"
+          },
+          "general": {
+            "customer_name": "\(customerName)",
+            "investment_origin": "Trung Quốc",
+            "manufacturing_industry": "Linh kiện điện tử",
+            "job_description": "Lắp ráp và kiểm tra sản phẩm trên dây chuyền",
+            "environment_types": ["CLEAN_ROOM"],
+            "work_postures": ["SITTING", "STANDING"],
+            "shift_pattern": "TWO_SHIFTS",
+            "shift_details": "Ca ngày 08:00-20:00, ca đêm 20:00-08:00",
+            "labor_types": [
+              {"labor_type_key": "THOI_VU", "display_name": "Thời vụ"},
+              {"labor_type_key": "CHINH_THUC", "display_name": "Chính thức"}
+            ],
+            "supply_schedule_text": "Phỏng vấn đi làm ngay",
+            "expected_headcount": 120
+          },
+          "candidate": {
+            "age_min": 18,
+            "age_max": 42,
+            "gender_requirement": "ANY",
+            "gender_label": "Nam/Nữ",
+            "education_requirement": "SECONDARY",
+            "experience_required": false,
+            "experience_details": null,
+            "accept_former_customer_workers": true,
+            "entry_assessment_text": "Đọc viết cơ bản",
+            "other_requirements_text": "Sức khỏe tốt"
+          },
+          "compensation": {
+            "base_salary_vnd": "7500000",
+            "base_salary_conditions": "Đủ 26 công",
+            "attendance_bonus_vnd": "500000",
+            "attendance_bonus_conditions": null,
+            "living_allowance_vnd": "300000",
+            "living_allowance_conditions": null,
+            "seniority_allowance_vnd": null,
+            "seniority_allowance_conditions": null,
+            "eyesight_allowance_vnd": null,
+            "eyesight_allowance_conditions": null,
+            "other_allowance_text": "Phụ cấp phòng sạch 300.000 đ",
+            "average_income_min_vnd": "9000000",
+            "average_income_max_vnd": "14000000",
+            "salary_payment_schedule": "Ngày 15 hàng tháng",
+            "salary_advance_available": \(salaryAdvanceAvailable ? "true" : "false"),
+            "salary_advance_amount_vnd": \(advanceAmountJson),
+            "salary_advance_schedule": \(advanceScheduleJson),
+            "weekly_salary_available": false,
+            "weekly_salary_payment_schedule": null,
+            "day_shift_8h_vnd": "280000",
+            "day_shift_11h_vnd": "410000",
+            "night_shift_8h_vnd": "340000",
+            "night_shift_11h_vnd": "490000",
+            "sunday_day_11h_vnd": null,
+            "sunday_night_11h_vnd": null,
+            "holiday_day_11h_vnd": null,
+            "holiday_night_11h_vnd": null,
+            "ppe_provided": true,
+            "ppe_details": "Cấp đồng phục và giày bảo hộ",
+            "other_benefits": "Hỗ trợ ăn ca"
+          },
+          "documents": {
+            "require_original_cccd_and_copy": true,
+            "require_certified_resume": false,
+            "require_health_certificate_within_6_months": true,
+            "require_photo_3x4": true,
+            "require_degree_or_certificate": false,
+            "require_social_insurance_book": false,
+            "require_other_documents": true,
+            "other_documents_text": "Mang bút bi xanh"
+          }
+        }
+        """
+    }
+
+    @MainActor
+    func testPublicJobsListAndDetailParsing() async throws {
+        // 1. Contract constants & query builder rules
+        XCTAssertEqual(PublicJobsPortalContract.defaultBaseUrl, "https://vieclammienbac.com.vn")
+        XCTAssertEqual(PublicJobsPortalContract.defaultPageSize, 12)
+        XCTAssertEqual(PublicJobsPortalContract.maxPageSize, 50)
+        XCTAssertEqual(PublicJobsPortalContract.schemaVersion, 1)
+
+        let defaultQuery = PublicJobsQuery()
+        XCTAssertFalse(defaultQuery.hasActiveFilters)
+        let defaultItems = defaultQuery.buildQueryItems()
+        XCTAssertEqual(defaultItems.map(\.name), ["sort", "page", "page_size"])
+        XCTAssertEqual(defaultItems.first(where: { $0.name == "sort" })?.value, "updated_desc")
+        XCTAssertEqual(defaultItems.first(where: { $0.name == "page" })?.value, "1")
+        XCTAssertEqual(defaultItems.first(where: { $0.name == "page_size" })?.value, "12")
+
+        let emptyAndHighClamp = PublicJobsQuery(
+            q: "   ",
+            provinceCode: "",
+            industrialParkCode: nil,
+            laborTypeKey: "  ",
+            shiftPattern: "",
+            genderRequirement: nil,
+            salaryAdvanceAvailableOnly: false,
+            sort: .updatedDesc,
+            page: 0,
+            pageSize: 999
+        )
+        XCTAssertFalse(emptyAndHighClamp.hasActiveFilters)
+        let clampedItems = emptyAndHighClamp.buildQueryItems()
+        XCTAssertEqual(Set(clampedItems.map(\.name)).count, clampedItems.count, "Query keys must never duplicate")
+        for omittedKey in ["q", "province_code", "industrial_park_code", "labor_type_key", "shift_pattern", "gender_requirement", "salary_advance_available"] {
+            XCTAssertFalse(clampedItems.contains(where: { $0.name == omittedKey }), "Empty/disabled key '\(omittedKey)' must be omitted")
+        }
+        XCTAssertEqual(clampedItems.first(where: { $0.name == "page" })?.value, "1")
+        XCTAssertEqual(clampedItems.first(where: { $0.name == "page_size" })?.value, "50")
+
+        let lowClampItems = PublicJobsQuery(page: -4, pageSize: -10).buildQueryItems()
+        XCTAssertEqual(lowClampItems.first(where: { $0.name == "page" })?.value, "1")
+        XCTAssertEqual(lowClampItems.first(where: { $0.name == "page_size" })?.value, "1")
+
+        let filteredQuery = PublicJobsQuery(
+            q: "  Luxshare  ",
+            provinceCode: "BAC_GIANG",
+            industrialParkCode: "KCN_QUANG_CHAU",
+            laborTypeKey: "THOI_VU",
+            shiftPattern: "TWO_SHIFTS",
+            genderRequirement: "ANY",
+            salaryAdvanceAvailableOnly: true,
+            sort: .publishedDesc,
+            page: 2,
+            pageSize: 20
+        )
+        XCTAssertTrue(filteredQuery.hasActiveFilters)
+        let filteredItems = filteredQuery.buildQueryItems()
+        XCTAssertEqual(Set(filteredItems.map(\.name)).count, filteredItems.count)
+        let filteredMap = Dictionary(uniqueKeysWithValues: filteredItems.map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(filteredMap["q"], "Luxshare")
+        XCTAssertEqual(filteredMap["province_code"], "BAC_GIANG")
+        XCTAssertEqual(filteredMap["industrial_park_code"], "KCN_QUANG_CHAU")
+        XCTAssertEqual(filteredMap["labor_type_key"], "THOI_VU")
+        XCTAssertEqual(filteredMap["shift_pattern"], "TWO_SHIFTS")
+        XCTAssertEqual(filteredMap["gender_requirement"], "ANY")
+        XCTAssertEqual(filteredMap["salary_advance_available"], "true")
+        XCTAssertEqual(filteredMap["sort"], "published_desc")
+        XCTAssertEqual(filteredMap["page"], "2")
+        XCTAssertEqual(filteredMap["page_size"], "20")
+
+        // 2. Parse GET /api/public/jobs response (items, pagination, facets)
+        let job1Json = Self.makePublicJobJson(
+            id: "pub-1",
+            briefId: "11111111-2222-4333-8444-555555555601",
+            publicSlug: "luxshare-quang-chau",
+            customerName: "Công ty TNHH Luxshare ICT",
+            salaryAdvanceAvailable: true
+        )
+        let job2Json = Self.makePublicJobJson(
+            id: "pub-2",
+            briefId: "11111111-2222-4333-8444-555555555602",
+            publicSlug: "goertek-que-vo",
+            customerName: "Công ty TNHH Goertek Vina",
+            provinceCode: "BAC_NINH",
+            provinceName: "Bắc Ninh",
+            industrialParkCode: "KCN_QUE_VO",
+            industrialParkName: "KCN Quế Võ",
+            salaryAdvanceAvailable: false
+        )
+        let listPage1Json = """
+        {
+          "schema_version": 1,
+          "items": [\(job1Json), \(job2Json)],
+          "pagination": {
+            "page": 1,
+            "page_size": 12,
+            "total_count": 15,
+            "total_pages": 2
+          },
+          "facets": {
+            "total_published_count": 15,
+            "provinces": [
+              {"province_code": "BAC_GIANG", "display_name": "Bắc Giang", "job_count": 9},
+              {"province_code": "BAC_NINH", "display_name": "Bắc Ninh", "job_count": 6}
+            ],
+            "industrial_parks": [
+              {"industrial_park_code": "KCN_QUANG_CHAU", "province_code": "BAC_GIANG", "display_name": "KCN Quang Châu", "job_count": 9},
+              {"industrial_park_code": "KCN_QUE_VO", "province_code": "BAC_NINH", "display_name": "KCN Quế Võ", "job_count": 6}
+            ],
+            "labor_types": [
+              {"labor_type_key": "THOI_VU", "display_name": "Thời vụ", "job_count": 11},
+              {"labor_type_key": "CHINH_THUC", "display_name": "Chính thức", "job_count": 4}
+            ]
+          }
+        }
+        """
+        let parsedList = try PublicJobsPortalService.parseJobsListResponse(Data(listPage1Json.utf8))
+        XCTAssertEqual(parsedList.schemaVersion, 1)
+        XCTAssertEqual(parsedList.items.count, 2)
+        XCTAssertEqual(parsedList.items[0].id, "luxshare-quang-chau")
+        XCTAssertEqual(parsedList.items[0].itemId, "pub-1")
+        XCTAssertEqual(parsedList.items[0].location.provinceCode, "BAC_GIANG")
+        XCTAssertEqual(parsedList.items[0].location.industrialParkName, "KCN Quang Châu")
+        XCTAssertEqual(parsedList.items[0].general.customerName, "Công ty TNHH Luxshare ICT")
+        XCTAssertEqual(parsedList.items[0].general.laborTypes.map(\.laborTypeKey), ["THOI_VU", "CHINH_THUC"])
+        XCTAssertEqual(parsedList.items[0].candidate.genderLabel, "Nam/Nữ")
+        XCTAssertEqual(parsedList.items[0].compensation.averageIncomeMinVnd, "9000000")
+        XCTAssertEqual(parsedList.items[0].compensation.averageIncomeMaxVnd, "14000000")
+        XCTAssertTrue(parsedList.items[0].compensation.salaryAdvanceAvailable)
+        XCTAssertFalse(parsedList.items[1].compensation.salaryAdvanceAvailable)
+        XCTAssertTrue(parsedList.items[0].documents.requireOtherDocuments)
+        XCTAssertEqual(parsedList.items[0].documents.otherDocumentsText, "Mang bút bi xanh")
+
+        XCTAssertEqual(parsedList.pagination.page, 1)
+        XCTAssertEqual(parsedList.pagination.pageSize, 12)
+        XCTAssertEqual(parsedList.pagination.totalCount, 15)
+        XCTAssertEqual(parsedList.pagination.totalPages, 2)
+        XCTAssertTrue(parsedList.pagination.hasMore)
+        XCTAssertFalse(PublicJobsPagination(page: 2, pageSize: 12, totalCount: 15, totalPages: 2).hasMore)
+
+        XCTAssertEqual(parsedList.facets.totalPublishedCount, 15)
+        XCTAssertEqual(parsedList.facets.provinces.count, 2)
+        XCTAssertEqual(parsedList.facets.provinces[0].formattedLabel, "Bắc Giang (9)")
+        XCTAssertEqual(parsedList.facets.industrialParks.count, 2)
+        XCTAssertEqual(parsedList.facets.industrialParks[1].provinceCode, "BAC_NINH")
+        XCTAssertEqual(parsedList.facets.laborTypes.count, 2)
+        XCTAssertEqual(parsedList.facets.laborTypes[0].formattedLabel, "Thời vụ (11)")
+
+        // 3. Parse GET /api/public/jobs/{slug} canonical & alias responses
+        let canonicalDetailJson = """
+        {
+          "schema_version": 1,
+          "match_status": "FOUND_CANONICAL",
+          "canonical_slug": "luxshare-quang-chau",
+          "item": \(job1Json),
+          "related_items": [\(job2Json)]
+        }
+        """
+        let canonicalDetail = try PublicJobsPortalService.parseJobDetailResponse(Data(canonicalDetailJson.utf8))
+        XCTAssertEqual(canonicalDetail.schemaVersion, 1)
+        XCTAssertEqual(canonicalDetail.matchStatus, "FOUND_CANONICAL")
+        XCTAssertEqual(canonicalDetail.canonicalSlug, "luxshare-quang-chau")
+        XCTAssertEqual(canonicalDetail.item.publicSlug, "luxshare-quang-chau")
+        XCTAssertEqual(canonicalDetail.relatedItems.count, 1)
+        XCTAssertEqual(canonicalDetail.relatedItems[0].publicSlug, "goertek-que-vo")
+
+        let aliasDetailJson = """
+        {
+          "schema_version": 1,
+          "match_status": "FOUND_ALIAS",
+          "canonical_slug": "luxshare-quang-chau-canonical",
+          "item": \(Self.makePublicJobJson(id: "pub-1", briefId: "11111111-2222-4333-8444-555555555601", publicSlug: "luxshare-quang-chau-canonical", customerName: "Công ty TNHH Luxshare ICT")),
+          "related_items": [\(job2Json)]
+        }
+        """
+        let aliasDetail = try PublicJobsPortalService.parseJobDetailResponse(Data(aliasDetailJson.utf8))
+        XCTAssertEqual(aliasDetail.matchStatus, "FOUND_ALIAS")
+        XCTAssertEqual(aliasDetail.canonicalSlug, "luxshare-quang-chau-canonical")
+        XCTAssertEqual(aliasDetail.item.publicSlug, "luxshare-quang-chau-canonical")
+        XCTAssertEqual(aliasDetail.relatedItems.count, 1)
+
+        // 4. End-to-end ViewModel list/load-more/alias detail fetch via MockURLProtocol
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/public/jobs" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: listPage1Json)
+            }
+            if path == "/api/public/jobs/luxshare-old-alias" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: aliasDetailJson)
+            }
+            return Self.makeJsonResponse(req, statusCode: 404, json: #"{"error":{"code":"NOT_FOUND"}}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "public.jobs.parsing", useMockPublicJobsService: true)
+        defer { ctx.cleanup() }
+
+        await ctx.viewModel.loadPublicJobs(reset: true)
+        XCTAssertEqual(ctx.viewModel.publicJobs.count, 2)
+        XCTAssertEqual(ctx.viewModel.publicJobsFacets?.totalPublishedCount, 15)
+        XCTAssertNil(ctx.viewModel.publicJobsError)
+
+        await ctx.viewModel.openPublicJobDetail(slug: "luxshare-old-alias")
+        XCTAssertEqual(ctx.viewModel.selectedPublicJobDetail?.matchStatus, "FOUND_ALIAS")
+        XCTAssertEqual(ctx.viewModel.selectedPublicJobSlug, "luxshare-quang-chau-canonical")
+        XCTAssertEqual(ctx.viewModel.selectedPublicJobDetail?.relatedItems.count, 1)
+
+        let recorded = MockURLProtocol.recordedUrls()
+        XCTAssertTrue(recorded.contains(where: { $0.hasPrefix("https://vieclammienbac.com.vn/api/public/jobs?") }))
+        XCTAssertTrue(recorded.contains("https://vieclammienbac.com.vn/api/public/jobs/luxshare-old-alias"))
+        XCTAssertFalse(recorded.contains(where: { $0.contains("/api/recruitment-posts") }))
+    }
+
+    func testPublicQuickApplyValidationAndPhoneNormalization() throws {
+        // 1. Applicant name normalization
+        let validNames: [(raw: String, expected: String)] = [
+            ("  Nguyễn   Văn   A  ", "Nguyễn Văn A"),
+            ("  Trần    Thị   B ", "Trần Thị B"),
+            ("An", "An"),
+            (String(repeating: "a", count: 120), String(repeating: "a", count: 120))
+        ]
+        for (raw, expected) in validNames {
+            XCTAssertEqual(
+                PublicQuickApplyContract.normalizeApplicantName(raw),
+                expected,
+                "Expected valid normalized name for '\(raw)'"
+            )
+        }
+
+        let invalidNames = [
+            "",
+            "   ",
+            "A",
+            String(repeating: "a", count: 121),
+            "Nguyễn\tVăn A",
+            "Nguyễn\nVăn A",
+            "Nguyễn\0Văn A",
+            "Nguyễn\rVăn A",
+            "Nguyễn\u{007F}Văn A"
+        ]
+        for raw in invalidNames {
+            XCTAssertNil(
+                PublicQuickApplyContract.normalizeApplicantName(raw),
+                "Expected invalid name to be rejected: \(raw.debugDescription)"
+            )
+        }
+
+        // 2. Vietnam phone normalization (^0[0-9]{9,10}$)
+        let validPhones: [(raw: String, expected: String)] = [
+            ("0964 984 866", "0964984866"),
+            ("+84 964.984-866", "0964984866"),
+            ("84964984866", "0964984866"),
+            ("0211 221.6999", "02112216999"),
+            ("+841234567890", "01234567890"),
+            ("841234567890", "01234567890")
+        ]
+        let vnPhoneRegex = try NSRegularExpression(pattern: "^0[0-9]{9,10}$")
+        for (raw, expected) in validPhones {
+            let normalized = PublicQuickApplyContract.normalizeVietnamPhone(raw)
+            XCTAssertEqual(normalized, expected, "Expected normalized phone for '\(raw)'")
+            if let normalized {
+                let range = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
+                XCTAssertNotNil(vnPhoneRegex.firstMatch(in: normalized, options: [], range: range))
+            }
+        }
+
+        let invalidPhones = [
+            "",
+            "   ",
+            "12345",
+            "84123",
+            "+84123",
+            "096498486",
+            "096498486612",
+            "096498486a",
+            "0964\n984866",
+            "0964\0984866"
+        ]
+        for raw in invalidPhones {
+            XCTAssertNil(
+                PublicQuickApplyContract.normalizeVietnamPhone(raw),
+                "Expected invalid phone to be rejected: \(raw.debugDescription)"
+            )
+        }
+
+        // 3. Idempotency key validation & body encoder errors
+        XCTAssertTrue(PublicQuickApplyContract.isValidIdempotencyKey("abcDEF1234._:-xy"))
+        XCTAssertFalse(PublicQuickApplyContract.isValidIdempotencyKey("short-key-15chr"))
+        XCTAssertFalse(PublicQuickApplyContract.isValidIdempotencyKey(String(repeating: "k", count: 129)))
+        XCTAssertFalse(PublicQuickApplyContract.isValidIdempotencyKey("invalid key with spaces!"))
+
+        XCTAssertThrowsError(
+            try PublicQuickApplyContract.makeQuickApplyBodyData(
+                name: "A",
+                phone: "0964984866",
+                idempotencyKey: "valid-idempotency-key-1234"
+            )
+        ) { error in
+            XCTAssertEqual((error as? PublicQuickApplyError)?.field, "applicant_name")
+        }
+
+        XCTAssertThrowsError(
+            try PublicQuickApplyContract.makeQuickApplyBodyData(
+                name: "Nguyễn Văn A",
+                phone: "12345",
+                idempotencyKey: "valid-idempotency-key-1234"
+            )
+        ) { error in
+            XCTAssertEqual((error as? PublicQuickApplyError)?.field, "applicant_phone")
+        }
+
+        XCTAssertThrowsError(
+            try PublicQuickApplyContract.makeQuickApplyBodyData(
+                name: "Nguyễn Văn A",
+                phone: "0964984866",
+                idempotencyKey: "bad"
+            )
+        ) { error in
+            XCTAssertEqual((error as? PublicQuickApplyError)?.field, "idempotency_key")
+        }
+    }
+
+    @MainActor
+    func testPublicQuickApplyPayloadIdempotencyAndCookieIsolation() async throws {
+        // 1. Ephemeral session configuration must never store or transmit cookies
+        let config = PublicJobsPortalService.makeEphemeralSessionConfiguration()
+        XCTAssertFalse(config.httpShouldSetCookies)
+        XCTAssertNil(config.httpCookieStorage)
+        XCTAssertNil(config.urlCredentialStorage)
+        XCTAssertEqual(config.requestCachePolicy, .reloadIgnoringLocalCacheData)
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "public.jobs.apply", useMockPublicJobsService: true)
+        defer { ctx.cleanup() }
+
+        // Seed both BI KeychainCookieStore and HTTPCookieStorage.shared to verify strict isolation
+        if let biCookie = HTTPCookie(properties: [
+            .domain: "bi.hrpartner.vn",
+            .path: "/",
+            .name: "hrp_session",
+            .value: "secret-bi-token",
+            .secure: "TRUE"
+        ]) {
+            ctx.repository.httpClient.cookieStore.saveCookies([biCookie], for: URL(string: "https://bi.hrpartner.vn")!)
+        }
+        if let portalCookie = HTTPCookie(properties: [
+            .domain: "vieclammienbac.com.vn",
+            .path: "/",
+            .name: "bi_session_leak_check",
+            .value: "should-never-be-sent",
+            .secure: "TRUE"
+        ]) {
+            HTTPCookieStorage.shared.setCookie(portalCookie)
+        }
+        defer {
+            if let portalUrl = URL(string: "https://vieclammienbac.com.vn"),
+               let cookies = HTTPCookieStorage.shared.cookies(for: portalUrl) {
+                for cookie in cookies where cookie.name == "bi_session_leak_check" {
+                    HTTPCookieStorage.shared.deleteCookie(cookie)
+                }
+            }
+        }
+
+        final class MockApplyState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var outcomes: [(statusCode: Int, headers: [String: String], body: String)] = []
+            private(set) var handleCookiesFlags: [Bool] = []
+
+            func enqueue(statusCode: Int, headers: [String: String] = ["Content-Type": "application/json"], body: String) {
+                lock.lock()
+                outcomes.append((statusCode, headers, body))
+                lock.unlock()
+            }
+
+            func nextOutcome(handleCookies: Bool) -> (statusCode: Int, headers: [String: String], body: String) {
+                lock.lock()
+                defer { lock.unlock() }
+                handleCookiesFlags.append(handleCookies)
+                if !outcomes.isEmpty {
+                    return outcomes.removeFirst()
+                }
+                return (201, ["Content-Type": "application/json"], #"{"status":"ACCEPTED","application_id":"app-fallback","submitted_at":"2026-11-30T11:00:00Z","idempotent_replay":false}"#)
+            }
+        }
+
+        let mockState = MockApplyState()
+        mockState.enqueue(
+            statusCode: 503,
+            body: #"{"error":{"code":"PUBLIC_JOBS_UNAVAILABLE","message":"Service temporarily unavailable"}}"#
+        )
+        mockState.enqueue(
+            statusCode: 201,
+            body: #"{"ok":true,"data":{"status":"ACCEPTED","application_id":"app-created-201","submitted_at":"2026-11-30T11:00:00Z","idempotent_replay":false}}"#
+        )
+
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url ?? URL(string: "https://vieclammienbac.com.vn")!
+            let next = mockState.nextOutcome(handleCookies: req.httpShouldHandleCookies)
+            let resp = HTTPURLResponse(
+                url: url,
+                statusCode: next.statusCode,
+                httpVersion: "HTTP/1.1",
+                headerFields: next.headers
+            )!
+            return (resp, Data(next.body.utf8))
+        }
+
+        let job1 = PublicJobItem(
+            itemId: "pub-1",
+            briefId: "11111111-2222-4333-8444-555555555601",
+            publicSlug: "luxshare-quang-chau",
+            location: PublicJobLocation(
+                provinceCode: "BAC_GIANG",
+                provinceName: "Bắc Giang",
+                industrialParkCode: "KCN_QUANG_CHAU",
+                industrialParkName: "KCN Quang Châu"
+            ),
+            general: PublicJobGeneral(
+                customerName: "Công ty TNHH Luxshare ICT",
+                jobDescription: "Lắp ráp linh kiện"
+            ),
+            candidate: PublicJobCandidate(),
+            compensation: RecruitmentPostCompensationSection(),
+            documents: RecruitmentPostDocumentsSection()
+        )
+        let job2 = PublicJobItem(
+            itemId: "pub-2",
+            briefId: "11111111-2222-4333-8444-555555555602",
+            publicSlug: "goertek-que-vo",
+            location: PublicJobLocation(
+                provinceCode: "BAC_NINH",
+                provinceName: "Bắc Ninh",
+                industrialParkCode: "KCN_QUE_VO",
+                industrialParkName: "KCN Quế Võ"
+            ),
+            general: PublicJobGeneral(
+                customerName: "Công ty TNHH Goertek Vina",
+                jobDescription: "Kiểm tra ngoại quan"
+            ),
+            candidate: PublicJobCandidate(),
+            compensation: RecruitmentPostCompensationSection(),
+            documents: RecruitmentPostDocumentsSection()
+        )
+
+        // 2. Submit -> 503 failure -> Retry keeps EXACT SAME Idempotency-Key & 3-key JSON body
+        let vm = ctx.viewModel
+        vm.openQuickApply(for: job1)
+        vm.quickApplyApplicantName = "  Nguyễn   Văn   A  "
+        vm.quickApplyApplicantPhone = "+84 964.984-866"
+
+        await vm.submitQuickApply()
+        XCTAssertNil(vm.quickApplyResult)
+        XCTAssertNotNil(vm.quickApplyErrorMessage)
+        XCTAssertFalse(vm.isSubmittingQuickApply)
+
+        await vm.submitQuickApply()
+        XCTAssertEqual(vm.quickApplyResult?.status, "ACCEPTED")
+        XCTAssertEqual(vm.quickApplyResult?.applicationId, "app-created-201")
+        XCTAssertEqual(vm.quickApplyResult?.idempotentReplay, false)
+        XCTAssertNil(vm.quickApplyErrorMessage)
+
+        let postRequests = MockURLProtocol.recordedRequests()
+        XCTAssertEqual(postRequests.count, 2)
+        XCTAssertEqual(mockState.handleCookiesFlags, [false, false])
+
+        let keyPattern = try NSRegularExpression(pattern: "^[A-Za-z0-9._:-]{16,128}$")
+        var recordedHeaderKeys: [String] = []
+        var recordedBodyKeys: [String] = []
+        for req in postRequests {
+            XCTAssertEqual(req.method, "POST")
+            XCTAssertEqual(req.url, "https://vieclammienbac.com.vn/api/public/jobs/luxshare-quang-chau/apply")
+            XCTAssertFalse(req.url.contains("/api/recruitment-posts"))
+            XCTAssertFalse(
+                req.headers.keys.contains(where: { $0.lowercased() == "cookie" }),
+                "Public apply request must NEVER send Cookie header: \(req.headers)"
+            )
+
+            let bodyObj = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(req.bodyString.utf8)) as? [String: Any]
+            )
+            XCTAssertEqual(
+                Set(bodyObj.keys),
+                ["applicant_name", "applicant_phone", "idempotency_key"],
+                "Quick apply payload must contain STRICTLY 3 keys"
+            )
+            XCTAssertEqual(bodyObj["applicant_name"] as? String, "Nguyễn Văn A")
+            XCTAssertEqual(bodyObj["applicant_phone"] as? String, "0964984866")
+
+            let bodyKey = try XCTUnwrap(bodyObj["idempotency_key"] as? String)
+            let headerKey = try XCTUnwrap(
+                req.headers.first(where: { $0.key.lowercased() == "idempotency-key" })?.value
+            )
+            XCTAssertEqual(headerKey, bodyKey)
+            let keyRange = NSRange(headerKey.startIndex..<headerKey.endIndex, in: headerKey)
+            XCTAssertNotNil(keyPattern.firstMatch(in: headerKey, options: [], range: keyRange))
+
+            recordedHeaderKeys.append(headerKey)
+            recordedBodyKeys.append(bodyKey)
+        }
+        XCTAssertEqual(recordedHeaderKeys[0], recordedHeaderKeys[1], "Retry after 503 must reuse exact Idempotency-Key header")
+        XCTAssertEqual(recordedBodyKeys[0], recordedBodyKeys[1], "Retry after 503 must reuse exact idempotency_key body")
+
+        let firstKey = recordedHeaderKeys[0]
+
+        // 3. Editing name, editing phone, changing job slug, or closing/reopening generates a NEW key
+        vm.quickApplyApplicantName = "Nguyễn Văn B"
+        let editedNameKey = vm.resolvedQuickApplyIdempotencyKeyForCurrentDraft()
+        XCTAssertNotEqual(editedNameKey, firstKey)
+
+        vm.quickApplyApplicantPhone = "0988777666"
+        let editedPhoneKey = vm.resolvedQuickApplyIdempotencyKeyForCurrentDraft()
+        XCTAssertNotEqual(editedPhoneKey, editedNameKey)
+
+        vm.closeQuickApply()
+        vm.openQuickApply(for: job1)
+        vm.quickApplyApplicantName = "  Nguyễn   Văn   A  "
+        vm.quickApplyApplicantPhone = "+84 964.984-866"
+        let reopenedKey = vm.resolvedQuickApplyIdempotencyKeyForCurrentDraft()
+        XCTAssertNotEqual(reopenedKey, firstKey)
+
+        vm.openQuickApply(for: job2)
+        vm.quickApplyApplicantName = "  Nguyễn   Văn   A  "
+        vm.quickApplyApplicantPhone = "+84 964.984-866"
+        let switchedJobKey = vm.resolvedQuickApplyIdempotencyKeyForCurrentDraft()
+        XCTAssertNotEqual(switchedJobKey, reopenedKey)
+
+        var tracker = PublicQuickApplyIdempotencyTracker()
+        let tKey1 = tracker.resolveKey(forSlug: "job-a", name: "  Nguyễn   Văn   A ", phone: "0964 984 866")
+        let tKey2 = tracker.resolveKey(forSlug: "job-a", name: "Nguyễn Văn A", phone: "+84964984866")
+        XCTAssertEqual(tKey1, tKey2, "Equivalent normalized draft for same slug must preserve key")
+        let tKeyDiffSlug = tracker.resolveKey(forSlug: "job-b", name: "Nguyễn Văn A", phone: "0964984866")
+        XCTAssertNotEqual(tKeyDiffSlug, tKey1)
+        tracker.resetForNewSession()
+        let tKeyAfterReset = tracker.resolveKey(forSlug: "job-b", name: "Nguyễn Văn A", phone: "0964984866")
+        XCTAssertNotEqual(tKeyAfterReset, tKeyDiffSlug)
+
+        // 4. Error mapping (404, 422, 429 JSON + Retry-After header) and 200 replay vs 201
+        mockState.enqueue(
+            statusCode: 404,
+            body: #"{"error":{"code":"APPLICATION_JOB_UNAVAILABLE","message":"Job closed"}}"#
+        )
+        mockState.enqueue(
+            statusCode: 422,
+            body: #"{"error":{"code":"APPLICATION_VALIDATION_FAILED","field":"applicant_phone","message":"Invalid phone"}}"#
+        )
+        mockState.enqueue(
+            statusCode: 429,
+            body: #"{"error":{"code":"RATE_LIMITED","retry_after_seconds":45,"message":"Too many requests"}}"#
+        )
+        mockState.enqueue(
+            statusCode: 429,
+            headers: ["Content-Type": "application/json", "Retry-After": "90"],
+            body: #"{"error":{"code":"RATE_LIMITED","message":"Rate limited"}}"#
+        )
+        mockState.enqueue(
+            statusCode: 200,
+            body: #"{"status":"ACCEPTED","application_id":"app-replay-200","submitted_at":"2026-11-30T11:01:00Z","idempotent_replay":true}"#
+        )
+        mockState.enqueue(
+            statusCode: 201,
+            body: #"{"status":"ACCEPTED","application_id":"app-new-201","submitted_at":"2026-11-30T11:02:00Z","idempotent_replay":false}"#
+        )
+
+        let svc = ctx.publicJobsService
+        do {
+            _ = try await svc.submitQuickApply(
+                slug: "closed-job",
+                applicantName: "Nguyễn Văn A",
+                applicantPhone: "0964984866",
+                idempotencyKey: "key-test-404-00001"
+            )
+            XCTFail("Expected 404 APPLICATION_JOB_UNAVAILABLE error")
+        } catch let err as PublicQuickApplyError {
+            XCTAssertEqual(err.statusCode, 404)
+            XCTAssertEqual(err.code, "APPLICATION_JOB_UNAVAILABLE")
+        }
+
+        do {
+            _ = try await svc.submitQuickApply(
+                slug: "luxshare-quang-chau",
+                applicantName: "Nguyễn Văn A",
+                applicantPhone: "0964984866",
+                idempotencyKey: "key-test-422-00002"
+            )
+            XCTFail("Expected 422 APPLICATION_VALIDATION_FAILED error")
+        } catch let err as PublicQuickApplyError {
+            XCTAssertEqual(err.statusCode, 422)
+            XCTAssertEqual(err.code, "APPLICATION_VALIDATION_FAILED")
+            XCTAssertEqual(err.field, "applicant_phone")
+        }
+
+        do {
+            _ = try await svc.submitQuickApply(
+                slug: "luxshare-quang-chau",
+                applicantName: "Nguyễn Văn A",
+                applicantPhone: "0964984866",
+                idempotencyKey: "key-test-429-00003"
+            )
+            XCTFail("Expected 429 RATE_LIMITED error")
+        } catch let err as PublicQuickApplyError {
+            XCTAssertEqual(err.statusCode, 429)
+            XCTAssertEqual(err.code, "RATE_LIMITED")
+            XCTAssertEqual(err.retryAfterSeconds, 45)
+        }
+
+        do {
+            _ = try await svc.submitQuickApply(
+                slug: "luxshare-quang-chau",
+                applicantName: "Nguyễn Văn A",
+                applicantPhone: "0964984866",
+                idempotencyKey: "key-test-429-00004"
+            )
+            XCTFail("Expected 429 RATE_LIMITED Retry-After header error")
+        } catch let err as PublicQuickApplyError {
+            XCTAssertEqual(err.statusCode, 429)
+            XCTAssertEqual(err.code, "RATE_LIMITED")
+            XCTAssertEqual(err.retryAfterSeconds, 90)
+        }
+
+        let replayResp = try await svc.submitQuickApply(
+            slug: "luxshare-quang-chau",
+            applicantName: "Nguyễn Văn A",
+            applicantPhone: "0964984866",
+            idempotencyKey: "key-test-200-00005"
+        )
+        XCTAssertEqual(replayResp.status, "ACCEPTED")
+        XCTAssertEqual(replayResp.applicationId, "app-replay-200")
+        XCTAssertTrue(replayResp.idempotentReplay)
+
+        let createdResp = try await svc.submitQuickApply(
+            slug: "luxshare-quang-chau",
+            applicantName: "Nguyễn Văn A",
+            applicantPhone: "0964984866",
+            idempotencyKey: "key-test-201-00006"
+        )
+        XCTAssertEqual(createdResp.status, "ACCEPTED")
+        XCTAssertEqual(createdResp.applicationId, "app-new-201")
+        XCTAssertFalse(createdResp.idempotentReplay)
+    }
+
+    @MainActor
+    func testPublicJobsNavigationPreLoginPartnerAndHrp() async throws {
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+        MockURLProtocol.requestHandler = { req in
+            Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "public.jobs.nav", useMockPublicJobsService: true)
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+
+        // 1. Unauthenticated app entry opens directly into LoginScreen with only HRP & Vendor / CTV options
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertNil(vm.pendingLoginMode)
+        XCTAssertEqual(LoginAccountType.allCases, [.hrp, .partner])
+        XCTAssertEqual(LoginAccountType.allCases.map(\.rawValue), ["HRP", "Vendor / CTV"])
+        XCTAssertFalse(LoginAccountType.allCases.map(\.rawValue).contains("NLĐ"))
+
+        // 2. HrpCompanyProfileData matches company-profile.ts verbatim
+        XCTAssertEqual(HrpCompanyProfileData.taxCode, "2500754513")
+        XCTAssertEqual(HrpCompanyProfileData.hotlines.map(\.display), ["0211 2216999", "0964 984 866"])
+        XCTAssertEqual(HrpCompanyProfileData.hotlines.map(\.tel), ["02112216999", "0964984866"])
+        XCTAssertEqual(HrpCompanyProfileData.email, "nhanluchrp@gmail.com")
+        XCTAssertEqual(HrpCompanyProfileData.website, "https://hrpvietnam.com/")
+        XCTAssertEqual(HrpCompanyProfileData.mapUrl, "https://www.google.com/maps?q=21.314035,105.680883")
+        XCTAssertEqual(
+            HrpCompanyProfileData.aboutSections.map(\.title),
+            [
+                "HRP Việt Nam – Kết nối doanh nghiệp và người lao động",
+                "Sàn Việc Làm Miền Bắc"
+            ]
+        )
+        XCTAssertEqual(HrpCompanyProfileData.aboutSections.flatMap(\.paragraphs).count, 6)
+        XCTAssertEqual(HrpCompanyProfileData.services.count, 5)
+
+        // 3. Partner Vendor & CTV .recruitment tabs remain intact and logout returns to unauthenticated LoginScreen
+        let vendorUser = MiniBiUser(
+            id: "partner-vendor-pr63",
+            username: "vnd063",
+            fullName: "Vendor PR63",
+            partnerAccount: PartnerAccount(
+                partnerKind: "VENDOR",
+                partnerCode: "VND063",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        vm.onAuthenticatedSessionEstablished(user: vendorUser)
+        XCTAssertEqual(vm.currentDestination, .partnerPortal)
+        XCTAssertEqual(vm.visiblePartnerTabs, [.overview, .workers, .finance, .recruitment, .account])
+        XCTAssertEqual(vm.selectedPartnerTab, .overview)
+        vm.selectPartnerTab(.recruitment)
+        XCTAssertEqual(vm.selectedPartnerTab, .recruitment)
+
+        let ctvUser = MiniBiUser(
+            id: "partner-ctv-pr63",
+            username: "ctv063",
+            fullName: "CTV PR63",
+            partnerAccount: PartnerAccount(
+                partnerKind: "COLLABORATOR",
+                partnerCode: "CTV063",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        vm.onAuthenticatedSessionEstablished(user: ctvUser)
+        XCTAssertEqual(vm.currentDestination, .partnerPortal)
+        XCTAssertEqual(vm.visiblePartnerTabs, [.recruitment, .account])
+        XCTAssertEqual(vm.selectedPartnerTab, .recruitment)
+
+        await vm.performLogout()
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+
+        // 4. HRP internal destinations remain 100% unchanged
+        let hrpUser = MiniBiUser(
+            id: "hrp-pr63",
+            username: "hrp.user",
+            fullName: "Nhân sự HRP",
+            permissions: ["entry_create", "submission_create", "entry_read", "entry_own"],
+            allowedWorkerTabs: ["managed", "recruited"],
+            partnerAccount: nil
+        )
+        XCTAssertEqual(
+            MiniBiNavDestination.resolveMainNavigationDestinations(for: hrpUser),
+            [.dashboard, .workReports, .attendance, .workers, .recruitment]
+        )
+        XCTAssertEqual(MiniBiNavDestination.resolveDefaultDestination(for: hrpUser), .attendance)
+        vm.onAuthenticatedSessionEstablished(user: hrpUser)
+        XCTAssertEqual(vm.currentDestination, .attendance)
+        XCTAssertEqual(vm.visiblePartnerTabs, [])
+        XCTAssertTrue(vm.shouldShowTopBarBulletinAndReminder)
+        await vm.performLogout()
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
     }
 }
