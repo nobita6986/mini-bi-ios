@@ -8292,7 +8292,7 @@ final class HRPBTests: XCTestCase {
         // 1. Applicant name normalization
         let validNames: [(raw: String, expected: String)] = [
             ("  Nguyễn   Văn   A  ", "Nguyễn Văn A"),
-            ("  Trần\t\tThị   B ", "Trần Thị B"),
+            ("  Trần    Thị   B ", "Trần Thị B"),
             ("An", "An"),
             (String(repeating: "a", count: 120), String(repeating: "a", count: 120))
         ]
@@ -8309,6 +8309,7 @@ final class HRPBTests: XCTestCase {
             "   ",
             "A",
             String(repeating: "a", count: 121),
+            "Nguyễn\tVăn A",
             "Nguyễn\nVăn A",
             "Nguyễn\0Văn A",
             "Nguyễn\rVăn A",
