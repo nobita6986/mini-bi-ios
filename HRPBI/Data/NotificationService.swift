@@ -381,13 +381,17 @@ public final class MiniBiRepository {
 
     // MARK: - Auth APIs
 
-    public func login(identifier: String, password: String) async -> MiniBiApiResult<MiniBiUser> {
+    public func login(identifier: String, password: String, loginMode: String? = nil) async -> MiniBiApiResult<MiniBiUser> {
         let trimmedId = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         // Strictly send only "email" and "password" (2 keys) per backend `projectCredentials` contract
-        let body: [String: Any] = [
+        // For partner accounts, additionally send "login_mode": "partner"
+        var body: [String: Any] = [
             "email": trimmedId,
             "password": password
         ]
+        if let mode = loginMode {
+            body["login_mode"] = mode
+        }
 
         let response = await httpClient.request(
             method: "POST",
@@ -1015,7 +1019,23 @@ public final class MiniBiRepository {
             allowedWorkerTabs: allowedWorkerTabs,
             selfRecruiterSuggestion: selfRecruiterSuggestion,
             scopes: parsedScopes,
-            effectiveReportReviewScopes: effectiveReportReviewScopes
+            effectiveReportReviewScopes: effectiveReportReviewScopes,
+            partnerAccount: Self.parsePartnerAccount(obj["partner_account"] ?? fallbackRoot?["partner_account"])
+        )
+    }
+
+    /// Parses `partner_account` dict from actor JSON into a `PartnerAccount` model.
+    /// Returns `nil` gracefully when field is absent (HRP staff accounts).
+    public static func parsePartnerAccount(_ raw: Any?) -> PartnerAccount? {
+        guard let dict = raw as? [String: Any], !(raw is NSNull) else { return nil }
+        let kind = dict.optString("partner_kind")
+        let code = dict.optString("partner_code")
+        guard !kind.isEmpty, !code.isEmpty else { return nil }
+        return PartnerAccount(
+            partnerKind: kind,
+            partnerCode: code,
+            accountState: dict.optString("account_state", defaultValue: "ACTIVE"),
+            mustChangePassword: dict["must_change_password"] as? Bool ?? false
         )
     }
 

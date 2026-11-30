@@ -34,6 +34,8 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var rememberLoginChecked: Bool = true
     @Published public var isLoggingIn: Bool = false
     @Published public var loginErrorMessage: String?
+    /// Login mode selected on the login screen: `nil` = HRP, `"partner"` = Vendor/CTV.
+    @Published public var pendingLoginMode: String? = nil
 
     // MARK: - Navigation & Global Banner
     @Published public var currentDestination: MiniBiNavDestination = .attendance
@@ -1134,7 +1136,7 @@ public final class MiniBiViewModel: ObservableObject {
         isLoggingIn = true
         loginErrorMessage = nil
 
-        let result = await repository.login(identifier: trimmedId, password: password)
+        let result = await repository.login(identifier: trimmedId, password: password, loginMode: pendingLoginMode)
         guard sessionGeneration == expectedGen else {
             isLoggingIn = false
             return
@@ -1331,6 +1333,15 @@ public final class MiniBiViewModel: ObservableObject {
         savedAccounts = repository.getSavedLoginAccounts()
         selectedWorkerScope = Self.resolveVisibleWorkerTabs(for: user).first?.key ?? ""
         isAuthenticated = true
+
+        // Partner accounts (Vendor / CTV) go to the Partner Portal; skip all HRP-only loading
+        if user.isPartner {
+            hasExplicitDestinationOverride = false
+            currentDestination = .partnerPortal
+            pendingLoginMode = nil
+            return
+        }
+
         let allowedDestinations = MiniBiNavDestination.resolveMainNavigationDestinations(for: user)
         if hasExplicitDestinationOverride
             && (allowedDestinations.contains(currentDestination)
@@ -1340,6 +1351,7 @@ public final class MiniBiViewModel: ObservableObject {
             hasExplicitDestinationOverride = false
             currentDestination = MiniBiNavDestination.resolveDefaultDestination(for: user)
         }
+        pendingLoginMode = nil
 
         // Ensure at least 1 draft row is ready for "Cấp mới" and restore local draft rows if current row is pristine
         if newWorkerDraftRows.isEmpty {
@@ -1421,6 +1433,8 @@ public final class MiniBiViewModel: ObservableObject {
                 if self.currentUser?.canLoadDirectEntryCatalog == true && self.directEntryOptions.catalogProjects.isEmpty {
                     await self.loadDirectEntryAssigneeOptions()
                 }
+            case .partnerPortal:
+                break // Partner screens load their own data on appear
             }
         }
     }

@@ -13,8 +13,13 @@ public struct MainContainerView: View {
 
         Group {
             if viewModel.isAuthenticated {
-                authenticatedScaffold
-                    .transition(.opacity)
+                if viewModel.currentDestination == .partnerPortal {
+                    PartnerPortalScreen(viewModel: viewModel)
+                        .transition(.opacity)
+                } else {
+                    authenticatedScaffold
+                        .transition(.opacity)
+                }
             } else if viewModel.isBootstrapping {
                 BootstrapLaunchView(
                     theme: viewModel.selectedTheme,
@@ -240,6 +245,8 @@ public struct MainContainerView: View {
                         AttendanceScreen(viewModel: viewModel)
                     case .workReports:
                         WorkReportsScreen(viewModel: viewModel)
+                    case .partnerPortal:
+                        PartnerPortalScreen(viewModel: viewModel)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

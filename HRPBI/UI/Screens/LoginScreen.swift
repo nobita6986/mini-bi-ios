@@ -3,6 +3,13 @@ import SwiftUI
 // MARK: - Login Screen
 // Mirrors Android's `ui/screens/LoginScreen.kt` 100%
 
+// MARK: - Account Type Selector
+enum LoginAccountType: String, CaseIterable {
+    case hrp = "HRP"
+    case partner = "Vendor / CTV"
+    case worker = "NLĐ"
+}
+
 public struct LoginScreen: View {
     private enum LoginFocusField: Hashable {
         case identifier
@@ -13,6 +20,7 @@ public struct LoginScreen: View {
     @State private var isPasswordVisible: Bool = false
     @State private var accountPendingDeletion: SavedLoginAccount?
     @FocusState private var focusedField: LoginFocusField?
+    @State private var selectedAccountType: LoginAccountType = .hrp
 
     public init(viewModel: MiniBiViewModel) {
         self.viewModel = viewModel
@@ -67,19 +75,56 @@ public struct LoginScreen: View {
                     }
                     .padding(.bottom, 4)
 
+                    // Account type selector (HRP / Vendor·CTV / NLĐ)
+                    HStack(spacing: 0) {
+                        ForEach(LoginAccountType.allCases, id: \.self) { type in
+                            Button {
+                                guard type != .worker else { return }
+                                HapticsManager.selection()
+                                selectedAccountType = type
+                                viewModel.loginIdentifierInput = ""
+                                viewModel.loginPasswordInput = ""
+                                viewModel.loginErrorMessage = nil
+                                viewModel.pendingLoginMode = (type == .partner) ? "partner" : nil
+                            } label: {
+                                Text(type.rawValue)
+                                    .font(.subheadline.weight(selectedAccountType == type ? .bold : .regular))
+                                    .foregroundColor(
+                                        type == .worker
+                                            ? SemanticColors.textMuted.opacity(0.4)
+                                            : selectedAccountType == type ? .white : SemanticColors.textSecondary
+                                    )
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(
+                                        selectedAccountType == type ? theme.primary : Color.clear
+                                    )
+                            }
+                            .disabled(type == .worker || viewModel.isLoggingIn)
+                            .accessibilityLabel(type == .worker ? "\(type.rawValue) — chức năng đang phát triển" : type.rawValue)
+                            .accessibilityAddTraits(selectedAccountType == type ? .isSelected : [])
+                        }
+                    }
+                    .background(SemanticColors.borderSubtle.opacity(0.3))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityIdentifier("login_account_type_row")
+                    .padding(.horizontal, 18)
+
                     // Login Card (22pt continuous squircle)
                     VStack(alignment: .leading, spacing: 16) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Đăng Nhập Tài Khoản")
                                 .font(.title3.weight(.bold))
                                 .foregroundColor(SemanticColors.textPrimary)
-                            Text("Sử dụng email hoặc mã nhân viên đã đăng ký")
+                            Text(selectedAccountType == .partner
+                                ? "Nhập mã Vendor hoặc CTV đã được cấp"
+                                : "Sử dụng email hoặc mã nhân viên đã đăng ký")
                                 .font(.caption)
                                 .foregroundColor(SemanticColors.textMuted)
                         }
 
-                        // Saved Login Accounts (1-tap login or confirmed remove)
-                        if !viewModel.savedAccounts.isEmpty {
+                        // Saved Login Accounts (HRP only)
+                        if !viewModel.savedAccounts.isEmpty && selectedAccountType == .hrp {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Tài khoản đã lưu (chạm để đăng nhập nhanh)")
                                     .font(.caption.weight(.semibold))
@@ -149,22 +194,24 @@ public struct LoginScreen: View {
                         }
 
                         // Identifier Input
+                        let identifierLabel = selectedAccountType == .partner ? "Mã Vendor / CTV" : "Email hoặc ID nhân viên"
+                        let identifierPlaceholder = selectedAccountType == .partner ? "Nhập mã tài khoản" : "Nhập email hoặc mã ID"
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Email hoặc ID nhân viên")
+                            Text(identifierLabel)
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(SemanticColors.textSecondary)
 
                             HStack(spacing: 10) {
-                                Image(systemName: "person.fill")
+                                Image(systemName: selectedAccountType == .partner ? "building.2.fill" : "person.fill")
                                     .foregroundColor(theme.primary)
-                                TextField("Nhập email hoặc mã ID", text: $viewModel.loginIdentifierInput)
+                                TextField(identifierPlaceholder, text: $viewModel.loginIdentifierInput)
                                     .focused($focusedField, equals: .identifier)
                                     .submitLabel(.next)
                                     .onSubmit {
                                         focusedField = .password
                                     }
                                     .textContentType(.username)
-                                    .keyboardType(.emailAddress)
+                                    .keyboardType(selectedAccountType == .partner ? .asciiCapable : .emailAddress)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled(true)
                                     .foregroundColor(SemanticColors.textPrimary)
@@ -242,13 +289,15 @@ public struct LoginScreen: View {
                             .animation(.easeOut(duration: 0.15), value: focusedField)
                         }
 
-                        // Remember Login Toggle
-                        Toggle(isOn: $viewModel.rememberLoginChecked) {
-                            Text("Lưu tài khoản đã đăng nhập")
-                                .font(.subheadline)
-                                .foregroundColor(SemanticColors.textSecondary)
+                        // Remember Login Toggle (HRP only)
+                        if selectedAccountType == .hrp {
+                            Toggle(isOn: $viewModel.rememberLoginChecked) {
+                                Text("Lưu tài khoản đã đăng nhập")
+                                    .font(.subheadline)
+                                    .foregroundColor(SemanticColors.textSecondary)
+                            }
+                            .tint(theme.primary)
                         }
-                        .tint(theme.primary)
 
                         // Error Banner
                         if let errorMsg = viewModel.loginErrorMessage, !errorMsg.isEmpty {

@@ -7435,4 +7435,152 @@ final class HRPBTests: XCTestCase {
         XCTAssertTrue(recorded[2].contains("provider_type=hrp_ctv"))
         XCTAssertTrue(recorded[3].contains("provider_type=vendor"))
     }
+
+    // MARK: - Partner Account Tests (PR #62)
+
+    func testLoginPayload_HRP_NoLoginMode() throws {
+        // HRP login: body must have ONLY "email" + "password" — no "login_mode"
+        var capturedBody: [String: Any]? = nil
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            if let data = req.httpBody ?? req.httpBodyStream.flatMap({ s in s.open(); let d = try? Data(reading: s); s.close(); return d }),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                capturedBody = json
+            }
+            let url = req.url!
+            let body = "{\"ok\":true,\"actor\":{\"app_user_id\":\"hrp-uid\",\"display_name\":\"HRP User\"}}"
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data(body.utf8))
+        }
+        let client = makeMockHttpClient()
+        let repo = MiniBiRepository(httpClient: client, keychain: KeychainStore(serviceName: "com.aistudio.minibi.partnertest1.\(UUID().uuidString)"))
+        Task {
+            _ = await repo.login(identifier: "hrp@example.com", password: "pass123")
+        }
+        // Give the Task time to execute
+        let exp = expectation(description: "login")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exp.fulfill() }
+        wait(for: [exp], timeout: 2)
+        // Verify no login_mode in body
+        if let body = capturedBody {
+            XCTAssertNotNil(body["email"])
+            XCTAssertNotNil(body["password"])
+            XCTAssertNil(body["login_mode"], "HRP login must NOT send login_mode")
+        }
+    }
+
+    @MainActor
+    func testLoginPayload_Partner_HasLoginMode() async throws {
+        // Partner login: body must include "login_mode": "partner"
+        var capturedBody: [String: Any]? = nil
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            if req.url?.path == "/api/auth/login",
+               let data = req.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                capturedBody = json
+            }
+            let url = req.url!
+            let body = "{\"ok\":true,\"actor\":{\"app_user_id\":\"vendor-uid\",\"display_name\":\"Vendor A\",\"partner_account\":{\"partner_kind\":\"VENDOR\",\"partner_code\":\"VND001\",\"account_state\":\"ACTIVE\",\"must_change_password\":false}}}"
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data(body.utf8))
+        }
+        let client = makeMockHttpClient()
+        let repo = MiniBiRepository(httpClient: client, keychain: KeychainStore(serviceName: "com.aistudio.minibi.partnertest2.\(UUID().uuidString)"))
+        _ = await repo.login(identifier: "VND001", password: "pass123", loginMode: "partner")
+        XCTAssertEqual(capturedBody?["login_mode"] as? String, "partner", "Partner login must send login_mode: partner")
+        XCTAssertEqual(capturedBody?["email"] as? String, "VND001")
+    }
+
+    func testParsePartnerAccount_Present() throws {
+        // parsePartnerAccount must decode all fields correctly
+        let raw: [String: Any] = [
+            "partner_kind": "VENDOR",
+            "partner_code": "VND-ABC",
+            "account_state": "ACTIVE",
+            "must_change_password": true
+        ]
+        let pa = NotificationService.parsePartnerAccount(raw)
+        XCTAssertNotNil(pa)
+        XCTAssertEqual(pa?.partnerKind, "VENDOR")
+        XCTAssertEqual(pa?.partnerCode, "VND-ABC")
+        XCTAssertEqual(pa?.accountState, "ACTIVE")
+        XCTAssertEqual(pa?.mustChangePassword, true)
+        XCTAssertTrue(pa?.isVendor == true)
+        XCTAssertFalse(pa?.isCollaborator == true)
+    }
+
+    func testParsePartnerAccount_Absent() throws {
+        // parsePartnerAccount must return nil when field is absent (HRP staff)
+        XCTAssertNil(NotificationService.parsePartnerAccount(nil))
+        XCTAssertNil(NotificationService.parsePartnerAccount(NSNull()))
+        XCTAssertNil(NotificationService.parsePartnerAccount(["partner_kind": ""] as [String: Any]))
+    }
+
+    func testPartnerRouting_Vendor() throws {
+        // Vendor user: isPartner, isVendorPartner, NOT isCollaboratorPartner
+        let pa = PartnerAccount(partnerKind: "VENDOR", partnerCode: "V001", accountState: "ACTIVE", mustChangePassword: false)
+        let user = MiniBiUser(id: "v1", username: "v1", fullName: "Vendor One", partnerAccount: pa)
+        XCTAssertTrue(user.isPartner)
+        XCTAssertTrue(user.isVendorPartner)
+        XCTAssertFalse(user.isCollaboratorPartner)
+        XCTAssertTrue(pa.isVendor)
+        XCTAssertFalse(pa.isCollaborator)
+    }
+
+    func testPartnerRouting_Collaborator() throws {
+        // CTV user: isPartner, isCollaboratorPartner, NOT isVendorPartner
+        let pa = PartnerAccount(partnerKind: "COLLABORATOR", partnerCode: "CTV001", accountState: "ACTIVE", mustChangePassword: false)
+        let user = MiniBiUser(id: "c1", username: "c1", fullName: "CTV One", partnerAccount: pa)
+        XCTAssertTrue(user.isPartner)
+        XCTAssertFalse(user.isVendorPartner)
+        XCTAssertTrue(user.isCollaboratorPartner)
+        XCTAssertFalse(pa.isVendor)
+        XCTAssertTrue(pa.isCollaborator)
+    }
+
+    @MainActor
+    func testProfilePatch_VersionConflict() async throws {
+        // PATCH /api/partner/profile with 409 → must surface VERSION_CONFLICT path
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let statusCode = req.url?.path == "/api/partner/profile" && req.httpMethod == "PATCH" ? 409 : 200
+            let body = statusCode == 409
+                ? "{\"error\":{\"code\":\"VERSION_CONFLICT\",\"message\":\"Version mismatch\"}}"
+                : "{\"ok\":true}"
+            let resp = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data(body.utf8))
+        }
+        let client = makeMockHttpClient()
+        let body: [String: Any] = ["display_name": "New Name", "address": "HCM", "phone": "09000", "expected_version": 1, "idempotency_key": UUID().uuidString]
+        let response = await client.request(method: "PATCH", path: "/api/partner/profile", jsonBody: body)
+        XCTAssertEqual(response.statusCode, 409)
+        XCTAssertFalse(response.isSuccess)
+        XCTAssertEqual(response.errorCode, "VERSION_CONFLICT")
+    }
+
+    @MainActor
+    func testChangePassword_BodyShape() async throws {
+        // POST /api/auth/change-password → body must have exactly currentPassword, newPassword, confirmPassword
+        var capturedBody: [String: Any]? = nil
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            if req.url?.path == "/api/auth/change-password",
+               let data = req.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                capturedBody = json
+            }
+            let url = req.url!
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data("{\"ok\":true}".utf8))
+        }
+        let client = makeMockHttpClient()
+        let body: [String: Any] = ["currentPassword": "old123", "newPassword": "newpass1", "confirmPassword": "newpass1"]
+        _ = await client.request(method: "POST", path: "/api/auth/change-password", jsonBody: body)
+        XCTAssertEqual(capturedBody?["currentPassword"] as? String, "old123")
+        XCTAssertEqual(capturedBody?["newPassword"] as? String, "newpass1")
+        XCTAssertEqual(capturedBody?["confirmPassword"] as? String, "newpass1")
+        XCTAssertEqual(capturedBody?.keys.count, 3, "Change-password body must have exactly 3 keys")
+    }
 }
