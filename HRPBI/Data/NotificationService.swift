@@ -381,13 +381,17 @@ public final class MiniBiRepository {
 
     // MARK: - Auth APIs
 
-    public func login(identifier: String, password: String) async -> MiniBiApiResult<MiniBiUser> {
+    public func login(identifier: String, password: String, loginMode: String? = nil) async -> MiniBiApiResult<MiniBiUser> {
         let trimmedId = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         // Strictly send only "email" and "password" (2 keys) per backend `projectCredentials` contract
-        let body: [String: Any] = [
+        // For partner accounts, additionally send "login_mode": "partner"
+        var body: [String: Any] = [
             "email": trimmedId,
             "password": password
         ]
+        if let mode = loginMode {
+            body["login_mode"] = mode
+        }
 
         let response = await httpClient.request(
             method: "POST",
@@ -409,6 +413,9 @@ public final class MiniBiRepository {
             ?? root
 
         let user = Self.parseUser(userObj, fallbackRoot: root, fallbackIdentifier: trimmedId)
+        if user.isPartner {
+            return .success(user, statusCode: response.statusCode)
+        }
         if !user.username.isEmpty || !user.fullName.isEmpty || !user.id.isEmpty {
             let syncedUser = await syncDirectEntrySession(for: user)
             let resolvedUser = await resolveRealFullNameIfHandle(for: syncedUser)
@@ -433,6 +440,9 @@ public final class MiniBiRepository {
             ?? (root["data"] as? [String: Any])
             ?? root
         let user = Self.parseUser(userObj, fallbackRoot: root)
+        if user.isPartner {
+            return .success(user, statusCode: response.statusCode)
+        }
         let syncedUser = await syncDirectEntrySession(for: user)
         let resolvedUser = await resolveRealFullNameIfHandle(for: syncedUser)
         return .success(resolvedUser, statusCode: response.statusCode)
@@ -443,6 +453,9 @@ public final class MiniBiRepository {
     /// Fails closed (`allowedWorkerTabs = []`) on any network error, HTTP error, user mismatch,
     /// or malformed payload.
     public func syncDirectEntrySession(for user: MiniBiUser) async -> MiniBiUser {
+        if user.isPartner {
+            return user
+        }
         let cleanUserId = user.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUserId.isEmpty else {
             var copy = user
@@ -513,6 +526,9 @@ public final class MiniBiRepository {
     /// Strictly gated by `MiniBiUser.looksLikeLoginHandle(user.fullName, username: user.username) == true`
     /// so accounts that already have a real full name never trigger extra network requests.
     public func resolveRealFullNameIfHandle(for user: MiniBiUser) async -> MiniBiUser {
+        if user.isPartner {
+            return user
+        }
         if !MiniBiUser.looksLikeLoginHandle(user.fullName, username: user.username) {
             saveResolvedFullName(user.fullName, forUserId: user.id, username: user.username)
             return user
@@ -1015,7 +1031,23 @@ public final class MiniBiRepository {
             allowedWorkerTabs: allowedWorkerTabs,
             selfRecruiterSuggestion: selfRecruiterSuggestion,
             scopes: parsedScopes,
-            effectiveReportReviewScopes: effectiveReportReviewScopes
+            effectiveReportReviewScopes: effectiveReportReviewScopes,
+            partnerAccount: Self.parsePartnerAccount(obj["partner_account"] ?? fallbackRoot?["partner_account"])
+        )
+    }
+
+    /// Parses `partner_account` dict from actor JSON into a `PartnerAccount` model.
+    /// Returns `nil` gracefully when field is absent (HRP staff accounts).
+    public static func parsePartnerAccount(_ raw: Any?) -> PartnerAccount? {
+        guard let dict = raw as? [String: Any], !(raw is NSNull) else { return nil }
+        let kind = dict.optString("partner_kind")
+        let code = dict.optString("partner_code")
+        guard !kind.isEmpty, !code.isEmpty else { return nil }
+        return PartnerAccount(
+            partnerKind: kind,
+            partnerCode: code,
+            accountState: dict.optString("account_state", defaultValue: "ACTIVE"),
+            mustChangePassword: dict["must_change_password"] as? Bool ?? false
         )
     }
 
