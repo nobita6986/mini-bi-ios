@@ -25,8 +25,8 @@ struct PartnerPortalScreen: View {
                     PartnerPublicJobsRouteView(viewModel: viewModel)
                 }
             case .finance:
-                if isVendor {
-                    PartnerFinancePlaceholderView(viewModel: viewModel)
+                if viewModel.canAccessPartnerFinance {
+                    PartnerFinanceScreen(viewModel: viewModel)
                 } else {
                     PartnerPublicJobsRouteView(viewModel: viewModel)
                 }
@@ -38,22 +38,6 @@ struct PartnerPortalScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationBarHidden(true)
-    }
-}
-
-// MARK: - Vendor Finance Placeholder (Zero API Calls)
-
-struct PartnerFinancePlaceholderView: View {
-    @ObservedObject var viewModel: MiniBiViewModel
-
-    var body: some View {
-        PartnerStatusPlaceholderCard(
-            theme: viewModel.selectedTheme,
-            iconName: "banknote.fill",
-            title: "Tài chính & Công nợ",
-            message: "Tính năng theo dõi công nợ dành cho Vendor đang được phát triển và sẽ mở khi backend sẵn sàng",
-            accessibilityId: "partner_finance_placeholder"
-        )
     }
 }
 
@@ -210,50 +194,6 @@ struct PartnerAccountTabView: View {
 }
 
 // MARK: - Shared Private Helpers
-
-private struct PartnerStatusPlaceholderCard: View {
-    let theme: MiniBiThemePalette
-    let iconName: String
-    let title: String
-    let message: String
-    let accessibilityId: String
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                VStack(spacing: 14) {
-                    ZStack {
-                        Circle()
-                            .fill(theme.primaryLight)
-                            .frame(width: 60, height: 60)
-                        Image(systemName: iconName)
-                            .font(.system(size: 26, weight: .semibold))
-                            .foregroundColor(theme.primary)
-                    }
-
-                    Text(title)
-                        .font(.headline.weight(.bold))
-                        .foregroundColor(SemanticColors.textPrimary)
-                        .multilineTextAlignment(.center)
-
-                    Text(message)
-                        .font(.subheadline)
-                        .foregroundColor(SemanticColors.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 26)
-                .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
-            }
-            .padding(16)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.background)
-        .accessibilityIdentifier(accessibilityId)
-    }
-}
 
 private struct PartnerAccountRowButton: View {
     let title: String
