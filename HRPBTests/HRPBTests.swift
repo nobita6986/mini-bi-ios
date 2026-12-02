@@ -7631,7 +7631,8 @@ final class HRPBTests: XCTestCase {
             recruitmentPostService: RecruitmentPostService(httpClient: client),
             taskReminderManager: reminderManager,
             draftStoreDefaults: testDefaults,
-            publicJobsService: publicJobsService
+            publicJobsService: publicJobsService,
+            partnerFinanceService: PartnerFinanceService(httpClient: client)
         )
         let cleanup = {
             try? FileManager.default.removeItem(at: tempDir)
@@ -8819,5 +8820,1237 @@ final class HRPBTests: XCTestCase {
         await vm.performLogout()
         XCTAssertFalse(vm.isAuthenticated)
         XCTAssertNil(vm.currentUser)
+    }
+
+    // MARK: - Partner Vendor Finance Ledger Tests (BI PR #65)
+
+    func testPartnerFinanceMoneyFormattingAndHugeNumbers() throws {
+        // 1. Canonical valid signed VND minor-unit integers (pure-String grouping, no Int64/Double/Decimal loss)
+        XCTAssertEqual(PartnerFinanceContract.formatMinorVnd("1500000"), "1.500.000 ₫")
+        XCTAssertEqual(PartnerFinanceContract.formatMinorVnd("-1500000"), "-1.500.000 ₫")
+        XCTAssertEqual(PartnerFinanceContract.formatMinorVnd("0"), "0 ₫")
+        XCTAssertEqual(PartnerFinanceContract.formatMinorVnd("1"), "1 ₫")
+        XCTAssertEqual(PartnerFinanceContract.formatMinorVnd("999"), "999 ₫")
+        XCTAssertEqual(PartnerFinanceContract.formatMinorVnd("1000"), "1.000 ₫")
+        XCTAssertEqual(PartnerFinanceContract.formatMinorVnd("-1000"), "-1.000 ₫")
+
+        // Huge integers exceeding Int64.max (9_223_372_036_854_775_807 — 19 digits)
+        XCTAssertEqual(
+            PartnerFinanceContract.formatMinorVnd("99999999999999999999"),
+            "99.999.999.999.999.999.999 ₫"
+        )
+        XCTAssertEqual(
+            PartnerFinanceContract.formatMinorVnd("-123456789012345678901"),
+            "-123.456.789.012.345.678.901 ₫"
+        )
+        XCTAssertEqual(
+            PartnerFinanceContract.formatMinorVnd("123456789012345678901234567890"),
+            "123.456.789.012.345.678.901.234.567.890 ₫"
+        )
+
+        XCTAssertTrue(PartnerFinanceContract.isValidSignedMoneyString("0"))
+        XCTAssertTrue(PartnerFinanceContract.isValidSignedMoneyString("99999999999999999999"))
+        XCTAssertTrue(PartnerFinanceContract.isValidSignedMoneyString("-123456789012345678901"))
+        XCTAssertTrue(PartnerFinanceContract.isValidNonNegativeMoneyString("0"))
+        XCTAssertTrue(PartnerFinanceContract.isValidNonNegativeMoneyString("99999999999999999999"))
+        XCTAssertFalse(PartnerFinanceContract.isValidNonNegativeMoneyString("-1"))
+        XCTAssertFalse(PartnerFinanceContract.isValidNonNegativeMoneyString("-123456789012345678901"))
+
+        // 2. Invalid / malformed inputs must safely render em-dash ("—")
+        XCTAssertEqual(PartnerFinanceContract.formatMinorVnd(nil), "—")
+        let invalidMoneyInputs = [
+            "",
+            "   ",
+            "abc",
+            "12.34",
+            "-0",
+            "01",
+            "-01",
+            "+1000",
+            "-",
+            "1,500,000",
+            " 1500000",
+            "1500000 "
+        ]
+        for raw in invalidMoneyInputs {
+            XCTAssertFalse(
+                PartnerFinanceContract.isValidSignedMoneyString(raw),
+                "Expected invalid signed money string: '\(raw)'"
+            )
+            XCTAssertEqual(
+                PartnerFinanceContract.formatMinorVnd(raw),
+                "—",
+                "Expected '—' for malformed money input: '\(raw)'"
+            )
+        }
+    }
+
+    @MainActor
+    func testPartnerFinanceQueryBuilderAndFilterReset() async throws {
+        let explicitlyForbiddenKeys: Set<String> = [
+            "vendor_id",
+            "app_user_id",
+            "auth_subject",
+            "partner_id",
+            "collaborator_id",
+            "accountant_user_id",
+            "x-vendor-id"
+        ]
+        let allForbiddenKeys = explicitlyForbiddenKeys.union(PartnerFinanceContract.forbiddenAuthorityQueryKeys)
+
+        func assertValidQueryItems(
+            _ items: [URLQueryItem],
+            allowedKeys: Set<String>,
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) {
+            var seen = Set<String>()
+            for item in items {
+                let lowerKey = item.name.lowercased()
+                XCTAssertTrue(allowedKeys.contains(item.name), "Unexpected query key '\(item.name)'", file: file, line: line)
+                XCTAssertFalse(allForbiddenKeys.contains(lowerKey), "Forbidden identity query key '\(item.name)'", file: file, line: line)
+                XCTAssertFalse(seen.contains(lowerKey), "Duplicate query key '\(item.name)'", file: file, line: line)
+                seen.insert(lowerKey)
+                let val = item.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                XCTAssertFalse(val.isEmpty, "Empty query value for key '\(item.name)'", file: file, line: line)
+            }
+        }
+
+        // 1. Overview query builder
+        let overviewDefault = PartnerFinanceContract.buildOverviewQueryItems(projectId: nil, contractType: .all)
+        XCTAssertTrue(overviewDefault.isEmpty)
+        let overviewWhitespace = PartnerFinanceContract.buildOverviewQueryItems(projectId: "   ", contractType: .all)
+        XCTAssertTrue(overviewWhitespace.isEmpty)
+
+        let overviewFiltered = PartnerFinanceContract.buildOverviewQueryItems(projectId: " proj-01 ", contractType: .seasonal)
+        assertValidQueryItems(overviewFiltered, allowedKeys: ["project_id", "contract_type"])
+        XCTAssertEqual(overviewFiltered.map(\.name), ["project_id", "contract_type"])
+        XCTAssertEqual(overviewFiltered.map(\.value), ["proj-01", "SEASONAL"])
+
+        // 2. Transactions query builder
+        let txDefault = PartnerFinanceContract.buildTransactionsQueryItems(
+            projectId: "",
+            contractType: .all,
+            month: "bad-month",
+            category: .all,
+            page: 0,
+            pageSize: 999
+        )
+        assertValidQueryItems(txDefault, allowedKeys: ["project_id", "contract_type", "month", "category", "page", "page_size"])
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: txDefault.map { ($0.name, $0.value ?? "") }), [
+            "page": "1",
+            "page_size": "100"
+        ])
+
+        let txFiltered = PartnerFinanceContract.buildTransactionsQueryItems(
+            projectId: "proj-02",
+            contractType: .official,
+            month: "2026-11",
+            category: .reversal,
+            page: 3,
+            pageSize: 25
+        )
+        assertValidQueryItems(txFiltered, allowedKeys: ["project_id", "contract_type", "month", "category", "page", "page_size"])
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: txFiltered.map { ($0.name, $0.value ?? "") }), [
+            "project_id": "proj-02",
+            "contract_type": "OFFICIAL",
+            "month": "2026-11",
+            "category": "REVERSAL",
+            "page": "3",
+            "page_size": "25"
+        ])
+
+        // 3. Monthly query builder
+        let monthlyFiltered = PartnerFinanceContract.buildMonthlyQueryItems(
+            month: "2026-11",
+            projectId: "proj-03",
+            contractType: .unclassified
+        )
+        assertValidQueryItems(monthlyFiltered, allowedKeys: ["month", "project_id", "contract_type"])
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: monthlyFiltered.map { ($0.name, $0.value ?? "") }), [
+            "month": "2026-11",
+            "project_id": "proj-03",
+            "contract_type": "UNCLASSIFIED"
+        ])
+
+        let monthlyInvalidMonth = PartnerFinanceContract.buildMonthlyQueryItems(
+            month: "2026-99",
+            projectId: " ",
+            contractType: .all
+        )
+        assertValidQueryItems(monthlyInvalidMonth, allowedKeys: ["month"])
+        XCTAssertEqual(monthlyInvalidMonth.count, 1)
+        XCTAssertEqual(monthlyInvalidMonth.first?.value, PartnerFinanceContract.currentHcmYearMonth())
+
+        // 4. Footer & sub-tab labels
+        XCTAssertEqual(PartnerPortalTab.finance.titleVi, "Tài chính")
+        XCTAssertEqual(PartnerFinanceSubTab.overview.titleVi, "Công nợ hiện tại")
+        XCTAssertEqual(PartnerFinanceSubTab.transactions.titleVi, "Lịch sử giao dịch")
+        XCTAssertEqual(PartnerFinanceSubTab.monthly.titleVi, "Báo cáo tháng")
+
+        // 5. Filter changes on MiniBiViewModel must reset partnerFinanceTransactionPage back to 1
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url ?? URL(string: "https://bi.hrpartner.vn")!
+            let path = url.path
+            let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let requestedPage = Int(queryItems.first(where: { $0.name == "page" })?.value ?? "1") ?? 1
+            if path == PartnerFinanceContract.transactionsPath {
+                let json = """
+                {
+                  "ok": true,
+                  "transactions": {
+                    "filters": {"project_id": null, "contract_type": "all", "month": null, "category": "all"},
+                    "pagination": {"page": \(requestedPage), "page_size": 25, "total_count": 100, "total_pages": 4},
+                    "items": []
+                  }
+                }
+                """
+                return Self.makeJsonResponse(req, statusCode: 200, json: json)
+            }
+            if path == PartnerFinanceContract.overviewPath {
+                let json = """
+                {
+                  "ok": true,
+                  "overview": {
+                    "authorization_date": "2026-11-30",
+                    "vendor": {"vendor_id": "vnd-filter-1", "display_name": "Vendor Filter Test"},
+                    "filters": {"project_id": null, "contract_type": "all"},
+                    "summary": {
+                      "payable_minor": "0",
+                      "sub_ledger_advance_minor": "0",
+                      "shared_advance_balance_minor": "0",
+                      "shared_advance_movement_count": 0,
+                      "sub_ledger_count": 0,
+                      "has_any_ledger": false
+                    },
+                    "sub_ledgers": [],
+                    "available_projects": []
+                  }
+                }
+                """
+                return Self.makeJsonResponse(req, statusCode: 200, json: json)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "partner.finance.filters")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+
+        let vendorUser = MiniBiUser(
+            id: "partner-vendor-filter-test",
+            username: "vndfilter",
+            fullName: "Vendor Filter Test",
+            partnerAccount: PartnerAccount(
+                partnerKind: "VENDOR",
+                partnerCode: "VNDFLT",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        vm.onAuthenticatedSessionEstablished(user: vendorUser)
+        vm.selectedPartnerFinanceSubTab = .transactions
+
+        await vm.loadPartnerFinanceTransactions(page: 3, force: true)
+        XCTAssertEqual(vm.partnerFinanceTransactionPage, 3)
+
+        await vm.setPartnerFinanceProjectFilter("proj-alpha")
+        XCTAssertEqual(vm.partnerFinanceTransactionPage, 1)
+        XCTAssertEqual(vm.partnerFinanceProjectId, "proj-alpha")
+
+        vm.partnerFinanceTransactionPage = 4
+        await vm.setPartnerFinanceContractTypeFilter(.seasonal)
+        XCTAssertEqual(vm.partnerFinanceTransactionPage, 1)
+        XCTAssertEqual(vm.partnerFinanceContractType, .seasonal)
+
+        vm.partnerFinanceTransactionPage = 3
+        await vm.setPartnerFinanceTransactionMonth("2026-11")
+        XCTAssertEqual(vm.partnerFinanceTransactionPage, 1)
+        XCTAssertEqual(vm.partnerFinanceTransactionMonth, "2026-11")
+
+        vm.partnerFinanceTransactionPage = 2
+        await vm.setPartnerFinanceTransactionCategory(.payment)
+        XCTAssertEqual(vm.partnerFinanceTransactionPage, 1)
+        XCTAssertEqual(vm.partnerFinanceTransactionCategory, .payment)
+
+        // Verify all outgoing HTTP requests carried ZERO forbidden identity params or headers
+        let financeRequests = MockURLProtocol.recordedRequests().filter { $0.url.contains("/api/partner/finance") }
+        XCTAssertFalse(financeRequests.isEmpty)
+        for req in financeRequests {
+            let comps = URLComponents(string: req.url)
+            let qItems = comps?.queryItems ?? []
+            for item in qItems {
+                XCTAssertFalse(
+                    allForbiddenKeys.contains(item.name.lowercased()),
+                    "Outgoing finance URL emitted forbidden identity query param '\(item.name)': \(req.url)"
+                )
+            }
+            for headerKey in req.headers.keys {
+                XCTAssertFalse(
+                    allForbiddenKeys.contains(headerKey.lowercased()),
+                    "Outgoing finance request emitted forbidden identity header '\(headerKey)'"
+                )
+            }
+        }
+    }
+
+    func testPartnerFinanceParsingOverviewTransactionsAndMonthly() throws {
+        let hugePayable = "99999999999999999999"
+        let hugeSubLedgerAdvance = "123456789012345678901"
+        let hugeNegativeSharedAdvance = "-98765432109876543210"
+
+        func decodeJsonDict(_ json: String) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8), options: []) as? [String: Any])
+        }
+
+        // 1. Overview parse (3 separate summary KPIs, PROJECT_ACCOUNTANT + LEGACY_UNALLOCATED, active & inactive available_projects, huge *_minor)
+        let overviewJson = """
+        {
+          "ok": true,
+          "overview": {
+            "authorization_date": "2026-11-30",
+            "vendor": {
+              "vendor_id": "vnd-001",
+              "display_name": "Công ty TNHH Vendor A"
+            },
+            "filters": {
+              "project_id": null,
+              "contract_type": "all"
+            },
+            "summary": {
+              "payable_minor": "\(hugePayable)",
+              "sub_ledger_advance_minor": "\(hugeSubLedgerAdvance)",
+              "shared_advance_balance_minor": "\(hugeNegativeSharedAdvance)",
+              "shared_advance_movement_count": 4,
+              "sub_ledger_count": 2,
+              "has_any_ledger": true
+            },
+            "sub_ledgers": [
+              {
+                "book_key": "proj-active:SEASONAL",
+                "ledger_scope": "PROJECT_ACCOUNTANT",
+                "project_id": "proj-active",
+                "project_display_name": "Dự án Luxshare",
+                "project_active": true,
+                "contract_type": "SEASONAL",
+                "current_balance_minor": "\(hugePayable)",
+                "balance_direction": "PAYABLE",
+                "payable_minor": "\(hugePayable)",
+                "advance_minor": "0",
+                "entry_count": 12,
+                "has_opening_entry": true,
+                "latest_effective_date": "2026-11-28"
+              },
+              {
+                "book_key": "legacy:unallocated",
+                "ledger_scope": "LEGACY_UNALLOCATED",
+                "project_id": null,
+                "project_display_name": null,
+                "project_active": false,
+                "contract_type": "UNCLASSIFIED",
+                "current_balance_minor": "-\(hugeSubLedgerAdvance)",
+                "balance_direction": "ADVANCE",
+                "payable_minor": "0",
+                "advance_minor": "\(hugeSubLedgerAdvance)",
+                "entry_count": 3,
+                "has_opening_entry": false,
+                "latest_effective_date": "2026-10-15"
+              }
+            ],
+            "available_projects": [
+              {
+                "project_id": "proj-active",
+                "display_name": "Dự án Luxshare",
+                "active": true
+              },
+              {
+                "project_id": "proj-closed",
+                "display_name": "Dự án Goertek (Đã đóng)",
+                "active": false
+              }
+            ]
+          }
+        }
+        """
+        let overviewRoot = try decodeJsonDict(overviewJson)
+
+        let parsedOverview = try PartnerFinanceContract.parseOverviewResponse(overviewRoot)
+        XCTAssertEqual(parsedOverview.authorizationDate, "2026-11-30")
+        XCTAssertEqual(parsedOverview.vendor.vendorId, "vnd-001")
+        XCTAssertEqual(parsedOverview.vendor.displayName, "Công ty TNHH Vendor A")
+        XCTAssertEqual(parsedOverview.summary.payableMinor, hugePayable)
+        XCTAssertEqual(parsedOverview.summary.subLedgerAdvanceMinor, hugeSubLedgerAdvance)
+        XCTAssertEqual(parsedOverview.summary.sharedAdvanceBalanceMinor, hugeNegativeSharedAdvance)
+        XCTAssertEqual(parsedOverview.summary.sharedAdvanceMovementCount, 4)
+        XCTAssertEqual(parsedOverview.summary.subLedgerCount, 2)
+        XCTAssertTrue(parsedOverview.summary.hasAnyLedger)
+
+        XCTAssertEqual(parsedOverview.subLedgers.count, 2)
+        XCTAssertEqual(parsedOverview.subLedgers[0].ledgerScope, .projectAccountant)
+        XCTAssertEqual(parsedOverview.subLedgers[0].projectActive, true)
+        XCTAssertEqual(parsedOverview.subLedgers[0].balanceDirection, .payable)
+        XCTAssertEqual(parsedOverview.subLedgers[0].currentBalanceMinor, hugePayable)
+        XCTAssertEqual(parsedOverview.subLedgers[1].ledgerScope, .legacyUnallocated)
+        XCTAssertEqual(parsedOverview.subLedgers[1].projectActive, false)
+        XCTAssertEqual(parsedOverview.subLedgers[1].balanceDirection, .advance)
+        XCTAssertEqual(parsedOverview.subLedgers[1].advanceMinor, hugeSubLedgerAdvance)
+
+        XCTAssertEqual(parsedOverview.availableProjects.count, 2)
+        XCTAssertEqual(parsedOverview.availableProjects[0].active, true)
+        XCTAssertEqual(parsedOverview.availableProjects[1].projectId, "proj-closed")
+        XCTAssertEqual(parsedOverview.availableProjects[1].active, false)
+
+        // 2. Transactions parse (SUB_LEDGER + SHARED_ADVANCE, is_reversed, reversed_document_no, REVERSAL, pagination)
+        let transactionsJson = """
+        {
+          "ok": true,
+          "transactions": {
+            "filters": {
+              "project_id": "proj-active",
+              "contract_type": "SEASONAL",
+              "month": "2026-11",
+              "category": "all"
+            },
+            "pagination": {
+              "page": 2,
+              "page_size": 25,
+              "total_count": 53,
+              "total_pages": 3
+            },
+            "items": [
+              {
+                "transaction_id": "tx-001",
+                "source_kind": "SUB_LEDGER",
+                "ledger_scope": "PROJECT_ACCOUNTANT",
+                "effective_date": "2026-11-20",
+                "document_no": "CT-2026-001",
+                "project_id": "proj-active",
+                "project_display_name": "Dự án Luxshare",
+                "contract_type": "SEASONAL",
+                "transaction_type": "PAYABLE_OBLIGATION",
+                "transaction_category": "OBLIGATION",
+                "amount_minor": "\(hugePayable)",
+                "balance_delta_minor": "\(hugePayable)",
+                "balance_after_minor": "\(hugePayable)",
+                "is_reversed": true,
+                "reversed_document_no": "REV-2026-001",
+                "created_at": "2026-11-20T09:00:00Z"
+              },
+              {
+                "transaction_id": "tx-002",
+                "source_kind": "SUB_LEDGER",
+                "ledger_scope": "PROJECT_ACCOUNTANT",
+                "effective_date": "2026-11-21",
+                "document_no": "REV-2026-001",
+                "project_id": "proj-active",
+                "project_display_name": "Dự án Luxshare",
+                "contract_type": "SEASONAL",
+                "transaction_type": "ENTRY_REVERSAL",
+                "transaction_category": "REVERSAL",
+                "amount_minor": "\(hugePayable)",
+                "balance_delta_minor": "-\(hugePayable)",
+                "balance_after_minor": "0",
+                "is_reversed": false,
+                "reversed_document_no": "CT-2026-001",
+                "created_at": "2026-11-21T10:15:00Z"
+              },
+              {
+                "transaction_id": "tx-003",
+                "source_kind": "SHARED_ADVANCE",
+                "ledger_scope": "SHARED_ADVANCE",
+                "effective_date": "2026-11-22",
+                "document_no": "TU-2026-009",
+                "project_id": null,
+                "project_display_name": null,
+                "contract_type": null,
+                "transaction_type": "SHARED_ADVANCE_DISBURSEMENT",
+                "transaction_category": "ADVANCE",
+                "amount_minor": "5000000",
+                "balance_delta_minor": "-5000000",
+                "balance_after_minor": "-5000000",
+                "is_reversed": false,
+                "reversed_document_no": null,
+                "created_at": "2026-11-22T14:00:00Z"
+              }
+            ]
+          }
+        }
+        """
+        let transactionsRoot = try decodeJsonDict(transactionsJson)
+
+        let parsedTransactions = try PartnerFinanceContract.parseTransactionsResponse(transactionsRoot)
+        XCTAssertEqual(parsedTransactions.filters.projectId, "proj-active")
+        XCTAssertEqual(parsedTransactions.filters.contractType, .seasonal)
+        XCTAssertEqual(parsedTransactions.filters.month, "2026-11")
+        XCTAssertEqual(parsedTransactions.pagination.page, 2)
+        XCTAssertEqual(parsedTransactions.pagination.pageSize, 25)
+        XCTAssertEqual(parsedTransactions.pagination.totalCount, 53)
+        XCTAssertEqual(parsedTransactions.pagination.totalPages, 3)
+        XCTAssertTrue(parsedTransactions.pagination.hasPrevious)
+        XCTAssertTrue(parsedTransactions.pagination.hasNext)
+        XCTAssertEqual(parsedTransactions.items.count, 3)
+
+        XCTAssertEqual(parsedTransactions.items[0].sourceKind, .subLedger)
+        XCTAssertEqual(parsedTransactions.items[0].ledgerScope, .projectAccountant)
+        XCTAssertTrue(parsedTransactions.items[0].isReversed)
+        XCTAssertEqual(parsedTransactions.items[0].reversedDocumentNo, "REV-2026-001")
+        XCTAssertEqual(parsedTransactions.items[0].amountMinor, hugePayable)
+
+        XCTAssertEqual(parsedTransactions.items[1].transactionCategory, "REVERSAL")
+        XCTAssertEqual(parsedTransactions.items[1].reversedDocumentNo, "CT-2026-001")
+        XCTAssertEqual(parsedTransactions.items[1].balanceDeltaMinor, "-\(hugePayable)")
+
+        XCTAssertEqual(parsedTransactions.items[2].sourceKind, .sharedAdvance)
+        XCTAssertEqual(parsedTransactions.items[2].ledgerScope, .sharedAdvance)
+        XCTAssertNil(parsedTransactions.items[2].projectId)
+        XCTAssertEqual(parsedTransactions.items[2].balanceAfterMinor, "-5000000")
+
+        // 3. Monthly report parse (totals, rows with project_active == false, non-empty legacy_rows)
+        let monthlyJson = """
+        {
+          "ok": true,
+          "report": {
+            "authorization_date": "2026-11-30",
+            "vendor": {
+              "vendor_id": "vnd-001",
+              "display_name": "Công ty TNHH Vendor A"
+            },
+            "filters": {
+              "month": "2026-11",
+              "project_id": null,
+              "contract_type": "all"
+            },
+            "totals": {
+              "sub_ledger_count": 2,
+              "balance_before_month_payable_minor": "\(hugePayable)",
+              "balance_before_month_advance_minor": "0",
+              "opening_payable_in_month_minor": "1000000",
+              "opening_advance_in_month_minor": "0",
+              "opening_payable_minor": "\(hugePayable)",
+              "opening_advance_minor": "0",
+              "obligations_in_month_minor": "5000000",
+              "paid_in_month_minor": "2000000",
+              "advanced_in_month_minor": "500000",
+              "advance_offset_in_month_minor": "0",
+              "paid_and_advanced_in_month_minor": "2500000",
+              "closing_payable_minor": "\(hugePayable)",
+              "closing_advance_minor": "0"
+            },
+            "rows": [
+              {
+                "book_key": "proj-closed:OFFICIAL",
+                "project_id": "proj-closed",
+                "project_display_name": "Dự án Goertek (Đã đóng)",
+                "project_active": false,
+                "contract_type": "OFFICIAL",
+                "balance_before_month_minor": "\(hugePayable)",
+                "opening_payable_in_month_minor": "0",
+                "opening_advance_in_month_minor": "0",
+                "opening_payable_minor": "\(hugePayable)",
+                "opening_advance_minor": "0",
+                "obligations_in_month_minor": "5000000",
+                "paid_in_month_minor": "2000000",
+                "advanced_in_month_minor": "500000",
+                "advance_offset_in_month_minor": "0",
+                "paid_and_advanced_in_month_minor": "2500000",
+                "net_change_in_month_minor": "2500000",
+                "closing_balance_minor": "\(hugePayable)",
+                "closing_direction": "PAYABLE",
+                "closing_payable_minor": "\(hugePayable)",
+                "closing_advance_minor": "0",
+                "current_balance_minor": "\(hugePayable)",
+                "in_month_entry_count": 4,
+                "total_entry_count": 19
+              }
+            ],
+            "legacy_rows": [
+              {
+                "book_key": "legacy:unallocated",
+                "balance_before_month_minor": "-1500000",
+                "obligations_in_month_minor": "0",
+                "paid_and_advanced_in_month_minor": "500000",
+                "closing_balance_minor": "-2000000",
+                "closing_direction": "ADVANCE",
+                "in_month_entry_count": 1
+              }
+            ]
+          }
+        }
+        """
+        let monthlyRoot = try decodeJsonDict(monthlyJson)
+
+        let parsedMonthly = try PartnerFinanceContract.parseMonthlyReportResponse(monthlyRoot)
+        XCTAssertEqual(parsedMonthly.filters.month, "2026-11")
+        XCTAssertEqual(parsedMonthly.totals.subLedgerCount, 2)
+        XCTAssertEqual(parsedMonthly.totals.closingPayableMinor, hugePayable)
+        XCTAssertEqual(parsedMonthly.rows.count, 1)
+        XCTAssertEqual(parsedMonthly.rows[0].projectId, "proj-closed")
+        XCTAssertFalse(parsedMonthly.rows[0].projectActive)
+        XCTAssertEqual(parsedMonthly.rows[0].closingDirection, .payable)
+        XCTAssertEqual(parsedMonthly.legacyRows.count, 1)
+        XCTAssertEqual(parsedMonthly.legacyRows[0].id, "legacy:unallocated")
+        XCTAssertEqual(parsedMonthly.legacyRows[0].closingBalanceMinor, "-2000000")
+        XCTAssertEqual(parsedMonthly.legacyRows[0].closingDirection, .advance)
+        XCTAssertEqual(parsedMonthly.legacyRows[0].inMonthEntryCount, 1)
+
+        // 4. Forbidden PII keys MUST be rejected by every parser (top-level & nested)
+        let forbiddenPiiKeys = [
+            "accountant_user_id",
+            "auth_subject",
+            "responsible_accountant_display_name"
+        ]
+        for piiKey in forbiddenPiiKeys {
+            var poisonedOverview = overviewRoot
+            var nestedOverview = try XCTUnwrap(poisonedOverview["overview"] as? [String: Any])
+            var subLedgers = try XCTUnwrap(nestedOverview["sub_ledgers"] as? [[String: Any]])
+            subLedgers[0][piiKey] = "leaked-value"
+            nestedOverview["sub_ledgers"] = subLedgers
+            poisonedOverview["overview"] = nestedOverview
+            XCTAssertThrowsError(try PartnerFinanceContract.parseOverviewResponse(poisonedOverview)) { error in
+                XCTAssertEqual(error as? PartnerFinanceParseError, .forbiddenPiiField)
+            }
+
+            var poisonedTx = transactionsRoot
+            var nestedTx = try XCTUnwrap(poisonedTx["transactions"] as? [String: Any])
+            var txItems = try XCTUnwrap(nestedTx["items"] as? [[String: Any]])
+            txItems[0][piiKey] = "leaked-value"
+            nestedTx["items"] = txItems
+            poisonedTx["transactions"] = nestedTx
+            XCTAssertThrowsError(try PartnerFinanceContract.parseTransactionsResponse(poisonedTx)) { error in
+                XCTAssertEqual(error as? PartnerFinanceParseError, .forbiddenPiiField)
+            }
+
+            var poisonedMonthly = monthlyRoot
+            var nestedReport = try XCTUnwrap(poisonedMonthly["report"] as? [String: Any])
+            var reportRows = try XCTUnwrap(nestedReport["rows"] as? [[String: Any]])
+            reportRows[0][piiKey] = "leaked-value"
+            nestedReport["rows"] = reportRows
+            poisonedMonthly["report"] = nestedReport
+            XCTAssertThrowsError(try PartnerFinanceContract.parseMonthlyReportResponse(poisonedMonthly)) { error in
+                XCTAssertEqual(error as? PartnerFinanceParseError, .forbiddenPiiField)
+            }
+        }
+    }
+
+    @MainActor
+    func testPartnerFinanceErrorsStaleResponsesIsolationAndRoleGates() async throws {
+        final class MockFinanceRouter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var nextOverviewOverride: (statusCode: Int, body: String)?
+            private var activeVendorId: String = "vnd-A"
+            private var activeVendorName: String = "Vendor A"
+
+            static func makeOverviewJson(
+                vendorId: String,
+                displayName: String,
+                projectId: String? = nil,
+                payableMinor: String = "1500000",
+                hasAnyLedger: Bool = true
+            ) -> String {
+                let projectIdJson = projectId.map { "\"\($0)\"" } ?? "null"
+                let projectsJson = hasAnyLedger
+                    ? """
+                      [{"project_id":"proj-1","display_name":"Dự án 1","active":true}]
+                      """
+                    : "[]"
+                let subLedgersJson = hasAnyLedger
+                    ? """
+                      [{
+                        "book_key":"proj-1:SEASONAL",
+                        "ledger_scope":"PROJECT_ACCOUNTANT",
+                        "project_id":"proj-1",
+                        "project_display_name":"Dự án 1",
+                        "project_active":true,
+                        "contract_type":"SEASONAL",
+                        "current_balance_minor":"\(payableMinor)",
+                        "balance_direction":"PAYABLE",
+                        "payable_minor":"\(payableMinor)",
+                        "advance_minor":"0",
+                        "entry_count":2,
+                        "has_opening_entry":false,
+                        "latest_effective_date":"2026-11-30"
+                      }]
+                      """
+                    : "[]"
+                return """
+                {
+                  "ok": true,
+                  "overview": {
+                    "authorization_date": "2026-11-30",
+                    "vendor": {"vendor_id": "\(vendorId)", "display_name": "\(displayName)"},
+                    "filters": {"project_id": \(projectIdJson), "contract_type": "all"},
+                    "summary": {
+                      "payable_minor": "\(payableMinor)",
+                      "sub_ledger_advance_minor": "0",
+                      "shared_advance_balance_minor": "0",
+                      "shared_advance_movement_count": 0,
+                      "sub_ledger_count": \(hasAnyLedger ? 1 : 0),
+                      "has_any_ledger": \(hasAnyLedger ? "true" : "false")
+                    },
+                    "sub_ledgers": \(subLedgersJson),
+                    "available_projects": \(projectsJson)
+                  }
+                }
+                """
+            }
+
+            static func makeTransactionsJson(docNo: String = "CT-001") -> String {
+                """
+                {
+                  "ok": true,
+                  "transactions": {
+                    "filters": {"project_id": null, "contract_type": "all", "month": null, "category": "all"},
+                    "pagination": {"page": 1, "page_size": 25, "total_count": 1, "total_pages": 1},
+                    "items": [{
+                      "transaction_id": "tx-\(docNo)",
+                      "source_kind": "SUB_LEDGER",
+                      "ledger_scope": "PROJECT_ACCOUNTANT",
+                      "effective_date": "2026-11-30",
+                      "document_no": "\(docNo)",
+                      "project_id": "proj-1",
+                      "project_display_name": "Dự án 1",
+                      "contract_type": "SEASONAL",
+                      "transaction_type": "PAYABLE_OBLIGATION",
+                      "transaction_category": "OBLIGATION",
+                      "amount_minor": "1500000",
+                      "balance_delta_minor": "1500000",
+                      "balance_after_minor": "1500000",
+                      "is_reversed": false,
+                      "reversed_document_no": null,
+                      "created_at": "2026-11-30T08:00:00Z"
+                    }]
+                  }
+                }
+                """
+            }
+
+            static func makeMonthlyJson(vendorId: String, displayName: String) -> String {
+                """
+                {
+                  "ok": true,
+                  "report": {
+                    "authorization_date": "2026-11-30",
+                    "vendor": {"vendor_id": "\(vendorId)", "display_name": "\(displayName)"},
+                    "filters": {"month": "2026-11", "project_id": null, "contract_type": "all"},
+                    "totals": {
+                      "sub_ledger_count": 1,
+                      "balance_before_month_payable_minor": "0",
+                      "balance_before_month_advance_minor": "0",
+                      "opening_payable_in_month_minor": "0",
+                      "opening_advance_in_month_minor": "0",
+                      "opening_payable_minor": "0",
+                      "opening_advance_minor": "0",
+                      "obligations_in_month_minor": "1500000",
+                      "paid_in_month_minor": "0",
+                      "advanced_in_month_minor": "0",
+                      "advance_offset_in_month_minor": "0",
+                      "paid_and_advanced_in_month_minor": "0",
+                      "closing_payable_minor": "1500000",
+                      "closing_advance_minor": "0"
+                    },
+                    "rows": [],
+                    "legacy_rows": []
+                  }
+                }
+                """
+            }
+
+            func setNextOverviewOverride(statusCode: Int, body: String) {
+                lock.lock()
+                nextOverviewOverride = (statusCode, body)
+                lock.unlock()
+            }
+
+            func setActiveVendor(id: String, name: String) {
+                lock.lock()
+                activeVendorId = id
+                activeVendorName = name
+                lock.unlock()
+            }
+
+            func consumeOverviewOverride() -> (statusCode: Int, body: String)? {
+                lock.lock()
+                defer { lock.unlock() }
+                let value = nextOverviewOverride
+                nextOverviewOverride = nil
+                return value
+            }
+
+            func currentVendor() -> (id: String, name: String) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (activeVendorId, activeVendorName)
+            }
+        }
+
+        let router = MockFinanceRouter()
+
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.pathDelaySec = [:]
+            MockURLProtocol.resetRecordedUrls()
+        }
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url ?? URL(string: "https://bi.hrpartner.vn")!
+            let path = url.path
+            let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let vendor = router.currentVendor()
+
+            if path == PartnerFinanceContract.overviewPath {
+                if let override = router.consumeOverviewOverride() {
+                    return Self.makeJsonResponse(req, statusCode: override.statusCode, json: override.body)
+                }
+                let projId = queryItems.first(where: { $0.name == "project_id" })?.value
+                let payable = (projId == "proj-slow") ? "1110000" : ((projId == "proj-fast") ? "2220000" : "1500000")
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: MockFinanceRouter.makeOverviewJson(
+                        vendorId: vendor.id,
+                        displayName: vendor.name,
+                        projectId: projId,
+                        payableMinor: payable,
+                        hasAnyLedger: true
+                    )
+                )
+            }
+            if path == PartnerFinanceContract.transactionsPath {
+                return Self.makeJsonResponse(req, statusCode: 200, json: MockFinanceRouter.makeTransactionsJson(docNo: vendor.id))
+            }
+            if path == PartnerFinanceContract.monthlyPath {
+                return Self.makeJsonResponse(req, statusCode: 200, json: MockFinanceRouter.makeMonthlyJson(vendorId: vendor.id, displayName: vendor.name))
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[],"groups":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "partner.finance.security")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+
+        let vendorA = MiniBiUser(
+            id: "partner-vendor-A",
+            username: "vndA",
+            fullName: "Vendor A",
+            partnerAccount: PartnerAccount(
+                partnerKind: "VENDOR",
+                partnerCode: "VNDA",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        let vendorB = MiniBiUser(
+            id: "partner-vendor-B",
+            username: "vndB",
+            fullName: "Vendor B",
+            partnerAccount: PartnerAccount(
+                partnerKind: "VENDOR",
+                partnerCode: "VNDB",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        let ctvUser = MiniBiUser(
+            id: "partner-ctv-1",
+            username: "ctv001",
+            fullName: "CTV 001",
+            partnerAccount: PartnerAccount(
+                partnerKind: "COLLABORATOR",
+                partnerCode: "CTV001",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        let hrpUser = MiniBiUser(
+            id: "hrp-staff-1",
+            username: "hrp.staff",
+            fullName: "Nhân sự HRP",
+            permissions: ["entry_read", "entry_own"],
+            allowedWorkerTabs: ["managed"],
+            partnerAccount: nil
+        )
+
+        // --- 1. Role gates: Unauthenticated guest, CTV, and HRP staff ---
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertFalse(vm.canAccessPartnerFinance)
+        MockURLProtocol.resetRecordedUrls()
+        await vm.loadPartnerFinanceOverview(force: true)
+        await vm.loadPartnerFinanceTransactions(page: 1, force: true)
+        await vm.loadPartnerFinanceMonthlyReport(force: true)
+        XCTAssertTrue(
+            MockURLProtocol.recordedUrls().filter { $0.contains("/api/partner/finance") }.isEmpty,
+            "Unauthenticated guest must fire ZERO /api/partner/finance* requests"
+        )
+
+        vm.onAuthenticatedSessionEstablished(user: ctvUser)
+        XCTAssertFalse(vm.canAccessPartnerFinance)
+        MockURLProtocol.resetRecordedUrls()
+        await vm.loadPartnerFinanceOverview(force: true)
+        await vm.loadPartnerFinanceTransactions(page: 1, force: true)
+        await vm.loadPartnerFinanceMonthlyReport(force: true)
+        XCTAssertTrue(
+            MockURLProtocol.recordedUrls().filter { $0.contains("/api/partner/finance") }.isEmpty,
+            "CTV (COLLABORATOR) must fire ZERO /api/partner/finance* requests"
+        )
+
+        vm.onAuthenticatedSessionEstablished(user: hrpUser)
+        XCTAssertFalse(vm.canAccessPartnerFinance)
+        MockURLProtocol.resetRecordedUrls()
+        await vm.loadPartnerFinanceOverview(force: true)
+        await vm.loadPartnerFinanceTransactions(page: 1, force: true)
+        await vm.loadPartnerFinanceMonthlyReport(force: true)
+        XCTAssertTrue(
+            MockURLProtocol.recordedUrls().filter { $0.contains("/api/partner/finance") }.isEmpty,
+            "HRP staff must fire ZERO /api/partner/finance* requests"
+        )
+
+        // --- 2. 401 UNAUTHENTICATED wipes financial state, resets auth, sets expired-session message ---
+        router.setActiveVendor(id: "vnd-A", name: "Vendor A")
+        vm.onAuthenticatedSessionEstablished(user: vendorA)
+        XCTAssertTrue(vm.canAccessPartnerFinance)
+        await vm.loadPartnerFinanceOverview(force: true)
+        await vm.loadPartnerFinanceTransactions(page: 1, force: true)
+        await vm.loadPartnerFinanceMonthlyReport(force: true)
+        XCTAssertEqual(vm.partnerFinanceOverview?.vendor.vendorId, "vnd-A")
+        XCTAssertNotNil(vm.partnerFinanceTransactionsPage)
+        XCTAssertNotNil(vm.partnerFinanceMonthlyReport)
+        XCTAssertFalse(vm.partnerFinanceAvailableProjects.isEmpty)
+
+        router.setNextOverviewOverride(
+            statusCode: 401,
+            body: #"{"ok":false,"error":{"code":"UNAUTHENTICATED","message":"Session expired"}}"#
+        )
+        await vm.loadPartnerFinanceOverview(force: true)
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertNil(vm.partnerFinanceOverview)
+        XCTAssertNil(vm.partnerFinanceTransactionsPage)
+        XCTAssertNil(vm.partnerFinanceMonthlyReport)
+        XCTAssertTrue(vm.partnerFinanceAvailableProjects.isEmpty)
+        XCTAssertEqual(vm.loginErrorMessage, "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
+
+        // --- 3. 403 (PARTNER_FORBIDDEN / ACCOUNT_PENDING_ACTIVATION), 404 (NOT_FOUND), 503 (PARTNER_UNAVAILABLE) vs 200 Empty ---
+        vm.onAuthenticatedSessionEstablished(user: vendorA)
+
+        router.setNextOverviewOverride(
+            statusCode: 403,
+            body: #"{"ok":false,"error":{"code":"PARTNER_FORBIDDEN","message":"Forbidden"}}"#
+        )
+        await vm.loadPartnerFinanceOverview(force: true)
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertNotNil(vm.partnerFinanceOverviewError)
+        XCTAssertEqual(vm.partnerFinanceOverviewErrorKind, .forbidden)
+        XCTAssertNil(vm.partnerFinanceOverview)
+
+        router.setNextOverviewOverride(
+            statusCode: 403,
+            body: #"{"ok":false,"error":{"code":"ACCOUNT_PENDING_ACTIVATION","message":"Pending"}}"#
+        )
+        await vm.loadPartnerFinanceOverview(force: true)
+        XCTAssertNotNil(vm.partnerFinanceOverviewError)
+        XCTAssertEqual(vm.partnerFinanceOverviewErrorKind, .forbidden)
+        XCTAssertTrue(vm.partnerFinanceOverviewError?.contains("chờ kích hoạt") == true)
+
+        router.setNextOverviewOverride(
+            statusCode: 404,
+            body: #"{"ok":false,"error":{"code":"NOT_FOUND","message":"Not found"}}"#
+        )
+        await vm.loadPartnerFinanceOverview(force: true)
+        XCTAssertNotNil(vm.partnerFinanceOverviewError)
+        XCTAssertEqual(vm.partnerFinanceOverviewErrorKind, .notFound)
+
+        router.setNextOverviewOverride(
+            statusCode: 503,
+            body: #"{"ok":false,"error":{"code":"PARTNER_UNAVAILABLE","message":"Temporarily unavailable"}}"#
+        )
+        await vm.loadPartnerFinanceOverview(force: true)
+        XCTAssertNotNil(vm.partnerFinanceOverviewError)
+        XCTAssertEqual(vm.partnerFinanceOverviewErrorKind, .unavailable)
+
+        // 200 Empty state (distinct from every error state)
+        router.setNextOverviewOverride(
+            statusCode: 200,
+            body: MockFinanceRouter.makeOverviewJson(vendorId: "vnd-A", displayName: "Vendor A", payableMinor: "0", hasAnyLedger: false)
+        )
+        await vm.loadPartnerFinanceOverview(force: true)
+        XCTAssertNil(vm.partnerFinanceOverviewError)
+        XCTAssertNil(vm.partnerFinanceOverviewErrorKind)
+        XCTAssertEqual(vm.partnerFinanceOverview?.summary.hasAnyLedger, false)
+        XCTAssertTrue(vm.hasLoadedPartnerFinanceOverview)
+
+        // --- 4. Stale response cancellation / discard ---
+        // 4a: Slow filter A vs fast filter B -> late A response MUST NEVER overwrite B
+        MockURLProtocol.pathDelaySec = ["project_id=proj-slow": 0.25]
+        let slowFilterTask = Task { @MainActor in
+            await vm.setPartnerFinanceProjectFilter("proj-slow")
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await vm.setPartnerFinanceProjectFilter("proj-fast")
+        XCTAssertEqual(vm.partnerFinanceOverview?.filters.projectId, "proj-fast")
+        XCTAssertEqual(vm.partnerFinanceOverview?.summary.payableMinor, "2220000")
+
+        await slowFilterTask.value
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(vm.partnerFinanceOverview?.filters.projectId, "proj-fast")
+        XCTAssertEqual(vm.partnerFinanceOverview?.summary.payableMinor, "2220000")
+
+        // 4b: Slow filter request in flight when logout occurs -> late response MUST NEVER repopulate state
+        let slowBeforeLogoutTask = Task { @MainActor in
+            await vm.setPartnerFinanceProjectFilter("proj-slow")
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await vm.performLogout()
+        await slowBeforeLogoutTask.value
+        try await Task.sleep(nanoseconds: 300_000_000)
+        MockURLProtocol.pathDelaySec = [:]
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertNil(vm.partnerFinanceOverview)
+        XCTAssertTrue(vm.partnerFinanceAvailableProjects.isEmpty)
+
+        // --- 5. Vendor A -> Vendor B isolation & logout cleanup ---
+        router.setActiveVendor(id: "vnd-A", name: "Vendor A")
+        vm.onAuthenticatedSessionEstablished(user: vendorA)
+        await vm.loadPartnerFinanceOverview(force: true)
+        await vm.loadPartnerFinanceTransactions(page: 1, force: true)
+        await vm.loadPartnerFinanceMonthlyReport(force: true)
+        XCTAssertEqual(vm.partnerFinanceOverview?.vendor.vendorId, "vnd-A")
+        XCTAssertEqual(vm.partnerFinanceTransactionsPage?.items.first?.documentNo, "vnd-A")
+        XCTAssertEqual(vm.partnerFinanceMonthlyReport?.vendor.vendorId, "vnd-A")
+        XCTAssertFalse(vm.partnerFinanceAvailableProjects.isEmpty)
+
+        // Switching to Vendor B immediately wipes ALL Vendor A financial models
+        router.setActiveVendor(id: "vnd-B", name: "Vendor B")
+        vm.onAuthenticatedSessionEstablished(user: vendorB)
+        XCTAssertNil(vm.partnerFinanceOverview)
+        XCTAssertNil(vm.partnerFinanceTransactionsPage)
+        XCTAssertNil(vm.partnerFinanceMonthlyReport)
+        XCTAssertTrue(vm.partnerFinanceAvailableProjects.isEmpty)
+        XCTAssertFalse(vm.hasLoadedPartnerFinanceOverview)
+        XCTAssertFalse(vm.hasLoadedPartnerFinanceTransactions)
+        XCTAssertFalse(vm.hasLoadedPartnerFinanceMonthly)
+
+        // Load Vendor B, then performLogout() wipes ALL Vendor B financial models cleanly
+        await vm.loadPartnerFinanceOverview(force: true)
+        XCTAssertEqual(vm.partnerFinanceOverview?.vendor.vendorId, "vnd-B")
+        await vm.performLogout()
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.partnerFinanceOverview)
+        XCTAssertNil(vm.partnerFinanceTransactionsPage)
+        XCTAssertNil(vm.partnerFinanceMonthlyReport)
+        XCTAssertTrue(vm.partnerFinanceAvailableProjects.isEmpty)
+        XCTAssertNil(vm.partnerFinanceProjectId)
+        XCTAssertEqual(vm.partnerFinanceContractType, .all)
+        XCTAssertEqual(vm.partnerFinanceTransactionPage, 1)
+    }
+
+    @MainActor
+    func testSavedLoginAccountsSeparatedBetweenHrpAndPartner() async throws {
+        // 1. Repository isolation, independent 5-account quotas, and cross-bucket delete safety
+        let keychain = KeychainStore(serviceName: "com.aistudio.minibi.savedsep.\(UUID().uuidString)")
+        let repo = MiniBiRepository(httpClient: makeMockHttpClient(), keychain: keychain)
+
+        for idx in 1...6 {
+            repo.saveLoginAccount(
+                identifier: "shared_0\(idx)",
+                password: "hrp_pass_\(idx)",
+                displayName: "HRP User \(idx)",
+                role: "Nhân sự",
+                accountKind: .hrp
+            )
+            repo.saveLoginAccount(
+                identifier: "shared_0\(idx)",
+                password: "vnd_pass_\(idx)",
+                displayName: "Vendor \(idx)",
+                role: "Vendor",
+                accountKind: .partner
+            )
+        }
+
+        let hrpAccounts = repo.getSavedLoginAccounts(accountKind: .hrp)
+        let partnerAccounts = repo.getSavedLoginAccounts(accountKind: .partner)
+        XCTAssertEqual(hrpAccounts.count, 5)
+        XCTAssertEqual(partnerAccounts.count, 5)
+        XCTAssertTrue(hrpAccounts.allSatisfy { $0.accountKind == .hrp && $0.password.hasPrefix("hrp_pass_") })
+        XCTAssertTrue(partnerAccounts.allSatisfy { $0.accountKind == .partner && $0.password.hasPrefix("vnd_pass_") })
+        XCTAssertFalse(hrpAccounts.contains { $0.identifier == "shared_01" })
+        XCTAssertFalse(partnerAccounts.contains { $0.identifier == "shared_01" })
+
+        // Deleting shared_06 from partner must NOT delete shared_06 from HRP
+        repo.removeSavedLoginAccount(identifier: "shared_06", accountKind: .partner)
+        XCTAssertEqual(repo.getSavedLoginAccounts(accountKind: .partner).count, 4)
+        XCTAssertEqual(repo.getSavedLoginAccounts(accountKind: .hrp).count, 5)
+        XCTAssertTrue(repo.getSavedLoginAccounts(accountKind: .hrp).contains { $0.identifier == "shared_06" })
+
+        // Distinct Identifiable IDs across buckets even with matching identifier
+        let hrpSameId = try XCTUnwrap(repo.getSavedLoginAccounts(accountKind: .hrp).first(where: { $0.identifier == "shared_05" }))
+        let partnerSameId = try XCTUnwrap(repo.getSavedLoginAccounts(accountKind: .partner).first(where: { $0.identifier == "shared_05" }))
+        XCTAssertNotEqual(hrpSameId.id, partnerSameId.id)
+        XCTAssertEqual(hrpSameId.id, "hrp::shared_05")
+        XCTAssertEqual(partnerSameId.id, "partner::shared_05")
+
+        // 2. Legacy untagged JSON migration & duplicate cleanup without harming explicit HRP accounts
+        let legacyKeychain = KeychainStore(serviceName: "com.aistudio.minibi.legacysep.\(UUID().uuidString)")
+        let legacyPayload: [[String: Any]] = [
+            ["identifier": "vnd_legacy", "password": "p1", "displayName": "Vendor Cũ", "role": "Vendor", "updatedAtEpochMs": 300],
+            ["identifier": "ctv_legacy", "password": "p2", "displayName": "CTV Cũ", "role": "CTV", "updatedAtEpochMs": 200],
+            ["identifier": "vnd_untagged_nhansu", "password": "p3", "displayName": "Vendor Role Sai", "role": "Nhân sự", "updatedAtEpochMs": 150],
+            ["identifier": "hrp_explicit", "password": "p4", "displayName": "HRP Chính", "role": "Nhân sự", "updatedAtEpochMs": 100, "accountKind": "hrp"]
+        ]
+        legacyKeychain.setData(try JSONSerialization.data(withJSONObject: legacyPayload), forKey: "saved_login_accounts_v1")
+        let legacyRepo = MiniBiRepository(httpClient: makeMockHttpClient(), keychain: legacyKeychain)
+
+        let migratedPartner = legacyRepo.getSavedLoginAccounts(accountKind: .partner)
+        XCTAssertEqual(migratedPartner.map(\.identifier), ["vnd_legacy", "ctv_legacy"])
+        let remainingHrp = legacyRepo.getSavedLoginAccounts(accountKind: .hrp)
+        XCTAssertEqual(remainingHrp.map(\.identifier), ["vnd_untagged_nhansu", "hrp_explicit"])
+
+        // Re-saving vnd_untagged_nhansu as .partner removes the legacy untagged entry from HRP without touching hrp_explicit
+        legacyRepo.saveLoginAccount(
+            identifier: "vnd_untagged_nhansu",
+            password: "p3_new",
+            displayName: "Vendor Mới",
+            role: "Vendor",
+            accountKind: .partner
+        )
+        // Also saving an account with explicit "hrp" kind sharing same id later must remain intact in HRP
+        legacyRepo.saveLoginAccount(
+            identifier: "hrp_explicit",
+            password: "p4",
+            displayName: "HRP Chính",
+            role: "Nhân sự",
+            accountKind: .hrp
+        )
+        legacyRepo.saveLoginAccount(
+            identifier: "hrp_explicit",
+            password: "p4_partner",
+            displayName: "Vendor Same Code",
+            role: "Vendor",
+            accountKind: .partner
+        )
+        let postMigrationHrp = legacyRepo.getSavedLoginAccounts(accountKind: .hrp)
+        XCTAssertEqual(postMigrationHrp.map(\.identifier), ["hrp_explicit"])
+        XCTAssertEqual(postMigrationHrp.first?.password, "p4")
+
+        // 3. ViewModel end-to-end: Login, remember flags, quickLoginWithSavedAccount (login_mode), removeSavedAccount, performLogout
+        var capturedLoginBodies: [[String: Any]] = []
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/auth/login" {
+                var parsedBody: [String: Any] = [:]
+                if let data = req.httpBody,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    parsedBody = json
+                    capturedLoginBodies.append(json)
+                }
+                let loginMode = parsedBody["login_mode"] as? String
+                let email = (parsedBody["email"] as? String) ?? ""
+                if loginMode == "partner" {
+                    let kind = email.uppercased().hasPrefix("CTV") ? "COLLABORATOR" : "VENDOR"
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {"ok":true,"actor":{"app_user_id":"partner-\(email)","username":"\(email)","display_name":"Đối tác \(email)","partner_account":{"partner_kind":"\(kind)","partner_code":"\(email)","account_state":"ACTIVE","must_change_password":false}}}
+                        """
+                    )
+                } else {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {"ok":true,"actor":{"app_user_id":"hrp-\(email)","username":"\(email)","display_name":"Nhân viên \(email)","role":"USER","role_label":"Nhân sự","permissions":["entry_create","attendance_read"],"allowed_worker_tabs":["managed"]}}
+                        """
+                    )
+                }
+            }
+            if path == "/api/auth/logout" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "saved.login.sep", useMockPublicJobsService: true)
+        defer {
+            ctx.cleanup()
+            MockURLProtocol.resetRecordedUrls()
+        }
+        let vm = ctx.viewModel
+
+        XCTAssertEqual(LoginAccountType.hrp.savedAccountKind, .hrp)
+        XCTAssertEqual(LoginAccountType.partner.savedAccountKind, .partner)
+
+        // Login HRP -> stored strictly in savedAccounts (HRP)
+        vm.pendingLoginMode = nil
+        vm.rememberLoginChecked = true
+        vm.loginIdentifierInput = "hrp.user01"
+        vm.loginPasswordInput = "hrpSecret1"
+        await vm.performLogin()
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
+        XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
+        XCTAssertNil(capturedLoginBodies.last?["login_mode"])
+
+        await vm.performLogout()
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.pendingLoginMode)
+        XCTAssertEqual(vm.loginIdentifierInput, "hrp.user01")
+
+        // Login Vendor with rememberPartnerLoginChecked == false -> NOT saved in either bucket
+        vm.pendingLoginMode = "partner"
+        vm.rememberPartnerLoginChecked = false
+        vm.loginIdentifierInput = "VND_TEMP"
+        vm.loginPasswordInput = "tempPass"
+        await vm.performLogin()
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
+        XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
+        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "partner")
+
+        await vm.performLogout()
+        XCTAssertEqual(vm.pendingLoginMode, "partner")
+        XCTAssertEqual(vm.loginIdentifierInput, "")
+
+        // Login Vendor with rememberPartnerLoginChecked == true -> stored strictly in savedPartnerAccounts
+        vm.pendingLoginMode = "partner"
+        vm.rememberPartnerLoginChecked = true
+        vm.loginIdentifierInput = "VND001"
+        vm.loginPasswordInput = "vndSecret1"
+        await vm.performLogin()
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertEqual(vm.savedAccounts(for: .partner).map(\.identifier), ["VND001"])
+        XCTAssertEqual(vm.savedAccounts(for: .partner).first?.role, "Vendor")
+        XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
+
+        await vm.performLogout()
+        XCTAssertEqual(vm.pendingLoginMode, "partner")
+        XCTAssertEqual(vm.loginIdentifierInput, "VND001")
+
+        // Quick-login using saved HRP account from ViewModel -> clears login_mode
+        let savedHrp = try XCTUnwrap(vm.savedAccounts(for: .hrp).first)
+        await vm.quickLoginWithSavedAccount(savedHrp)
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertFalse(vm.currentUser?.isPartner ?? true)
+        XCTAssertNil(capturedLoginBodies.last?["login_mode"])
+        await vm.performLogout()
+
+        // Quick-login using saved Partner account -> sets login_mode = "partner"
+        let savedPartner = try XCTUnwrap(vm.savedAccounts(for: .partner).first)
+        await vm.quickLoginWithSavedAccount(savedPartner)
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertTrue(vm.currentUser?.isVendorPartner ?? false)
+        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "partner")
+        await vm.performLogout()
+
+        // Removing partner saved account does not touch HRP saved account
+        vm.removeSavedAccount(savedPartner)
+        XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
+        XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
     }
 }

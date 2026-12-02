@@ -230,10 +230,20 @@ public final class MiniBiRepository {
     public let keychain: KeychainStore
 
     private static let keySavedLoginAccounts = "saved_login_accounts_v1"
+    private static let keySavedPartnerLoginAccounts = "saved_partner_login_accounts_v1"
     private static let keyResolvedUserFullNames = "resolved_user_full_names_v1"
     private static let keySelectedThemeId = "selected_theme_id_v1"
     private static let keySelectedEnvVariant = "selected_env_variant_v1"
     private static let maxSavedAccounts = 5
+
+    private static func savedAccountsKeychainKey(for accountKind: SavedLoginAccountKind) -> String {
+        switch accountKind {
+        case .hrp:
+            return keySavedLoginAccounts
+        case .partner:
+            return keySavedPartnerLoginAccounts
+        }
+    }
 
     public init(
         httpClient: BackendHttpClient = .shared,
@@ -291,9 +301,9 @@ public final class MiniBiRepository {
             keychain.setData(data, forKey: Self.keyResolvedUserFullNames)
         }
 
-        // Also update SavedLoginAccount displayName if matching identifier exists
+        // Also update SavedLoginAccount displayName if matching identifier exists (HRP bucket only)
         guard !cleanId.isEmpty || !cleanUsername.isEmpty else { return }
-        var accounts = getSavedLoginAccounts()
+        var accounts = getSavedLoginAccounts(accountKind: .hrp)
         var didChangeAccount = false
         for idx in accounts.indices {
             let accId = accounts[idx].identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -304,57 +314,166 @@ public final class MiniBiRepository {
                         password: accounts[idx].password,
                         displayName: cleanName,
                         role: accounts[idx].role,
-                        updatedAtEpochMs: accounts[idx].updatedAtEpochMs
+                        updatedAtEpochMs: accounts[idx].updatedAtEpochMs,
+                        accountKind: .hrp,
+                        hasExplicitAccountKind: accounts[idx].hasExplicitAccountKind
                     )
                     didChangeAccount = true
                 }
             }
         }
         if didChangeAccount, let data = try? JSONEncoder().encode(accounts) {
-            keychain.setData(data, forKey: Self.keySavedLoginAccounts)
+            keychain.setData(data, forKey: Self.savedAccountsKeychainKey(for: .hrp))
         }
     }
 
     // MARK: - Saved Login Accounts in iOS Keychain
 
-    public func getSavedLoginAccounts() -> [SavedLoginAccount] {
-        guard let data = keychain.getData(forKey: Self.keySavedLoginAccounts),
+    private func loadRawSavedLoginAccounts(forKey key: String) -> [SavedLoginAccount] {
+        guard let data = keychain.getData(forKey: key),
               let decoded = try? JSONDecoder().decode([SavedLoginAccount].self, from: data) else {
             return []
         }
-        return decoded.sorted { $0.updatedAtEpochMs > $1.updatedAtEpochMs }
+        return decoded
     }
 
-    public func saveLoginAccount(identifier: String, password: String, displayName: String, role: String = "") {
+    private func deduplicateAndCapSavedAccounts(
+        _ accounts: [SavedLoginAccount],
+        enforcingKind accountKind: SavedLoginAccountKind
+    ) -> [SavedLoginAccount] {
+        var seenIdentifiers = Set<String>()
+        var normalized: [SavedLoginAccount] = []
+        let sorted = accounts.sorted { $0.updatedAtEpochMs > $1.updatedAtEpochMs }
+        for item in sorted {
+            let trimmedId = item.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            let loweredId = trimmedId.lowercased()
+            guard !loweredId.isEmpty, !seenIdentifiers.contains(loweredId) else { continue }
+            seenIdentifiers.insert(loweredId)
+            normalized.append(
+                SavedLoginAccount(
+                    identifier: trimmedId,
+                    password: item.password,
+                    displayName: item.displayName,
+                    role: item.role,
+                    updatedAtEpochMs: item.updatedAtEpochMs,
+                    accountKind: accountKind,
+                    hasExplicitAccountKind: item.hasExplicitAccountKind
+                )
+            )
+            if normalized.count >= Self.maxSavedAccounts {
+                break
+            }
+        }
+        return normalized
+    }
+
+    private func migrateLegacyPartnerAccountsIfNeeded() {
+        let rawHrp = loadRawSavedLoginAccounts(forKey: Self.keySavedLoginAccounts)
+        let partnerInHrpBucket = rawHrp.filter { $0.accountKind == .partner }
+        guard !partnerInHrpBucket.isEmpty else { return }
+
+        let remainingHrp = deduplicateAndCapSavedAccounts(
+            rawHrp.filter { $0.accountKind == .hrp },
+            enforcingKind: .hrp
+        )
+        let promotedPartnerEntries = partnerInHrpBucket.map { item in
+            SavedLoginAccount(
+                identifier: item.identifier,
+                password: item.password,
+                displayName: item.displayName,
+                role: item.role,
+                updatedAtEpochMs: item.updatedAtEpochMs,
+                accountKind: .partner,
+                hasExplicitAccountKind: true
+            )
+        }
+        let existingPartner = loadRawSavedLoginAccounts(forKey: Self.keySavedPartnerLoginAccounts)
+        let mergedPartner = deduplicateAndCapSavedAccounts(
+            existingPartner + promotedPartnerEntries,
+            enforcingKind: .partner
+        )
+
+        if let partnerData = try? JSONEncoder().encode(mergedPartner) {
+            keychain.setData(partnerData, forKey: Self.keySavedPartnerLoginAccounts)
+        }
+        if let hrpData = try? JSONEncoder().encode(remainingHrp) {
+            keychain.setData(hrpData, forKey: Self.keySavedLoginAccounts)
+        }
+    }
+
+    private func stripUntaggedLegacyDuplicateFromHrpBucket(identifierLowercased: String) {
+        guard let data = keychain.getData(forKey: Self.keySavedLoginAccounts),
+              let rawArray = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return
+        }
+        var didRemove = false
+        let filteredRaw = rawArray.filter { item in
+            let hasExplicitAccountKind = item["accountKind"] != nil && !(item["accountKind"] is NSNull)
+            if !hasExplicitAccountKind,
+               let rawId = (item["identifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               rawId == identifierLowercased {
+                didRemove = true
+                return false
+            }
+            return true
+        }
+        guard didRemove,
+              let updatedData = try? JSONSerialization.data(withJSONObject: filteredRaw) else {
+            return
+        }
+        keychain.setData(updatedData, forKey: Self.keySavedLoginAccounts)
+    }
+
+    public func getSavedLoginAccounts(accountKind: SavedLoginAccountKind = .hrp) -> [SavedLoginAccount] {
+        migrateLegacyPartnerAccountsIfNeeded()
+        let raw = loadRawSavedLoginAccounts(forKey: Self.savedAccountsKeychainKey(for: accountKind))
+        return deduplicateAndCapSavedAccounts(raw, enforcingKind: accountKind)
+    }
+
+    public func saveLoginAccount(
+        identifier: String,
+        password: String,
+        displayName: String,
+        role: String = "",
+        accountKind: SavedLoginAccountKind = .hrp
+    ) {
         let trimmedId = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedId.isEmpty && !password.isEmpty else { return }
 
-        var current = getSavedLoginAccounts().filter {
-            $0.identifier.lowercased() != trimmedId.lowercased()
+        migrateLegacyPartnerAccountsIfNeeded()
+        if accountKind == .partner {
+            stripUntaggedLegacyDuplicateFromHrpBucket(identifierLowercased: trimmedId.lowercased())
+        }
+
+        let targetKey = Self.savedAccountsKeychainKey(for: accountKind)
+        var current = loadRawSavedLoginAccounts(forKey: targetKey).filter {
+            $0.identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedId.lowercased()
         }
         let entry = SavedLoginAccount(
             identifier: trimmedId,
             password: password,
             displayName: displayName.isEmpty ? trimmedId : displayName,
             role: role,
-            updatedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000)
+            updatedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
+            accountKind: accountKind
         )
         current.insert(entry, at: 0)
-        if current.count > Self.maxSavedAccounts {
-            current = Array(current.prefix(Self.maxSavedAccounts))
-        }
-        if let data = try? JSONEncoder().encode(current) {
-            keychain.setData(data, forKey: Self.keySavedLoginAccounts)
+        let normalized = deduplicateAndCapSavedAccounts(current, enforcingKind: accountKind)
+        if let data = try? JSONEncoder().encode(normalized) {
+            keychain.setData(data, forKey: targetKey)
         }
     }
 
-    public func removeSavedLoginAccount(identifier: String) {
+    public func removeSavedLoginAccount(identifier: String, accountKind: SavedLoginAccountKind = .hrp) {
+        migrateLegacyPartnerAccountsIfNeeded()
         let trimmedId = identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = getSavedLoginAccounts().filter {
-            $0.identifier.lowercased() != trimmedId
+        let targetKey = Self.savedAccountsKeychainKey(for: accountKind)
+        let filtered = loadRawSavedLoginAccounts(forKey: targetKey).filter {
+            $0.identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedId
         }
-        if let data = try? JSONEncoder().encode(filtered) {
-            keychain.setData(data, forKey: Self.keySavedLoginAccounts)
+        let normalized = deduplicateAndCapSavedAccounts(filtered, enforcingKind: accountKind)
+        if let data = try? JSONEncoder().encode(normalized) {
+            keychain.setData(data, forKey: targetKey)
         }
     }
 

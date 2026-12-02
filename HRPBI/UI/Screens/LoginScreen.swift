@@ -7,6 +7,10 @@ import SwiftUI
 public enum LoginAccountType: String, CaseIterable {
     case hrp = "HRP"
     case partner = "Vendor / CTV"
+
+    public var savedAccountKind: SavedLoginAccountKind {
+        self == .partner ? .partner : .hrp
+    }
 }
 
 public struct LoginScreen: View {
@@ -119,14 +123,15 @@ public struct LoginScreen: View {
                                 .foregroundColor(SemanticColors.textMuted)
                         }
 
-                        // Saved Login Accounts (HRP only)
-                        if !viewModel.savedAccounts.isEmpty && selectedAccountType == .hrp {
+                        // Saved Login Accounts (isolated per account type: HRP vs Vendor / CTV)
+                        let currentSavedAccounts = viewModel.savedAccounts(for: selectedAccountType.savedAccountKind)
+                        if !currentSavedAccounts.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Tài khoản đã lưu (chạm để đăng nhập nhanh)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(SemanticColors.textSecondary)
 
-                                ForEach(viewModel.savedAccounts) { account in
+                                ForEach(currentSavedAccounts) { account in
                                     HStack(spacing: 8) {
                                         Button {
                                             HapticsManager.lightImpact()
@@ -186,6 +191,11 @@ public struct LoginScreen: View {
                                     .hrpMutedTile(cornerRadius: HrpDesignTokens.radiusMD)
                                 }
                             }
+                            .accessibilityIdentifier(
+                                selectedAccountType == .partner
+                                    ? "saved_partner_accounts_section"
+                                    : "saved_hrp_accounts_section"
+                            )
                             Divider()
                         }
 
@@ -285,15 +295,17 @@ public struct LoginScreen: View {
                             .animation(.easeOut(duration: 0.15), value: focusedField)
                         }
 
-                        // Remember Login Toggle (HRP only)
-                        if selectedAccountType == .hrp {
-                            Toggle(isOn: $viewModel.rememberLoginChecked) {
-                                Text("Lưu tài khoản đã đăng nhập")
-                                    .font(.subheadline)
-                                    .foregroundColor(SemanticColors.textSecondary)
-                            }
-                            .tint(theme.primary)
+                        // Remember Login Toggle (separated for HRP and Vendor / CTV)
+                        Toggle(
+                            isOn: selectedAccountType == .partner
+                                ? $viewModel.rememberPartnerLoginChecked
+                                : $viewModel.rememberLoginChecked
+                        ) {
+                            Text("Lưu tài khoản đã đăng nhập")
+                                .font(.subheadline)
+                                .foregroundColor(SemanticColors.textSecondary)
                         }
+                        .tint(theme.primary)
 
                         // Error Banner
                         if let errorMsg = viewModel.loginErrorMessage, !errorMsg.isEmpty {

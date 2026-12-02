@@ -18,6 +18,7 @@ public final class MiniBiViewModel: ObservableObject {
     public let salaryAdvanceService: SalaryAdvanceService
     public let recruitmentPostService: RecruitmentPostService
     public let publicJobsService: PublicJobsPortalService
+    public let partnerFinanceService: PartnerFinanceService
     public let taskReminderManager: TaskReminderManager
     private let draftStoreDefaults: UserDefaults
 
@@ -30,9 +31,20 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var isAuthenticated: Bool = false
     @Published public var currentUser: MiniBiUser?
     @Published public var savedAccounts: [SavedLoginAccount] = []
+    @Published public var savedPartnerAccounts: [SavedLoginAccount] = []
     @Published public var loginIdentifierInput: String = ""
     @Published public var loginPasswordInput: String = ""
     @Published public var rememberLoginChecked: Bool = true
+    @Published public var rememberPartnerLoginChecked: Bool = true
+
+    public func savedAccounts(for accountKind: SavedLoginAccountKind) -> [SavedLoginAccount] {
+        accountKind == .partner ? savedPartnerAccounts : savedAccounts
+    }
+
+    private func reloadSavedLoginAccounts() {
+        savedAccounts = repository.getSavedLoginAccounts(accountKind: .hrp)
+        savedPartnerAccounts = repository.getSavedLoginAccounts(accountKind: .partner)
+    }
     @Published public var isLoggingIn: Bool = false
     @Published public var loginErrorMessage: String?
     /// Login mode selected on the login screen: `nil` = HRP, `"partner"` = Vendor/CTV.
@@ -200,6 +212,7 @@ public final class MiniBiViewModel: ObservableObject {
         salaryAdvanceSearchTask = nil
         salaryAdvanceListSearchTask?.cancel()
         salaryAdvanceListSearchTask = nil
+        cancelAllPartnerFinanceTasks()
         for (_, task) in inFlightTasks {
             task.cancel()
         }
@@ -286,6 +299,10 @@ public final class MiniBiViewModel: ObservableObject {
         currentUser?.canAccessNewWorkerEntry == true
     }
 
+    public var canAccessPartnerFinance: Bool {
+        isAuthenticated && currentUser?.isVendorPartner == true
+    }
+
     // MARK: - Recruitment Posts ("Tin tuyển dụng" — Read-Only) State
     @Published public var recruitmentPosts: [RecruitmentPostItem] = []
     @Published public var recruitmentTotalCount: Int? = nil
@@ -333,6 +350,42 @@ public final class MiniBiViewModel: ObservableObject {
     private var publicJobsFetchGeneration: Int64 = 0
     private var publicJobDetailFetchGeneration: Int64 = 0
     private var quickApplySubmitGeneration: Int64 = 0
+
+    // MARK: - Partner Vendor Finance Ledger ("Sổ công nợ" — BI PR #65) State
+    @Published public var selectedPartnerFinanceSubTab: PartnerFinanceSubTab = .overview
+    @Published public var partnerFinanceProjectId: String? = nil
+    @Published public var partnerFinanceContractType: PartnerFinanceContractTypeFilter = .all
+    @Published public var partnerFinanceTransactionMonth: String? = nil
+    @Published public var partnerFinanceTransactionCategory: PartnerFinanceTransactionCategoryFilter = .all
+    @Published public var partnerFinanceTransactionPage: Int = 1
+    @Published public var partnerFinanceTransactionPageSize: Int = PartnerFinanceContract.defaultPageSize
+    @Published public var partnerFinanceMonthlyMonth: String = PartnerFinanceContract.currentHcmYearMonth()
+    @Published public var partnerFinanceAvailableProjects: [PartnerFinanceAvailableProject] = []
+
+    @Published public var partnerFinanceOverview: PartnerFinanceOverview? = nil
+    @Published public var isLoadingPartnerFinanceOverview: Bool = false
+    @Published public var partnerFinanceOverviewError: String? = nil
+    @Published public var partnerFinanceOverviewErrorKind: PartnerFinanceErrorKind? = nil
+    @Published public var hasLoadedPartnerFinanceOverview: Bool = false
+
+    @Published public var partnerFinanceTransactionsPage: PartnerFinanceTransactionsPage? = nil
+    @Published public var isLoadingPartnerFinanceTransactions: Bool = false
+    @Published public var partnerFinanceTransactionsError: String? = nil
+    @Published public var partnerFinanceTransactionsErrorKind: PartnerFinanceErrorKind? = nil
+    @Published public var hasLoadedPartnerFinanceTransactions: Bool = false
+
+    @Published public var partnerFinanceMonthlyReport: PartnerFinanceMonthlyReport? = nil
+    @Published public var isLoadingPartnerFinanceMonthly: Bool = false
+    @Published public var partnerFinanceMonthlyError: String? = nil
+    @Published public var partnerFinanceMonthlyErrorKind: PartnerFinanceErrorKind? = nil
+    @Published public var hasLoadedPartnerFinanceMonthly: Bool = false
+
+    private var partnerFinanceOverviewTask: Task<Void, Never>?
+    private var partnerFinanceTransactionsTask: Task<Void, Never>?
+    private var partnerFinanceMonthlyTask: Task<Void, Never>?
+    private var partnerFinanceOverviewGeneration: Int64 = 0
+    private var partnerFinanceTransactionsGeneration: Int64 = 0
+    private var partnerFinanceMonthlyGeneration: Int64 = 0
 
     // MARK: - Direct Edit ("Sửa trực tiếp") State
     @Published public var directEditWorkerTarget: WorkerItem?
@@ -502,7 +555,8 @@ public final class MiniBiViewModel: ObservableObject {
         recruitmentPostService: RecruitmentPostService = .shared,
         taskReminderManager: TaskReminderManager = .shared,
         draftStoreDefaults: UserDefaults = .standard,
-        publicJobsService: PublicJobsPortalService = .shared
+        publicJobsService: PublicJobsPortalService = .shared,
+        partnerFinanceService: PartnerFinanceService = .shared
     ) {
         self.repository = repository
         self.directEntryService = directEntryService
@@ -515,6 +569,7 @@ public final class MiniBiViewModel: ObservableObject {
         self.salaryAdvanceService = salaryAdvanceService
         self.recruitmentPostService = recruitmentPostService
         self.publicJobsService = publicJobsService
+        self.partnerFinanceService = partnerFinanceService
         self.taskReminderManager = taskReminderManager
         self.draftStoreDefaults = draftStoreDefaults
         self.attendanceTimeEvaluation = timeAnchorManager.evaluateAnchor()
@@ -531,7 +586,7 @@ public final class MiniBiViewModel: ObservableObject {
         self.repository.httpClient.setBaseUrl(resolvedEnv.defaultBaseUrl)
 
         self.selectedTheme = MiniBiThemes.byId(repository.getSelectedThemeId())
-        self.savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
         if let firstAccount = savedAccounts.first {
             self.loginIdentifierInput = firstAccount.identifier
         }
@@ -989,7 +1044,7 @@ public final class MiniBiViewModel: ObservableObject {
             currentUser = user
         }
         repository.saveResolvedFullName(cleanCandidate, forUserId: user.id, username: user.username)
-        savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
     }
 
     public func refreshTaskReminders() {
@@ -1084,6 +1139,7 @@ public final class MiniBiViewModel: ObservableObject {
     public func selectEnvironmentVariant(_ variant: AppEnvironmentVariant) {
         sessionGeneration &+= 1
         cancelAllSessionTasks()
+        resetPartnerFinanceState()
         let currentEnv = AppEnvironmentConfig.current
         let nextEnv = AppEnvironmentConfig.forVariant(
             variant,
@@ -1199,7 +1255,7 @@ public final class MiniBiViewModel: ObservableObject {
     // MARK: - Session Bootstrap, Login & Logout
 
     public func bootstrapSession() async {
-        savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
         guard repository.httpClient.cookieStore.hasSessionCookie() else {
             return
         }
@@ -1237,14 +1293,25 @@ public final class MiniBiViewModel: ObservableObject {
 
         switch result {
         case .success(let user, _):
-            if rememberLoginChecked {
+            let resolvedKind: SavedLoginAccountKind = user.isPartner ? .partner : .hrp
+            let shouldRemember = resolvedKind == .partner ? rememberPartnerLoginChecked : rememberLoginChecked
+            if shouldRemember {
+                let resolvedRoleLabel: String = {
+                    if user.isPartner {
+                        if user.isVendorPartner { return "Vendor" }
+                        if user.isCollaboratorPartner { return "CTV" }
+                        return "Đối tác"
+                    }
+                    return user.roleLabel
+                }()
                 repository.saveLoginAccount(
                     identifier: trimmedId,
                     password: password,
                     displayName: user.fullName,
-                    role: user.roleLabel
+                    role: resolvedRoleLabel,
+                    accountKind: resolvedKind
                 )
-                savedAccounts = repository.getSavedLoginAccounts()
+                reloadSavedLoginAccounts()
             }
             loginPasswordInput = ""
             onAuthenticatedSessionEstablished(user: user)
@@ -1254,15 +1321,20 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func quickLoginWithSavedAccount(_ account: SavedLoginAccount) async {
+        pendingLoginMode = (account.accountKind == .partner) ? "partner" : nil
         loginIdentifierInput = account.identifier
         loginPasswordInput = account.password
-        rememberLoginChecked = true
+        if account.accountKind == .partner {
+            rememberPartnerLoginChecked = true
+        } else {
+            rememberLoginChecked = true
+        }
         await performLogin()
     }
 
     public func removeSavedAccount(_ account: SavedLoginAccount) {
-        repository.removeSavedLoginAccount(identifier: account.identifier)
-        savedAccounts = repository.getSavedLoginAccounts()
+        repository.removeSavedLoginAccount(identifier: account.identifier, accountKind: account.accountKind)
+        reloadSavedLoginAccounts()
     }
 
     private func resetSessionScopedState(clearDraftRows: Bool) {
@@ -1363,6 +1435,7 @@ public final class MiniBiViewModel: ObservableObject {
         isLoadingMoreMyExplanations = false
         isLoadingMoreExplanationInbox = false
         resetRecruitmentPostsState()
+        resetPartnerFinanceState()
         isBulletinSheetPresented = false
         selectedBulletinCategory = .all
         selectedBulletinDetailId = nil
@@ -1416,6 +1489,7 @@ public final class MiniBiViewModel: ObservableObject {
             salaryAdvanceContext = nil
             salaryAdvanceSelectedProjectId = nil
             resetRecruitmentPostsState()
+            resetPartnerFinanceState()
         }
         var resolvedUser = user
         if !user.isPartner {
@@ -1427,7 +1501,7 @@ public final class MiniBiViewModel: ObservableObject {
             }
         }
         currentUser = resolvedUser
-        savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
         selectedWorkerScope = user.isPartner ? "" : (Self.resolveVisibleWorkerTabs(for: user).first?.key ?? "")
         isAuthenticated = true
         closePublicJobDetail()
@@ -1550,8 +1624,10 @@ public final class MiniBiViewModel: ObservableObject {
 
     public func performLogout() async {
         let outgoingUserId = currentUser?.id
+        let outgoingWasPartner = currentUser?.isPartner == true
         sessionGeneration &+= 1
         cancelAllSessionTasks()
+        resetPartnerFinanceState()
         notificationService.stopSseStream()
         attendanceOutboxService.stopNetworkAutoFlush()
         if let outgoingUserId, !outgoingUserId.isEmpty {
@@ -1608,7 +1684,9 @@ public final class MiniBiViewModel: ObservableObject {
         isLoadingExplanationInbox = false
         explanationInboxError = nil
         explanationInboxErrorCode = nil
-        savedAccounts = repository.getSavedLoginAccounts()
+        reloadSavedLoginAccounts()
+        pendingLoginMode = outgoingWasPartner ? "partner" : nil
+        loginIdentifierInput = (outgoingWasPartner ? savedPartnerAccounts : savedAccounts).first?.identifier ?? ""
     }
 
     // MARK: - Notifications & Deep-Linking
@@ -6737,5 +6815,395 @@ public final class MiniBiViewModel: ObservableObject {
             }
         }
         return result
+    }
+
+    // MARK: - Partner Vendor Finance Ledger ("Sổ công nợ" — BI PR #65)
+
+    private func cancelAllPartnerFinanceTasks() {
+        partnerFinanceOverviewTask?.cancel()
+        partnerFinanceOverviewTask = nil
+        partnerFinanceOverviewGeneration &+= 1
+        isLoadingPartnerFinanceOverview = false
+
+        partnerFinanceTransactionsTask?.cancel()
+        partnerFinanceTransactionsTask = nil
+        partnerFinanceTransactionsGeneration &+= 1
+        isLoadingPartnerFinanceTransactions = false
+
+        partnerFinanceMonthlyTask?.cancel()
+        partnerFinanceMonthlyTask = nil
+        partnerFinanceMonthlyGeneration &+= 1
+        isLoadingPartnerFinanceMonthly = false
+    }
+
+    public func resetPartnerFinanceState() {
+        cancelAllPartnerFinanceTasks()
+        selectedPartnerFinanceSubTab = .overview
+        partnerFinanceProjectId = nil
+        partnerFinanceContractType = .all
+        partnerFinanceTransactionMonth = nil
+        partnerFinanceTransactionCategory = .all
+        partnerFinanceTransactionPage = 1
+        partnerFinanceTransactionPageSize = PartnerFinanceContract.defaultPageSize
+        partnerFinanceMonthlyMonth = PartnerFinanceContract.currentHcmYearMonth()
+        partnerFinanceAvailableProjects = []
+
+        partnerFinanceOverview = nil
+        isLoadingPartnerFinanceOverview = false
+        partnerFinanceOverviewError = nil
+        partnerFinanceOverviewErrorKind = nil
+        hasLoadedPartnerFinanceOverview = false
+
+        partnerFinanceTransactionsPage = nil
+        isLoadingPartnerFinanceTransactions = false
+        partnerFinanceTransactionsError = nil
+        partnerFinanceTransactionsErrorKind = nil
+        hasLoadedPartnerFinanceTransactions = false
+
+        partnerFinanceMonthlyReport = nil
+        isLoadingPartnerFinanceMonthly = false
+        partnerFinanceMonthlyError = nil
+        partnerFinanceMonthlyErrorKind = nil
+        hasLoadedPartnerFinanceMonthly = false
+    }
+
+    public func selectPartnerFinanceSubTab(_ tab: PartnerFinanceSubTab) {
+        selectedPartnerFinanceSubTab = tab
+        guard canAccessPartnerFinance else { return }
+        Task { @MainActor [weak self] in
+            await self?.loadActivePartnerFinanceSubTabIfNeeded(force: false)
+        }
+    }
+
+    public func loadActivePartnerFinanceSubTabIfNeeded(force: Bool = false) async {
+        guard canAccessPartnerFinance else { return }
+        switch selectedPartnerFinanceSubTab {
+        case .overview:
+            await loadPartnerFinanceOverview(force: force)
+        case .transactions:
+            await loadPartnerFinanceTransactions(page: nil, force: force)
+        case .monthly:
+            await loadPartnerFinanceMonthlyReport(force: force)
+        }
+    }
+
+    public func loadPartnerFinanceOverview(force: Bool = false) async {
+        guard canAccessPartnerFinance, let token = captureSessionToken() else {
+            return
+        }
+        if !force {
+            if isLoadingPartnerFinanceOverview, let existing = partnerFinanceOverviewTask {
+                await existing.value
+                return
+            }
+            if hasLoadedPartnerFinanceOverview && partnerFinanceOverview != nil && partnerFinanceOverviewError == nil {
+                return
+            }
+        }
+
+        partnerFinanceOverviewTask?.cancel()
+        partnerFinanceOverviewGeneration &+= 1
+        let expectedGen = partnerFinanceOverviewGeneration
+        let reqProjectId = partnerFinanceProjectId
+        let reqContractType = partnerFinanceContractType
+
+        isLoadingPartnerFinanceOverview = true
+        partnerFinanceOverviewError = nil
+        partnerFinanceOverviewErrorKind = nil
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.partnerFinanceService.fetchOverview(
+                projectId: reqProjectId,
+                contractType: reqContractType
+            )
+            guard !Task.isCancelled,
+                  self.partnerFinanceOverviewGeneration == expectedGen,
+                  self.isSessionValid(token),
+                  self.canAccessPartnerFinance else {
+                return
+            }
+
+            self.isLoadingPartnerFinanceOverview = false
+
+            switch result {
+            case .success(let overview, _):
+                self.partnerFinanceOverview = overview
+                self.partnerFinanceAvailableProjects = overview.availableProjects
+                self.partnerFinanceOverviewError = nil
+                self.partnerFinanceOverviewErrorKind = nil
+                self.hasLoadedPartnerFinanceOverview = true
+            case .failure(let message, let httpStatus, let errorCode, _):
+                if result.isCancelledRequest { return }
+                let classified = PartnerFinanceContract.classifyError(
+                    statusCode: httpStatus,
+                    errorCode: errorCode,
+                    fallbackMessage: message
+                )
+                if classified.kind == .unauthorized {
+                    self.handlePartnerFinanceUnauthorized()
+                    return
+                }
+                self.partnerFinanceOverview = nil
+                self.partnerFinanceOverviewError = classified.message
+                self.partnerFinanceOverviewErrorKind = classified.kind
+                self.hasLoadedPartnerFinanceOverview = false
+            }
+        }
+        partnerFinanceOverviewTask = task
+        await task.value
+        if partnerFinanceOverviewGeneration == expectedGen {
+            partnerFinanceOverviewTask = nil
+        }
+    }
+
+    public func loadPartnerFinanceTransactions(page: Int? = nil, force: Bool = false) async {
+        guard canAccessPartnerFinance, let token = captureSessionToken() else {
+            return
+        }
+        var shouldForce = force
+        if let requestedPage = page {
+            let safePage = max(1, requestedPage)
+            if safePage != partnerFinanceTransactionPage {
+                partnerFinanceTransactionPage = safePage
+                shouldForce = true
+            }
+        }
+        if !shouldForce {
+            if isLoadingPartnerFinanceTransactions, let existing = partnerFinanceTransactionsTask {
+                await existing.value
+                return
+            }
+            if hasLoadedPartnerFinanceTransactions
+                && partnerFinanceTransactionsPage != nil
+                && partnerFinanceTransactionsError == nil {
+                return
+            }
+        }
+
+        partnerFinanceTransactionsTask?.cancel()
+        partnerFinanceTransactionsGeneration &+= 1
+        let expectedGen = partnerFinanceTransactionsGeneration
+        let reqProjectId = partnerFinanceProjectId
+        let reqContractType = partnerFinanceContractType
+        let reqMonth = partnerFinanceTransactionMonth
+        let reqCategory = partnerFinanceTransactionCategory
+        let reqPage = max(1, partnerFinanceTransactionPage)
+        let reqPageSize = min(max(partnerFinanceTransactionPageSize, 1), PartnerFinanceContract.maxPageSize)
+
+        isLoadingPartnerFinanceTransactions = true
+        partnerFinanceTransactionsError = nil
+        partnerFinanceTransactionsErrorKind = nil
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.partnerFinanceService.fetchTransactions(
+                projectId: reqProjectId,
+                contractType: reqContractType,
+                month: reqMonth,
+                category: reqCategory,
+                page: reqPage,
+                pageSize: reqPageSize
+            )
+            guard !Task.isCancelled,
+                  self.partnerFinanceTransactionsGeneration == expectedGen,
+                  self.isSessionValid(token),
+                  self.canAccessPartnerFinance else {
+                return
+            }
+
+            self.isLoadingPartnerFinanceTransactions = false
+
+            switch result {
+            case .success(let pageResult, _):
+                self.partnerFinanceTransactionsPage = pageResult
+                self.partnerFinanceTransactionPage = max(1, pageResult.pagination.page)
+                self.partnerFinanceTransactionsError = nil
+                self.partnerFinanceTransactionsErrorKind = nil
+                self.hasLoadedPartnerFinanceTransactions = true
+            case .failure(let message, let httpStatus, let errorCode, _):
+                if result.isCancelledRequest { return }
+                let classified = PartnerFinanceContract.classifyError(
+                    statusCode: httpStatus,
+                    errorCode: errorCode,
+                    fallbackMessage: message
+                )
+                if classified.kind == .unauthorized {
+                    self.handlePartnerFinanceUnauthorized()
+                    return
+                }
+                self.partnerFinanceTransactionsPage = nil
+                self.partnerFinanceTransactionsError = classified.message
+                self.partnerFinanceTransactionsErrorKind = classified.kind
+                self.hasLoadedPartnerFinanceTransactions = false
+            }
+        }
+        partnerFinanceTransactionsTask = task
+        await task.value
+        if partnerFinanceTransactionsGeneration == expectedGen {
+            partnerFinanceTransactionsTask = nil
+        }
+    }
+
+    public func loadPartnerFinanceMonthlyReport(force: Bool = false) async {
+        guard canAccessPartnerFinance, let token = captureSessionToken() else {
+            return
+        }
+        if !force {
+            if isLoadingPartnerFinanceMonthly, let existing = partnerFinanceMonthlyTask {
+                await existing.value
+                return
+            }
+            if hasLoadedPartnerFinanceMonthly
+                && partnerFinanceMonthlyReport != nil
+                && partnerFinanceMonthlyError == nil {
+                return
+            }
+        }
+
+        partnerFinanceMonthlyTask?.cancel()
+        partnerFinanceMonthlyGeneration &+= 1
+        let expectedGen = partnerFinanceMonthlyGeneration
+        let reqMonth = PartnerFinanceContract.isValidYearMonth(partnerFinanceMonthlyMonth)
+            ? partnerFinanceMonthlyMonth
+            : PartnerFinanceContract.currentHcmYearMonth()
+        let reqProjectId = partnerFinanceProjectId
+        let reqContractType = partnerFinanceContractType
+
+        isLoadingPartnerFinanceMonthly = true
+        partnerFinanceMonthlyError = nil
+        partnerFinanceMonthlyErrorKind = nil
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.partnerFinanceService.fetchMonthlyReport(
+                month: reqMonth,
+                projectId: reqProjectId,
+                contractType: reqContractType
+            )
+            guard !Task.isCancelled,
+                  self.partnerFinanceMonthlyGeneration == expectedGen,
+                  self.isSessionValid(token),
+                  self.canAccessPartnerFinance else {
+                return
+            }
+
+            self.isLoadingPartnerFinanceMonthly = false
+
+            switch result {
+            case .success(let report, _):
+                self.partnerFinanceMonthlyReport = report
+                self.partnerFinanceMonthlyError = nil
+                self.partnerFinanceMonthlyErrorKind = nil
+                self.hasLoadedPartnerFinanceMonthly = true
+            case .failure(let message, let httpStatus, let errorCode, _):
+                if result.isCancelledRequest { return }
+                let classified = PartnerFinanceContract.classifyError(
+                    statusCode: httpStatus,
+                    errorCode: errorCode,
+                    fallbackMessage: message
+                )
+                if classified.kind == .unauthorized {
+                    self.handlePartnerFinanceUnauthorized()
+                    return
+                }
+                self.partnerFinanceMonthlyReport = nil
+                self.partnerFinanceMonthlyError = classified.message
+                self.partnerFinanceMonthlyErrorKind = classified.kind
+                self.hasLoadedPartnerFinanceMonthly = false
+            }
+        }
+        partnerFinanceMonthlyTask = task
+        await task.value
+        if partnerFinanceMonthlyGeneration == expectedGen {
+            partnerFinanceMonthlyTask = nil
+        }
+    }
+
+    public func setPartnerFinanceProjectFilter(_ projectId: String?) async {
+        let trimmed = projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        cancelAllPartnerFinanceTasks()
+        partnerFinanceProjectId = normalized
+        partnerFinanceTransactionPage = 1
+        hasLoadedPartnerFinanceOverview = false
+        hasLoadedPartnerFinanceTransactions = false
+        hasLoadedPartnerFinanceMonthly = false
+        await loadActivePartnerFinanceSubTabIfNeeded(force: true)
+    }
+
+    public func setPartnerFinanceContractTypeFilter(_ contractType: PartnerFinanceContractTypeFilter) async {
+        cancelAllPartnerFinanceTasks()
+        partnerFinanceContractType = contractType
+        partnerFinanceTransactionPage = 1
+        hasLoadedPartnerFinanceOverview = false
+        hasLoadedPartnerFinanceTransactions = false
+        hasLoadedPartnerFinanceMonthly = false
+        await loadActivePartnerFinanceSubTabIfNeeded(force: true)
+    }
+
+    public func setPartnerFinanceTransactionMonth(_ month: String?) async {
+        let trimmed = month?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized: String? = PartnerFinanceContract.isValidYearMonth(trimmed) ? trimmed : nil
+        partnerFinanceTransactionsTask?.cancel()
+        partnerFinanceTransactionsTask = nil
+        partnerFinanceTransactionsGeneration &+= 1
+        isLoadingPartnerFinanceTransactions = false
+        partnerFinanceTransactionMonth = normalized
+        partnerFinanceTransactionPage = 1
+        hasLoadedPartnerFinanceTransactions = false
+        if selectedPartnerFinanceSubTab == .transactions {
+            await loadPartnerFinanceTransactions(page: 1, force: true)
+        }
+    }
+
+    public func setPartnerFinanceTransactionCategory(_ category: PartnerFinanceTransactionCategoryFilter) async {
+        partnerFinanceTransactionsTask?.cancel()
+        partnerFinanceTransactionsTask = nil
+        partnerFinanceTransactionsGeneration &+= 1
+        isLoadingPartnerFinanceTransactions = false
+        partnerFinanceTransactionCategory = category
+        partnerFinanceTransactionPage = 1
+        hasLoadedPartnerFinanceTransactions = false
+        if selectedPartnerFinanceSubTab == .transactions {
+            await loadPartnerFinanceTransactions(page: 1, force: true)
+        }
+    }
+
+    public func setPartnerFinanceMonthlyMonth(_ month: String) async {
+        let trimmed = month.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = PartnerFinanceContract.isValidYearMonth(trimmed)
+            ? trimmed
+            : PartnerFinanceContract.currentHcmYearMonth()
+        partnerFinanceMonthlyTask?.cancel()
+        partnerFinanceMonthlyTask = nil
+        partnerFinanceMonthlyGeneration &+= 1
+        isLoadingPartnerFinanceMonthly = false
+        partnerFinanceMonthlyMonth = resolved
+        partnerFinanceTransactionPage = 1
+        hasLoadedPartnerFinanceMonthly = false
+        if selectedPartnerFinanceSubTab == .monthly {
+            await loadPartnerFinanceMonthlyReport(force: true)
+        }
+    }
+
+    private func handlePartnerFinanceUnauthorized() {
+        sessionGeneration &+= 1
+        cancelAllSessionTasks()
+        resetPartnerFinanceState()
+        repository.httpClient.cookieStore.clearAll()
+        partnerFinanceService.httpClient.cookieStore.clearAll()
+        notificationService.stopSseStream()
+        attendanceOutboxService.stopNetworkAutoFlush()
+        isAuthenticated = false
+        currentUser = nil
+        hasExplicitDestinationOverride = false
+        currentDestination = .attendance
+        selectedPartnerTab = .recruitment
+        selectedPartnerAccountSubSection = nil
+        selectedPartnerPublicJobId = nil
+        loginErrorMessage = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+        resetSessionScopedState(clearDraftRows: false)
+        syncBulletinAppBadge()
     }
 }
