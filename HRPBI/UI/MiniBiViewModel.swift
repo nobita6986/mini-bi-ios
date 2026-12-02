@@ -529,13 +529,17 @@ public final class MiniBiViewModel: ObservableObject {
         self.taskReminders = taskReminderManager.reconcileExpiredOnceReminders()
 
         let bundleEnv = AppEnvironmentConfig.current
+        #if UAT_DIAGNOSTICS
+        let resolvedEnv = bundleEnv
+        #else
         let resolvedEnv = AppEnvironmentConfig.forVariant(
             .release,
             marketingVersion: bundleEnv.marketingVersion,
             buildNumber: bundleEnv.buildNumber
         )
+        #endif
         self.environmentConfig = resolvedEnv
-        self.repository.setSelectedEnvironmentVariant(.release)
+        self.repository.setSelectedEnvironmentVariant(resolvedEnv.variant)
         self.repository.httpClient.setBaseUrl(resolvedEnv.defaultBaseUrl)
 
         self.selectedTheme = MiniBiThemes.byId(repository.getSelectedThemeId())

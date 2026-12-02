@@ -9120,55 +9120,105 @@ final class HRPBTests: XCTestCase {
                           "overview": {
                             "meta": {
                               "as_of_date": "2026-12-02",
-                              "scope_kind": "team",
+                              "from_date": "2026-12-01",
+                              "to_date": "2026-12-02",
+                              "audience_kind": "team",
+                              "scope_kind": "own",
                               "scope_description": "Nhóm phụ trách",
+                              "allowed_scopes": ["team", "managed", "recruited"],
                               "can_view_team_report": true,
                               "is_period_filtered": true,
-                              "from": "2026-12-01",
-                              "to": "2026-12-02",
-                              "team_total": 40,
-                              "managed_total": 20,
-                              "recruited_total": 10
+                              "dedupe_key": "entry_id",
+                              "team_total": 999,
+                              "managed_total": 999,
+                              "recruited_total": 999
                             },
                             "kpi": {
-                              "total_profiles": 50,
-                              "working_count": 35,
-                              "waiting_count": 5,
-                              "left_count": 10,
+                              "total_profiles": 120,
+                              "working_count": 95,
+                              "waiting_count": 10,
+                              "left_count": 15,
+                              "closing_working_count": 95,
                               "project_count": 2,
-                              "recruiter_count": 3
+                              "recruiter_count": 3,
+                              "scope_counts": {
+                                "team": 100,
+                                "managed": 42,
+                                "recruited": 30
+                              }
                             },
                             "period_balance": {
-                              "new_episodes": 50,
-                              "on_inflow": 35,
-                              "off_inflow": 10,
-                              "net_on_change": 25
+                              "new_episodes": 120,
+                              "on_inflow": 95,
+                              "off_inflow": 15,
+                              "net_on_change": 80
                             },
                             "hiring_pace": {
                               "active_hiring_days": 2,
-                              "avg_per_active_day": 25.0,
-                              "peak_daily_count": 30,
+                              "avg_per_active_day": 60.0,
+                              "peak_daily_count": 75,
                               "peak_date_iso": "2026-12-01"
                             },
                             "breakdowns": {
+                              "leading_project": {"key": "p1", "display": "Dự án Dẫn đầu", "count": 80},
                               "by_recruiter": [
-                                {"key": "r1", "display": "Recruiter 1", "count": 50, "on_count": 35, "off_count": 10, "unconfirmed_count": 5}
+                                {"key": "r1", "display": "Recruiter 1", "count": 120, "on_count": 95, "off_count": 15, "unconfirmed_count": 10}
                               ],
                               "by_project": [
-                                {"key": "p1", "display": "Dự án Chính", "count": 50}
+                                {"key": "unknown", "display": "Chưa phân dự án", "count": 90},
+                                {"key": "p1", "display": "Dự án Dẫn đầu", "count": 80}
                               ],
                               "by_team": [
-                                {"key": "team:TEAM1", "display": "Nhóm 1", "count": 40}
+                                {"key": "team:TEAM1", "display": "Nhóm 1", "count": 100}
                               ],
                               "by_employment_type": [
-                                {"key": "thoi_vu", "display": "thoi_vu", "count": 30},
-                                {"key": "chinh_thuc", "display": "chinh_thuc", "count": 20}
+                                {"key": "thoi_vu", "display": "thoi_vu", "count": 70},
+                                {"key": "chinh_thuc", "display": "chinh_thuc", "count": 50}
                               ],
                               "by_provider": [
-                                {"key": "hrp_direct", "display": "hrp_direct", "count": 20},
-                                {"key": "hrp_ctv", "display": "hrp_ctv", "count": 15},
-                                {"key": "vendor", "display": "vendor", "count": 15}
+                                {"key": "hrp_direct", "display": "hrp_direct", "count": 50},
+                                {"key": "hrp_ctv", "display": "hrp_ctv", "count": 40},
+                                {"key": "vendor", "display": "vendor", "count": 30}
                               ]
+                            }
+                          }
+                        }
+                        """
+                    )
+                case "ungranted_fallback":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "overview": {
+                            "meta": {
+                              "as_of_date": "2026-12-02",
+                              "audience_kind": "own",
+                              "allowed_scopes": ["recruited"],
+                              "is_period_filtered": false,
+                              "dedupe_key": "entry_id",
+                              "team_total": 888
+                            },
+                            "kpi": {
+                              "total_profiles": 12,
+                              "working_count": 10,
+                              "waiting_count": 1,
+                              "left_count": 1,
+                              "scope_counts": {
+                                "team": null,
+                                "managed": null,
+                                "recruited": 12
+                              }
+                            },
+                            "breakdowns": {
+                              "by_project": [
+                                {"key": "unknown", "display": "unknown", "count": 10},
+                                {"key": "p2", "display": "Dự án Số 2", "count": 2}
+                              ],
+                              "by_recruiter": [],
+                              "by_provider": []
                             }
                           }
                         }
@@ -9182,9 +9232,28 @@ final class HRPBTests: XCTestCase {
                         {
                           "ok": true,
                           "overview": {
-                            "meta": {"scope_kind": "own", "can_view_team_report": false},
-                            "kpi": {"total_profiles": 0, "working_count": 0, "waiting_count": 0, "left_count": 0},
-                            "breakdowns": {"by_recruiter": [], "by_project": [], "by_provider": []}
+                            "meta": {
+                              "audience_kind": "own",
+                              "can_view_team_report": false,
+                              "dedupe_key": "entry_id"
+                            },
+                            "kpi": {
+                              "total_profiles": 0,
+                              "working_count": 0,
+                              "waiting_count": 0,
+                              "left_count": 0,
+                              "scope_counts": {
+                                "team": null,
+                                "managed": null,
+                                "recruited": 0
+                              }
+                            },
+                            "breakdowns": {
+                              "leading_project": null,
+                              "by_recruiter": [],
+                              "by_project": [],
+                              "by_provider": []
+                            }
                           }
                         }
                         """
@@ -9214,33 +9283,58 @@ final class HRPBTests: XCTestCase {
             username: "leader.overview",
             fullName: "Leader Overview",
             permissions: ["entry_read"],
-            allowedWorkerTabs: ["team", "recruited"],
+            allowedWorkerTabs: ["team", "managed", "recruited"],
             scopes: [ActorScopeGrant(kind: "team", reference: "team_1")]
         )
         vm.isAuthenticated = true
 
-        // 1. Canonical Overview API parses all sections including hrp_direct / hrp_ctv / vendor with 1 HTTP call
+        // 1. Canonical Overview API: multi-scope overlap uses kpi.scope_counts exclusively, meta.from_date/to_date, audience_kind priority, and breakdowns.leading_project
         scenario = "valid"
-        vm.filterStartDate = "2026-12-01"
-        vm.filterEndDate = "2026-12-02"
+        vm.filterStartDate = ""
+        vm.filterEndDate = ""
         await vm.loadDashboardData(force: true, invalidateScopedCache: true)
         XCTAssertEqual(vm.lastDashboardPerfMeasurement?.source, "overview_api")
         XCTAssertEqual(vm.lastDashboardPerfMeasurement?.httpRequestCount, 1)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 50)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.teamTotal, 40)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.managedTotal, 20)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 10)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 120)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.closingWorkingCount, 95)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.teamTotal, 100)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.managedTotal, 42)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 30)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodFromDate, "2026-12-01")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodToDate, "2026-12-02")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.asOfDate, "2026-12-02")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.audienceKind, "team")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.allowedScopes, ["team", "managed", "recruited"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.isPeriodFiltered, true)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.dedupeKey, "entry_id")
         XCTAssertEqual(vm.generalOverviewSnapshot?.activeHiringDays, 2)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.peakDailyCount, 75)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.key, "p1")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.display, "Dự án Dẫn đầu")
         XCTAssertEqual(vm.generalOverviewSnapshot?.bySecondaryGroup.map(\.display), ["Thời vụ", "Chính thức"])
         XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.display), ["Nội bộ HRP", "CTV", "Vendor"])
         XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/direct-entry/workers") }))
 
-        // 2. Empty overview returns valid zero-count snapshot with empty breakdowns
+        // 2a. Ungranted scopes keep nil despite legacy meta fields, and leadingProject fallback skips "unknown"
+        scenario = "ungranted_fallback"
+        await vm.loadDashboardData(force: true, invalidateScopedCache: true)
+        XCTAssertEqual(vm.dashboardErrorMessage, "")
+        XCTAssertFalse(vm.canViewTeamReport)
+        XCTAssertNil(vm.generalOverviewSnapshot?.teamTotal)
+        XCTAssertNil(vm.generalOverviewSnapshot?.managedTotal)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 12)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.key, "p2")
+
+        // 2b. Empty 200 overview returns valid zero-count snapshot with empty breakdowns
         scenario = "empty"
         await vm.loadDashboardData(force: true, invalidateScopedCache: true)
         XCTAssertEqual(vm.dashboardErrorMessage, "")
         XCTAssertFalse(vm.canViewTeamReport)
         XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 0)
+        XCTAssertNil(vm.generalOverviewSnapshot?.teamTotal)
+        XCTAssertNil(vm.generalOverviewSnapshot?.managedTotal)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 0)
+        XCTAssertNil(vm.generalOverviewSnapshot?.leadingProject)
         XCTAssertTrue(vm.generalOverviewSnapshot?.byProvider.isEmpty == true)
 
         // 3. 403 Forbidden fails CLOSED (does NOT fall back to /api/direct-entry/workers or workforce-deep)
@@ -9260,5 +9354,38 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.dashboardErrorMessage, "")
         XCTAssertEqual(vm.lastDashboardPerfMeasurement?.source, "scoped_workers")
         XCTAssertTrue(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/direct-entry/workers") }))
+    }
+
+    func testUatEnvironmentResolvesBiHrpVietnamVnHost() {
+        let uatEnv = AppEnvironmentConfig.fromInfoDictionary(
+            [
+                "DEFAULT_SERVER_HOST": "bi.hrpvietnam.vn",
+                "APP_DISPLAY_NAME": "HRP BI UAT",
+                "BRAND_BADGE_LABEL": "UAT",
+                "CFBundleShortVersionString": "1.1.3",
+                "CFBundleVersion": "184"
+            ],
+            bundleIdentifier: "com.aistudio.minibi.hrpbia",
+            compiledStaging: false,
+            uatDiagnosticsCompiled: true
+        )
+        XCTAssertEqual(uatEnv.defaultBaseUrl, "https://bi.hrpvietnam.vn")
+        XCTAssertEqual(uatEnv.appBrandBadgeText, "UAT")
+        XCTAssertTrue(uatEnv.enforceHttps)
+
+        let prodEnv = AppEnvironmentConfig.fromInfoDictionary(
+            [
+                "DEFAULT_SERVER_HOST": "bi.hrpartner.vn",
+                "APP_DISPLAY_NAME": "HRP BI",
+                "BRAND_BADGE_LABEL": "BI",
+                "CFBundleShortVersionString": "1.1.3",
+                "CFBundleVersion": "184"
+            ],
+            bundleIdentifier: "com.aistudio.minibi.hrpbia",
+            compiledStaging: false,
+            uatDiagnosticsCompiled: false
+        )
+        XCTAssertEqual(prodEnv.defaultBaseUrl, "https://bi.hrpartner.vn")
+        XCTAssertEqual(prodEnv.variant, .release)
     }
 }

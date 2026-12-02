@@ -76,7 +76,32 @@ public struct AppEnvironmentConfig: Equatable, Sendable {
     }
 
     public static func fromBundle(_ bundle: Bundle) -> AppEnvironmentConfig {
-        let info = bundle.infoDictionary ?? [:]
+        #if BI2_STAGING
+        let compiledStaging = true
+        #else
+        let compiledStaging = false
+        #endif
+
+        #if UAT_DIAGNOSTICS
+        let uatDiagnosticsCompiled = true
+        #else
+        let uatDiagnosticsCompiled = false
+        #endif
+
+        return fromInfoDictionary(
+            bundle.infoDictionary ?? [:],
+            bundleIdentifier: bundle.bundleIdentifier ?? "",
+            compiledStaging: compiledStaging,
+            uatDiagnosticsCompiled: uatDiagnosticsCompiled
+        )
+    }
+
+    public static func fromInfoDictionary(
+        _ info: [String: Any],
+        bundleIdentifier: String = "",
+        compiledStaging: Bool = false,
+        uatDiagnosticsCompiled: Bool = false
+    ) -> AppEnvironmentConfig {
         let displayVer = (info["APP_DISPLAY_VERSION"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let marketing = (info["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let build = (info["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -85,24 +110,48 @@ public struct AppEnvironmentConfig: Equatable, Sendable {
             : ((marketing?.isEmpty == false) ? marketing! : "1.0.5.30102026")
         let resolvedBuild = (build?.isEmpty == false) ? build! : "38"
 
-        let bundleId = (bundle.bundleIdentifier ?? (info["CFBundleIdentifier"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawBundleId = !bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? bundleIdentifier
+            : ((info["CFBundleIdentifier"] as? String) ?? "")
+        let bundleId = rawBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = (info["APP_DISPLAY_NAME"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let badge = (info["BRAND_BADGE_LABEL"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let host = (info["DEFAULT_SERVER_HOST"] as? String)?
+        let rawHost = (info["DEFAULT_SERVER_HOST"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedHost: String = {
+            var h = rawHost
+            if h.lowercased().hasPrefix("https://") {
+                h = String(h.dropFirst("https://".count))
+            } else if h.lowercased().hasPrefix("http://") {
+                h = String(h.dropFirst("http://".count))
+            }
+            while h.hasSuffix("/") {
+                h.removeLast()
+            }
+            return h
+        }()
 
-        #if BI2_STAGING
-        let compiledStaging = true
-        #else
-        let compiledStaging = false
-        #endif
+        if uatDiagnosticsCompiled || normalizedHost.lowercased() == "bi.hrpvietnam.vn" {
+            let resolvedHost = normalizedHost.isEmpty ? "bi.hrpvietnam.vn" : normalizedHost
+            return AppEnvironmentConfig(
+                variant: .staging,
+                appBrandTitle: displayName.isEmpty ? "HRP BI UAT" : displayName,
+                appBrandBadgeText: badge.isEmpty ? "UAT" : badge,
+                defaultBaseUrl: "https://\(resolvedHost)",
+                bundleIdentifier: bundleId.isEmpty ? "com.aistudio.minibi.hrpbia" : bundleId,
+                enforceHttps: true,
+                marketingVersion: resolvedMarketing,
+                buildNumber: resolvedBuild
+            )
+        }
 
         let isStaging = compiledStaging
             || bundleId.hasSuffix(".bi2")
             || badge.uppercased() == "BI2"
-            || host.lowercased().hasPrefix("bi2.")
-            || host.lowercased() == "bi.hrpvietnam.com"
+            || normalizedHost.lowercased().hasPrefix("bi2.")
+            || normalizedHost.lowercased() == "bi.hrpvietnam.com"
 
         return forVariant(
             isStaging ? .staging : .release,
@@ -1022,6 +1071,8 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
     public let periodOnInflow: Int?
     public let periodOffInflow: Int?
     public let periodNetOnChange: Int?
+    public let allowedScopes: [String]
+    public let dedupeKey: String?
 
     public init(
         asOfDate: String = "",
@@ -1060,7 +1111,9 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
         periodNewEpisodes: Int? = nil,
         periodOnInflow: Int? = nil,
         periodOffInflow: Int? = nil,
-        periodNetOnChange: Int? = nil
+        periodNetOnChange: Int? = nil,
+        allowedScopes: [String] = [],
+        dedupeKey: String? = nil
     ) {
         self.asOfDate = asOfDate
         self.scopeDescription = scopeDescription
@@ -1099,6 +1152,8 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
         self.periodOnInflow = periodOnInflow
         self.periodOffInflow = periodOffInflow
         self.periodNetOnChange = periodNetOnChange
+        self.allowedScopes = allowedScopes
+        self.dedupeKey = dedupeKey
     }
 }
 

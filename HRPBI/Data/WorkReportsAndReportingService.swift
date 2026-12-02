@@ -3745,16 +3745,24 @@ public final class WorkReportsAndReportingService {
 
         let cleanStart = startDate.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanEnd = endDate.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fromDate = metaObj.optNullableString("from", "period_from_date", "periodFromDate")
+        let fromDate = metaObj.optNullableString("from_date", "fromDate", "from", "period_from_date", "periodFromDate")
             ?? (cleanStart.isEmpty ? nil : cleanStart)
-        let toDate = metaObj.optNullableString("to", "period_to_date", "periodToDate")
+        let toDate = metaObj.optNullableString("to_date", "toDate", "to", "period_to_date", "periodToDate")
             ?? (cleanEnd.isEmpty ? nil : cleanEnd)
-        let isPeriodFiltered = (metaObj.optNullableInt("is_period_filtered", "isPeriodFiltered") != nil
+        let hasExplicitPeriodFiltered = (metaObj["is_period_filtered"].map { !($0 is NSNull) } ?? false)
+            || (metaObj["isPeriodFiltered"].map { !($0 is NSNull) } ?? false)
+        let isPeriodFiltered = hasExplicitPeriodFiltered
             ? metaObj.optBool("is_period_filtered", "isPeriodFiltered")
-            : (fromDate != nil || toDate != nil))
+            : (fromDate != nil || toDate != nil)
 
-        let rawAudience = metaObj.optString("scope_kind", "audience_kind", "audienceKind", defaultValue: "own").lowercased()
+        let rawAudience = metaObj.optString("audience_kind", "audienceKind", "scope_kind", "scopeKind", defaultValue: "own").lowercased()
         let audienceKind = ["all", "team", "own"].contains(rawAudience) ? rawAudience : "own"
+        let allowedScopes = ((metaObj["allowed_scopes"] as? [String])
+            ?? (metaObj["allowedScopes"] as? [String])
+            ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        let dedupeKey = metaObj.optNullableString("dedupe_key", "dedupeKey")
         let scopeDescription: String = {
             let explicit = metaObj.optString("scope_description", "scopeDescription")
             if !explicit.isEmpty { return explicit }
@@ -3764,9 +3772,17 @@ public final class WorkReportsAndReportingService {
             default: return "Cá nhân & dự án phụ trách"
             }
         }()
-        let canViewTeamReport = (metaObj.optNullableInt("can_view_team_report", "canViewTeamReport") != nil
+        let hasExplicitCanViewTeamReport = (metaObj["can_view_team_report"].map { !($0 is NSNull) } ?? false)
+            || (metaObj["canViewTeamReport"].map { !($0 is NSNull) } ?? false)
+        let canViewTeamReport = hasExplicitCanViewTeamReport
             ? metaObj.optBool("can_view_team_report", "canViewTeamReport")
-            : (audienceKind == "all" || audienceKind == "team"))
+            : (audienceKind == "all" || audienceKind == "team" || allowedScopes.contains("all") || allowedScopes.contains("team"))
+
+        let scopeCountsObj = (kpiObj["scope_counts"] as? [String: Any])
+            ?? (kpiObj["scopeCounts"] as? [String: Any])
+        let teamTotal = scopeCountsObj?.optNullableInt("team")
+        let managedTotal = scopeCountsObj?.optNullableInt("managed")
+        let recruitedTotal = scopeCountsObj?.optNullableInt("recruited")
 
         let totalProfiles = kpiObj.optInt("total_profiles", "totalProfiles", "total_workers", "total")
         let workingCount = kpiObj.optInt("working_count", "workingCount", "on_count", "onCount")
@@ -3829,6 +3845,42 @@ public final class WorkReportsAndReportingService {
         let projectCount = kpiObj.optNullableInt("project_count", "projectCount") ?? byProject.count
         let recruiterCount = kpiObj.optNullableInt("recruiter_count", "recruiterCount") ?? byRecruiter.count
 
+        let parsedLeadingProject: BiBucketItem? = {
+            guard let obj = (breakdownsObj["leading_project"] as? [String: Any])
+                ?? (breakdownsObj["leadingProject"] as? [String: Any]) else {
+                return nil
+            }
+            let count = obj.optInt("recruitedCount", "recruited_count", "total_count", "totalCount", "eligible_episode_count", "count", "total")
+            guard count > 0 else { return nil }
+            let itemKey = obj.optString(
+                "key", "projectKey", "project_key", "project_id", "code", "id",
+                defaultValue: "unknown"
+            )
+            let display = normalizeBucketDisplay(
+                rawDisplay: obj.optString(
+                    "display", "displayName", "display_name",
+                    "projectDisplay", "project_display", "label", "name",
+                    defaultValue: itemKey
+                ),
+                fallbackKey: itemKey
+            )
+            let denom = max(1, totalProfiles > 0 ? totalProfiles : count)
+            let sharePct = obj.optNullableDouble("share_pct", "sharePct")
+                ?? (Double(count) * 100.0 / Double(denom))
+            return BiBucketItem(
+                key: itemKey,
+                display: display,
+                count: count,
+                sharePct: sharePct,
+                onCount: obj.optNullableInt("on_count", "onCount", "active_count"),
+                unconfirmedCount: obj.optNullableInt("unconfirmed_count", "unconfirmedCount"),
+                offCount: obj.optNullableInt("off_count", "offCount", "inactive_count")
+            )
+        }()
+        let leadingProject = parsedLeadingProject
+            ?? byProject.first(where: { $0.key.lowercased() != "unknown" })
+            ?? byProject.first
+
         let snapshot = GeneralOverviewSnapshot(
             asOfDate: metaObj.optString("as_of_date", "asOfDate", defaultValue: LeaveContract.todayVietnamIsoDate()),
             scopeDescription: scopeDescription,
@@ -3848,14 +3900,14 @@ public final class WorkReportsAndReportingService {
             closingLeftCount: kpiObj.optNullableInt("closing_left_count", "closingLeftCount"),
             projectCount: projectCount,
             recruiterCount: recruiterCount,
-            managedTotal: metaObj.optNullableInt("managed_total", "managedTotal"),
-            recruitedTotal: metaObj.optNullableInt("recruited_total", "recruitedTotal"),
-            teamTotal: metaObj.optNullableInt("team_total", "teamTotal"),
+            managedTotal: managedTotal,
+            recruitedTotal: recruitedTotal,
+            teamTotal: teamTotal,
             activeHiringDays: paceObj.optInt("active_hiring_days", "activeHiringDays"),
             avgPerActiveDay: paceObj.optNullableDouble("avg_per_active_day", "avgPerActiveDay"),
             peakDailyCount: paceObj.optNullableInt("peak_daily_count", "peakDailyCount"),
             peakDateIso: paceObj.optNullableString("peak_date_iso", "peakDateIso", "peak_date"),
-            leadingProject: byProject.first,
+            leadingProject: leadingProject,
             byRecruiter: byRecruiter,
             byProject: byProject,
             bySecondaryGroup: bySecondaryGroup,
@@ -3866,7 +3918,9 @@ public final class WorkReportsAndReportingService {
             periodNewEpisodes: newEpisodes,
             periodOnInflow: onInflow,
             periodOffInflow: offInflow,
-            periodNetOnChange: netOnChange
+            periodNetOnChange: netOnChange,
+            allowedScopes: allowedScopes,
+            dedupeKey: dedupeKey
         )
 
         let legacyModels = buildLegacyOverviewAndTeamReport(

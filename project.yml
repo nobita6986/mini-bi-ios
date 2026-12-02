@@ -6,13 +6,18 @@ options:
   xcodeVersion: "15.0"
   generateEmptyDirectories: true
 
+configs:
+  Debug: debug
+  Release: release
+  UAT: release
+
 settings:
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     MARKETING_VERSION: "1.1.3"
     APP_DISPLAY_VERSION: "1.1.3.30112026"
-    CURRENT_PROJECT_VERSION: "183"
+    CURRENT_PROJECT_VERSION: "184"
     TARGETED_DEVICE_FAMILY: "1,2"
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     CODE_SIGN_STYLE: Automatic
@@ -39,7 +44,13 @@ targets:
         ALLOW_DEBUG_URL_OVERRIDE: "NO"
         MARKETING_VERSION: "1.1.3"
         APP_DISPLAY_VERSION: "1.1.3.30112026"
-        CURRENT_PROJECT_VERSION: "183"
+        CURRENT_PROJECT_VERSION: "184"
+      configs:
+        UAT:
+          APP_DISPLAY_NAME: "HRP BI UAT"
+          BRAND_BADGE_LABEL: "UAT"
+          DEFAULT_SERVER_HOST: "bi.hrpvietnam.vn"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) UAT_DIAGNOSTICS"
     info:
       path: HRPBI/Info.plist
       properties:
@@ -108,3 +119,16 @@ schemes:
       config: Release
     archive:
       config: Release
+
+  HRP-BI-UAT:
+    build:
+      targets:
+        HRP-BI: all
+    run:
+      config: UAT
+    profile:
+      config: UAT
+    analyze:
+      config: UAT
+    archive:
+      config: UAT
