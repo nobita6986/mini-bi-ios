@@ -9117,108 +9117,220 @@ final class HRPBTests: XCTestCase {
                         json: """
                         {
                           "ok": true,
-                          "overview": {
+                          "data": {
                             "meta": {
-                              "as_of_date": "2026-12-02",
-                              "from_date": "2026-12-01",
-                              "to_date": "2026-12-02",
-                              "audience_kind": "team",
-                              "scope_kind": "own",
-                              "scope_description": "Nhóm phụ trách",
-                              "allowed_scopes": ["team", "managed", "recruited"],
-                              "can_view_team_report": true,
+                              "as_of_date": "2026-11-25",
+                              "from_date": "2026-11-01",
+                              "to_date": "2026-11-25",
                               "is_period_filtered": true,
-                              "dedupe_key": "entry_id",
-                              "team_total": 999,
-                              "managed_total": 999,
-                              "recruited_total": 999
+                              "provider": "all",
+                              "audience_kind": "team",
+                              "granted_scopes": ["team", "managed", "recruited"]
                             },
                             "kpi": {
-                              "total_profiles": 120,
-                              "working_count": 95,
-                              "waiting_count": 10,
-                              "left_count": 15,
-                              "closing_working_count": 95,
-                              "project_count": 2,
-                              "recruiter_count": 3,
+                              "hired_in_period_count": 20,
                               "scope_counts": {
-                                "team": 100,
-                                "managed": 42,
-                                "recruited": 30
+                                "all": null,
+                                "team": 14,
+                                "managed": 10,
+                                "recruited": 8
+                              },
+                              "eligible_episode_total": 48,
+                              "working_count": 36,
+                              "waiting_count": 4,
+                              "left_count": 8,
+                              "unknown_count": 0,
+                              "future_episode_count": 2,
+                              "working_rate_pct": 75.0,
+                              "retention_7d": {
+                                "checkpoint_days": 7,
+                                "cohort_episode_total": 42,
+                                "matured_count": 35,
+                                "immature_count": 7,
+                                "retained_count": 28,
+                                "exited_count": 7,
+                                "rate_pct": 80.0
                               }
                             },
                             "period_balance": {
-                              "new_episodes": 120,
-                              "on_inflow": 95,
-                              "off_inflow": 15,
-                              "net_on_change": 80
+                              "applicable": true,
+                              "reason": null,
+                              "from_date": "2026-11-01",
+                              "to_date": "2026-11-25",
+                              "opening_as_of_date": "2026-10-31",
+                              "closing_as_of_date": "2026-11-25",
+                              "opening_eligible_total": 28,
+                              "new_episode_total": 20,
+                              "transition_inflow_total": 6,
+                              "transition_outflow_total": 6,
+                              "net_eligible_change": 20,
+                              "closing_eligible_total": 48,
+                              "by_status": {
+                                "on": {
+                                  "opening_count": 22,
+                                  "new_episode_inflow_count": 14,
+                                  "transition_inflow_count": 3,
+                                  "outflow_count": 3,
+                                  "net_change": 14,
+                                  "closing_count": 36
+                                },
+                                "unconfirmed": {
+                                  "opening_count": 1,
+                                  "new_episode_inflow_count": 6,
+                                  "transition_inflow_count": 0,
+                                  "outflow_count": 3,
+                                  "net_change": 3,
+                                  "closing_count": 4
+                                },
+                                "off": {
+                                  "opening_count": 5,
+                                  "new_episode_inflow_count": 0,
+                                  "transition_inflow_count": 3,
+                                  "outflow_count": 0,
+                                  "net_change": 3,
+                                  "closing_count": 8
+                                },
+                                "unknown": {
+                                  "opening_count": 0,
+                                  "new_episode_inflow_count": 0,
+                                  "transition_inflow_count": 0,
+                                  "outflow_count": 0,
+                                  "net_change": 0,
+                                  "closing_count": 0
+                                }
+                              }
                             },
                             "hiring_pace": {
-                              "active_hiring_days": 2,
-                              "avg_per_active_day": 60.0,
-                              "peak_daily_count": 75,
-                              "peak_date_iso": "2026-12-01"
+                              "total_hired": 20,
+                              "period_days": 25,
+                              "active_days_count": 4,
+                              "avg_daily_count": 0.8,
+                              "peak_daily_count": 7,
+                              "peak_date": "2026-11-08",
+                              "daily_series": [
+                                { "date": "2026-11-03", "count": 4 },
+                                { "date": "2026-11-08", "count": 7 },
+                                { "date": "2026-11-15", "count": 5 },
+                                { "date": "2026-11-21", "count": 4 }
+                              ]
                             },
                             "breakdowns": {
-                              "leading_project": {"key": "p1", "display": "Dự án Dẫn đầu", "count": 80},
-                              "by_recruiter": [
-                                {"key": "r1", "display": "Recruiter 1", "count": 120, "on_count": 95, "off_count": 15, "unconfirmed_count": 10}
+                              "by_channel": [
+                                { "key": "hrp_direct", "display": "HRP Trực tiếp", "count": 10, "share_pct": 50.0 },
+                                { "key": "hrp_ctv", "display": "HRP CTV", "count": 6, "share_pct": 30.0 },
+                                { "key": "vendor", "display": "Vendor", "count": 4, "share_pct": 20.0 }
                               ],
                               "by_project": [
-                                {"key": "unknown", "display": "Chưa phân dự án", "count": 90},
-                                {"key": "p1", "display": "Dự án Dẫn đầu", "count": 80}
+                                { "project_id": "PRJ_ALPHA", "key": "prj_alpha", "display": "Dự án Alpha", "count": 12, "share_pct": 60.0 },
+                                { "project_id": "PRJ_BETA", "key": "prj_beta", "display": "Dự án Beta", "count": 8, "share_pct": 40.0 }
                               ],
                               "by_team": [
-                                {"key": "team:TEAM1", "display": "Nhóm 1", "count": 100}
+                                {
+                                  "team_id": "10000000-0000-4000-8000-000000000011",
+                                  "key": "team_tuyen_dung_1",
+                                  "display": "Nhóm Tuyển dụng 1",
+                                  "active": true,
+                                  "count": 14,
+                                  "share_pct": 70.0
+                                },
+                                {
+                                  "team_id": null,
+                                  "key": "unknown",
+                                  "display": "Chưa phân nhóm / Không xác định",
+                                  "active": null,
+                                  "count": 6,
+                                  "share_pct": 30.0
+                                }
                               ],
-                              "by_employment_type": [
-                                {"key": "thoi_vu", "display": "thoi_vu", "count": 70},
-                                {"key": "chinh_thuc", "display": "chinh_thuc", "count": 50}
+                              "by_recruiter": [
+                                {
+                                  "recruiter_id": "20000000-0000-4000-8000-000000000021",
+                                  "key": "nguyen_van_a",
+                                  "display": "Nguyễn Văn A",
+                                  "count": 12,
+                                  "share_pct": 60.0
+                                },
+                                {
+                                  "recruiter_id": "20000000-0000-4000-8000-000000000022",
+                                  "key": "tran_thi_b",
+                                  "display": "Trần Thị B",
+                                  "count": 8,
+                                  "share_pct": 40.0
+                                }
                               ],
-                              "by_provider": [
-                                {"key": "hrp_direct", "display": "hrp_direct", "count": 50},
-                                {"key": "hrp_ctv", "display": "hrp_ctv", "count": 40},
-                                {"key": "vendor", "display": "vendor", "count": 30}
+                              "by_employment": [
+                                { "key": "thời vụ", "display": "Thời vụ", "count": 14, "share_pct": 70.0 },
+                                { "key": "chính thức", "display": "Chính thức", "count": 6, "share_pct": 30.0 }
                               ]
                             }
                           }
                         }
                         """
                     )
-                case "ungranted_fallback":
+                case "all_time_ungranted_fallback":
                     return Self.makeJsonResponse(
                         req,
                         statusCode: 200,
                         json: """
                         {
                           "ok": true,
-                          "overview": {
+                          "data": {
                             "meta": {
-                              "as_of_date": "2026-12-02",
-                              "audience_kind": "own",
-                              "allowed_scopes": ["recruited"],
+                              "as_of_date": "2026-11-25",
+                              "from_date": null,
+                              "to_date": null,
                               "is_period_filtered": false,
-                              "dedupe_key": "entry_id",
-                              "team_total": 888
+                              "provider": "all",
+                              "audience_kind": "own",
+                              "granted_scopes": ["recruited"]
                             },
                             "kpi": {
-                              "total_profiles": 12,
-                              "working_count": 10,
-                              "waiting_count": 1,
-                              "left_count": 1,
+                              "hired_in_period_count": 12,
                               "scope_counts": {
+                                "all": null,
                                 "team": null,
                                 "managed": null,
                                 "recruited": 12
+                              },
+                              "eligible_episode_total": 12,
+                              "working_count": 10,
+                              "waiting_count": 1,
+                              "left_count": 1,
+                              "working_rate_pct": 83.3,
+                              "retention_7d": {
+                                "checkpoint_days": 7,
+                                "cohort_episode_total": 10,
+                                "matured_count": 0,
+                                "immature_count": 10,
+                                "retained_count": 0,
+                                "exited_count": 0,
+                                "rate_pct": null
                               }
                             },
+                            "period_balance": {
+                              "applicable": false,
+                              "reason": "all_time",
+                              "from_date": null,
+                              "to_date": null
+                            },
+                            "hiring_pace": {
+                              "total_hired": 12,
+                              "period_days": null,
+                              "active_days_count": 2,
+                              "avg_daily_count": null,
+                              "peak_daily_count": 8,
+                              "peak_date": "2026-11-10",
+                              "daily_series": []
+                            },
                             "breakdowns": {
+                              "by_channel": [],
                               "by_project": [
-                                {"key": "unknown", "display": "unknown", "count": 10},
-                                {"key": "p2", "display": "Dự án Số 2", "count": 2}
+                                {"project_id": "UNKNOWN", "key": "unknown", "display": "Chưa phân dự án", "count": 10, "share_pct": 83.3},
+                                {"project_id": "P2", "key": "p2", "display": "Dự án 2", "count": 2, "share_pct": 16.7}
                               ],
+                              "by_team": [],
                               "by_recruiter": [],
-                              "by_provider": []
+                              "by_employment": []
                             }
                           }
                         }
@@ -9231,28 +9343,60 @@ final class HRPBTests: XCTestCase {
                         json: """
                         {
                           "ok": true,
-                          "overview": {
+                          "data": {
                             "meta": {
+                              "as_of_date": "2026-11-25",
+                              "from_date": null,
+                              "to_date": null,
+                              "is_period_filtered": false,
+                              "provider": "all",
                               "audience_kind": "own",
-                              "can_view_team_report": false,
-                              "dedupe_key": "entry_id"
+                              "granted_scopes": ["recruited"]
                             },
                             "kpi": {
-                              "total_profiles": 0,
-                              "working_count": 0,
-                              "waiting_count": 0,
-                              "left_count": 0,
+                              "hired_in_period_count": 0,
                               "scope_counts": {
+                                "all": null,
                                 "team": null,
                                 "managed": null,
                                 "recruited": 0
+                              },
+                              "eligible_episode_total": 0,
+                              "working_count": 0,
+                              "waiting_count": 0,
+                              "left_count": 0,
+                              "working_rate_pct": null,
+                              "retention_7d": {
+                                "checkpoint_days": 7,
+                                "cohort_episode_total": 0,
+                                "matured_count": 0,
+                                "immature_count": 0,
+                                "retained_count": 0,
+                                "exited_count": 0,
+                                "rate_pct": null
                               }
                             },
+                            "period_balance": {
+                              "applicable": false,
+                              "reason": "all_time",
+                              "from_date": null,
+                              "to_date": null
+                            },
+                            "hiring_pace": {
+                              "total_hired": 0,
+                              "period_days": null,
+                              "active_days_count": 0,
+                              "avg_daily_count": null,
+                              "peak_daily_count": 0,
+                              "peak_date": null,
+                              "daily_series": []
+                            },
                             "breakdowns": {
-                              "leading_project": null,
-                              "by_recruiter": [],
+                              "by_channel": [],
                               "by_project": [],
-                              "by_provider": []
+                              "by_team": [],
+                              "by_recruiter": [],
+                              "by_employment": []
                             }
                           }
                         }
@@ -9262,7 +9406,7 @@ final class HRPBTests: XCTestCase {
                     return Self.makeJsonResponse(
                         req,
                         statusCode: 403,
-                        json: #"{"ok":false,"code":"REPORTING_FORBIDDEN","error":"Quyền báo cáo đã bị thu hồi"}"#
+                        json: #"{"ok":false,"code":"REPORTING_OVERVIEW_DENIED","error":"Quyền báo cáo đã bị thu hồi"}"#
                     )
                 default:
                     return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false,"error":"NOT_FOUND"}"#)
@@ -9288,38 +9432,83 @@ final class HRPBTests: XCTestCase {
         )
         vm.isAuthenticated = true
 
-        // 1. Canonical Overview API: multi-scope overlap uses kpi.scope_counts exclusively, meta.from_date/to_date, audience_kind priority, and breakdowns.leading_project
+        // 1. Verbatim BI PR #72 fixture (period filtered)
         scenario = "valid"
-        vm.filterStartDate = ""
-        vm.filterEndDate = ""
+        vm.filterStartDate = "2026-11-01"
+        vm.filterEndDate = "2026-11-25"
         await vm.loadDashboardData(force: true, invalidateScopedCache: true)
         XCTAssertEqual(vm.lastDashboardPerfMeasurement?.source, "overview_api")
         XCTAssertEqual(vm.lastDashboardPerfMeasurement?.httpRequestCount, 1)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 120)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.closingWorkingCount, 95)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.teamTotal, 100)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.managedTotal, 42)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 30)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.periodFromDate, "2026-12-01")
-        XCTAssertEqual(vm.generalOverviewSnapshot?.periodToDate, "2026-12-02")
-        XCTAssertEqual(vm.generalOverviewSnapshot?.asOfDate, "2026-12-02")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.asOfDate, "2026-11-25")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodFromDate, "2026-11-01")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodToDate, "2026-11-25")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.isPeriodFiltered, true)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.providerFilter, "all")
         XCTAssertEqual(vm.generalOverviewSnapshot?.audienceKind, "team")
         XCTAssertEqual(vm.generalOverviewSnapshot?.allowedScopes, ["team", "managed", "recruited"])
-        XCTAssertEqual(vm.generalOverviewSnapshot?.isPeriodFiltered, true)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.dedupeKey, "entry_id")
-        XCTAssertEqual(vm.generalOverviewSnapshot?.activeHiringDays, 2)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.peakDailyCount, 75)
-        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.key, "p1")
-        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.display, "Dự án Dẫn đầu")
+        XCTAssertNil(vm.generalOverviewSnapshot?.dedupeKey)
+        XCTAssertTrue(vm.canViewTeamReport)
+
+        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 48)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.hiredInPeriodCount, 20)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.workingCount, 36)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.waitingCount, 4)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leftCount, 8)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.workingRatePct, 75.0)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.retention7dPct, 80.0)
+        XCTAssertNil(vm.generalOverviewSnapshot?.allScopeTotal)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.teamTotal, 14)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.managedTotal, 10)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 8)
+
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodNewEpisodes, 20)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodOnInflow, 17)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodOffInflow, 3)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodNetOnChange, 14)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.closingTotalProfiles, 48)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.closingWorkingCount, 36)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.closingWaitingCount, 4)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.closingLeftCount, 8)
+
+        XCTAssertEqual(vm.generalOverviewSnapshot?.activeHiringDays, 4)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.avgPerActiveDay, 0.8)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.peakDailyCount, 7)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.peakDateIso, "2026-11-08")
+
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.key), ["hrp_direct", "hrp_ctv", "vendor"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.display), ["HRP Trực tiếp", "HRP CTV", "Vendor"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.count), [10, 6, 4])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.sharePct), [50.0, 30.0, 20.0])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProject.map(\.key), ["prj_alpha", "prj_beta"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.key, "prj_alpha")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.display, "Dự án Alpha")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byRecruiter.map(\.display), ["Nguyễn Văn A", "Trần Thị B"])
         XCTAssertEqual(vm.generalOverviewSnapshot?.bySecondaryGroup.map(\.display), ["Thời vụ", "Chính thức"])
-        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.display), ["Nội bộ HRP", "CTV", "Vendor"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.bySecondaryGroup.map(\.sharePct), [70.0, 30.0])
+        XCTAssertEqual(vm.teamReportOptions.map(\.display), ["Nhóm Tuyển dụng 1", "Chưa phân nhóm / Không xác định"])
         XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/direct-entry/workers") }))
 
-        // 2a. Ungranted scopes keep nil despite legacy meta fields, and leadingProject fallback skips "unknown"
-        scenario = "ungranted_fallback"
+        // 2a. ALL_TIME mode MUST NOT send `range=all`, period_balance.applicable=false yields nil period metrics, ungranted scopes stay nil, leadingProject skips "unknown"
+        scenario = "all_time_ungranted_fallback"
+        MockURLProtocol.resetRecordedUrls()
+        vm.filterStartDate = ""
+        vm.filterEndDate = ""
         await vm.loadDashboardData(force: true, invalidateScopedCache: true)
+        let allTimeOverviewUrls = MockURLProtocol.recordedUrls().filter { $0.contains("/api/reporting/overview") }
+        XCTAssertEqual(allTimeOverviewUrls.count, 1)
+        XCTAssertFalse(allTimeOverviewUrls.contains(where: { $0.contains("range=") }))
         XCTAssertEqual(vm.dashboardErrorMessage, "")
         XCTAssertFalse(vm.canViewTeamReport)
+        XCTAssertNil(vm.generalOverviewSnapshot?.periodNewEpisodes)
+        XCTAssertNil(vm.generalOverviewSnapshot?.periodOnInflow)
+        XCTAssertNil(vm.generalOverviewSnapshot?.periodOffInflow)
+        XCTAssertNil(vm.generalOverviewSnapshot?.periodNetOnChange)
+        XCTAssertNil(vm.generalOverviewSnapshot?.closingTotalProfiles)
+        XCTAssertNil(vm.generalOverviewSnapshot?.closingWorkingCount)
+        XCTAssertNil(vm.generalOverviewSnapshot?.closingWaitingCount)
+        XCTAssertNil(vm.generalOverviewSnapshot?.closingLeftCount)
+        XCTAssertNil(vm.generalOverviewSnapshot?.retention7dPct)
+        XCTAssertNil(vm.generalOverviewSnapshot?.allScopeTotal)
         XCTAssertNil(vm.generalOverviewSnapshot?.teamTotal)
         XCTAssertNil(vm.generalOverviewSnapshot?.managedTotal)
         XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 12)
@@ -9331,6 +9520,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.dashboardErrorMessage, "")
         XCTAssertFalse(vm.canViewTeamReport)
         XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 0)
+        XCTAssertNil(vm.generalOverviewSnapshot?.workingRatePct)
         XCTAssertNil(vm.generalOverviewSnapshot?.teamTotal)
         XCTAssertNil(vm.generalOverviewSnapshot?.managedTotal)
         XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 0)

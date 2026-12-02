@@ -3643,7 +3643,8 @@ public final class WorkReportsAndReportingService {
 
     public func fetchOverviewAggregation(
         startDate: String? = nil,
-        endDate: String? = nil
+        endDate: String? = nil,
+        provider: String? = nil
     ) async -> (outcome: DashboardOverviewApiOutcome, didSendRequest: Bool) {
         let baseUrlKey = httpClient.baseUrl
         if await reportingCoalescer.getOverviewAvailability(baseUrl: baseUrlKey) == false {
@@ -3652,16 +3653,17 @@ public final class WorkReportsAndReportingService {
 
         let cleanStart = (startDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanEnd = (endDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanProvider = (provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // BI PR #72 allows only `from`, `to`, `provider`; sending `range=all` returns HTTP 400 INVALID_FILTER.
         var queryItems: [URLQueryItem] = []
-        if cleanStart.isEmpty && cleanEnd.isEmpty {
-            queryItems.append(URLQueryItem(name: "range", value: "all"))
-        } else {
-            if !cleanStart.isEmpty {
-                queryItems.append(URLQueryItem(name: "from", value: cleanStart))
-            }
-            if !cleanEnd.isEmpty {
-                queryItems.append(URLQueryItem(name: "to", value: cleanEnd))
-            }
+        if !cleanStart.isEmpty {
+            queryItems.append(URLQueryItem(name: "from", value: cleanStart))
+        }
+        if !cleanEnd.isEmpty {
+            queryItems.append(URLQueryItem(name: "to", value: cleanEnd))
+        }
+        if ["all", "hrp_direct", "hrp_ctv", "vendor"].contains(cleanProvider) {
+            queryItems.append(URLQueryItem(name: "provider", value: cleanProvider))
         }
 
         let response = await httpClient.request(
@@ -3715,6 +3717,43 @@ public final class WorkReportsAndReportingService {
         )
     }
 
+    private static func parseOverviewBreakdownItems(
+        from breakdownsObj: [String: Any],
+        keys: [String],
+        fallbackDenominator: Int
+    ) -> [BiBucketItem] {
+        for key in keys {
+            let arr = breakdownsObj.optObjectArray(key)
+            guard !arr.isEmpty else { continue }
+            let denom = max(1, fallbackDenominator)
+            let parsed = arr.compactMap { obj -> BiBucketItem? in
+                let count = obj.optInt("count", "total_count", "totalCount", "total")
+                guard count > 0 else { return nil }
+                let itemKey = obj.optString(
+                    "key", "project_id", "recruiter_id", "team_id", "id", "code",
+                    defaultValue: "unknown"
+                )
+                let rawDisplay = obj.optString("display", "label", "name")
+                let display = rawDisplay.isEmpty
+                    ? normalizeBucketDisplay(rawDisplay: itemKey, fallbackKey: itemKey)
+                    : rawDisplay
+                let sharePct = obj.optNullableDouble("share_pct", "sharePct")
+                    ?? (Double(count) * 100.0 / Double(denom))
+                return BiBucketItem(
+                    key: itemKey,
+                    display: display,
+                    count: count,
+                    sharePct: sharePct,
+                    onCount: obj.optNullableInt("on_count", "onCount", "active_count"),
+                    unconfirmedCount: obj.optNullableInt("unconfirmed_count", "unconfirmedCount"),
+                    offCount: obj.optNullableInt("off_count", "offCount", "inactive_count")
+                )
+            }
+            return parsed.sorted { $0.count != $1.count ? $0.count > $1.count : $0.display < $1.display }
+        }
+        return []
+    }
+
     public static func parseOverviewAggregationResponse(
         _ root: [String: Any],
         startDate: String = "",
@@ -3754,10 +3793,13 @@ public final class WorkReportsAndReportingService {
         let isPeriodFiltered = hasExplicitPeriodFiltered
             ? metaObj.optBool("is_period_filtered", "isPeriodFiltered")
             : (fromDate != nil || toDate != nil)
+        let providerFilter = metaObj.optNullableString("provider")
 
         let rawAudience = metaObj.optString("audience_kind", "audienceKind", "scope_kind", "scopeKind", defaultValue: "own").lowercased()
         let audienceKind = ["all", "team", "own"].contains(rawAudience) ? rawAudience : "own"
-        let allowedScopes = ((metaObj["allowed_scopes"] as? [String])
+        let grantedScopes = ((metaObj["granted_scopes"] as? [String])
+            ?? (metaObj["grantedScopes"] as? [String])
+            ?? (metaObj["allowed_scopes"] as? [String])
             ?? (metaObj["allowedScopes"] as? [String])
             ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -3776,22 +3818,27 @@ public final class WorkReportsAndReportingService {
             || (metaObj["canViewTeamReport"].map { !($0 is NSNull) } ?? false)
         let canViewTeamReport = hasExplicitCanViewTeamReport
             ? metaObj.optBool("can_view_team_report", "canViewTeamReport")
-            : (audienceKind == "all" || audienceKind == "team" || allowedScopes.contains("all") || allowedScopes.contains("team"))
+            : (audienceKind == "all" || audienceKind == "team" || grantedScopes.contains("all") || grantedScopes.contains("team"))
 
         let scopeCountsObj = (kpiObj["scope_counts"] as? [String: Any])
             ?? (kpiObj["scopeCounts"] as? [String: Any])
+        let allScopeTotal = scopeCountsObj?.optNullableInt("all")
         let teamTotal = scopeCountsObj?.optNullableInt("team")
         let managedTotal = scopeCountsObj?.optNullableInt("managed")
         let recruitedTotal = scopeCountsObj?.optNullableInt("recruited")
 
-        let totalProfiles = kpiObj.optInt("total_profiles", "totalProfiles", "total_workers", "total")
+        let totalProfiles = kpiObj.optInt(
+            "eligible_episode_total", "eligibleEpisodeTotal",
+            "total_profiles", "totalProfiles", "total_workers", "total"
+        )
+        let hiredInPeriodCount = kpiObj.optNullableInt("hired_in_period_count", "hiredInPeriodCount")
         let workingCount = kpiObj.optInt("working_count", "workingCount", "on_count", "onCount")
         let waitingCount = kpiObj.optInt("waiting_count", "waitingCount", "unconfirmed_count", "unconfirmedCount")
         let leftCount = kpiObj.optInt("left_count", "leftCount", "off_count", "offCount")
 
         let workingRatePct: Double? = {
-            if let r = kpiObj.optNullableDouble("working_rate_pct", "workingRatePct") {
-                return r
+            if kpiObj["working_rate_pct"] != nil || kpiObj["workingRatePct"] != nil {
+                return kpiObj.optNullableDouble("working_rate_pct", "workingRatePct")
             }
             return totalProfiles > 0 ? (Double(workingCount) * 100.0 / Double(totalProfiles)) : nil
         }()
@@ -3801,29 +3848,35 @@ public final class WorkReportsAndReportingService {
             }
             return totalProfiles > 0 ? (Double(workingCount + leftCount) * 100.0 / Double(totalProfiles)) : nil
         }()
+        let retention7dObj = (kpiObj["retention_7d"] as? [String: Any])
+            ?? (kpiObj["retention7d"] as? [String: Any])
+        let retention7dPct = retention7dObj?.optNullableDouble("rate_pct", "ratePct")
+            ?? kpiObj.optNullableDouble("retention_7d_pct", "retention7dPct")
 
-        let byRecruiter = buildBiBucketItems(
-            from: parseReportingBucketEntries(from: breakdownsObj, keys: ["by_recruiter", "byRecruiter"]),
-            totalDenominator: totalProfiles
+        let byRecruiter = parseOverviewBreakdownItems(
+            from: breakdownsObj,
+            keys: ["by_recruiter", "byRecruiter"],
+            fallbackDenominator: totalProfiles
         )
-        let byProject = buildBiBucketItems(
-            from: parseReportingBucketEntries(from: breakdownsObj, keys: ["by_project", "byProject"]),
-            totalDenominator: totalProfiles
+        let byProject = parseOverviewBreakdownItems(
+            from: breakdownsObj,
+            keys: ["by_project", "byProject"],
+            fallbackDenominator: totalProfiles
         )
-        let byTeam = buildBiBucketItems(
-            from: parseReportingBucketEntries(from: breakdownsObj, keys: ["by_team", "byTeam"]),
-            totalDenominator: totalProfiles
+        let byTeam = parseOverviewBreakdownItems(
+            from: breakdownsObj,
+            keys: ["by_team", "byTeam"],
+            fallbackDenominator: totalProfiles
         )
-        let byEmployment = buildBiBucketItems(
-            from: parseReportingBucketEntries(
-                from: breakdownsObj,
-                keys: ["by_employment_type", "byEmploymentType", "by_labor_type", "byLaborType"]
-            ),
-            totalDenominator: totalProfiles
+        let byEmployment = parseOverviewBreakdownItems(
+            from: breakdownsObj,
+            keys: ["by_employment", "byEmployment", "by_employment_type", "byEmploymentType", "by_labor_type", "byLaborType"],
+            fallbackDenominator: totalProfiles
         )
-        let byProvider = buildBiBucketItems(
-            from: parseReportingBucketEntries(from: breakdownsObj, keys: ["by_provider", "byProvider", "by_provider_type"]),
-            totalDenominator: totalProfiles
+        let byProvider = parseOverviewBreakdownItems(
+            from: breakdownsObj,
+            keys: ["by_channel", "byChannel", "by_provider", "byProvider", "by_provider_type"],
+            fallbackDenominator: totalProfiles
         )
 
         let bySecondaryGroup = audienceKind == "all"
@@ -3833,14 +3886,62 @@ public final class WorkReportsAndReportingService {
             ? "Cơ cấu theo nhóm tuyển dụng"
             : "Cơ cấu theo loại hình lao động"
 
-        let newEpisodes = balanceObj.optNullableInt("new_episodes", "newEpisodes", "total")
-            ?? (isPeriodFiltered ? totalProfiles : nil)
-        let onInflow = balanceObj.optNullableInt("on_inflow", "onInflow")
-            ?? (isPeriodFiltered ? workingCount : nil)
-        let offInflow = balanceObj.optNullableInt("off_inflow", "offInflow")
-            ?? (isPeriodFiltered ? leftCount : nil)
-        let netOnChange = balanceObj.optNullableInt("net_on_change", "netOnChange")
-            ?? ((onInflow != nil && offInflow != nil) ? (onInflow! - offInflow!) : nil)
+        let hasApplicable = balanceObj["applicable"].map { !($0 is NSNull) } ?? false
+        let periodBalanceApplicable = hasApplicable
+            ? balanceObj.optBool("applicable")
+            : (!balanceObj.isEmpty && isPeriodFiltered)
+
+        let newEpisodes: Int?
+        let onInflow: Int?
+        let offInflow: Int?
+        let netOnChange: Int?
+        let closingTotalProfiles: Int?
+        let closingWorkingCount: Int?
+        let closingWaitingCount: Int?
+        let closingLeftCount: Int?
+
+        if periodBalanceApplicable {
+            let byStatusObj = (balanceObj["by_status"] as? [String: Any])
+                ?? (balanceObj["byStatus"] as? [String: Any]) ?? [:]
+            let onObj = byStatusObj["on"] as? [String: Any]
+            let unconfirmedObj = byStatusObj["unconfirmed"] as? [String: Any]
+            let offObj = byStatusObj["off"] as? [String: Any]
+
+            newEpisodes = balanceObj.optNullableInt("new_episode_total", "newEpisodeTotal", "new_episodes", "newEpisodes", "total")
+            if let onObj {
+                onInflow = onObj.optInt("new_episode_inflow_count", "newEpisodeInflowCount")
+                    + onObj.optInt("transition_inflow_count", "transitionInflowCount")
+            } else {
+                onInflow = balanceObj.optNullableInt("on_inflow", "onInflow")
+            }
+            if let offObj {
+                offInflow = offObj.optInt("new_episode_inflow_count", "newEpisodeInflowCount")
+                    + offObj.optInt("transition_inflow_count", "transitionInflowCount")
+            } else {
+                offInflow = balanceObj.optNullableInt("off_inflow", "offInflow")
+            }
+            netOnChange = onObj?.optNullableInt("net_change", "netChange")
+                ?? balanceObj.optNullableInt("net_on_change", "netOnChange")
+                ?? ((onInflow != nil && offInflow != nil) ? (onInflow! - offInflow!) : nil)
+
+            closingTotalProfiles = balanceObj.optNullableInt("closing_eligible_total", "closingEligibleTotal")
+                ?? kpiObj.optNullableInt("closing_total_profiles", "closingTotalProfiles")
+            closingWorkingCount = onObj?.optNullableInt("closing_count", "closingCount")
+                ?? kpiObj.optNullableInt("closing_working_count", "closingWorkingCount")
+            closingWaitingCount = unconfirmedObj?.optNullableInt("closing_count", "closingCount")
+                ?? kpiObj.optNullableInt("closing_waiting_count", "closingWaitingCount")
+            closingLeftCount = offObj?.optNullableInt("closing_count", "closingCount")
+                ?? kpiObj.optNullableInt("closing_left_count", "closingLeftCount")
+        } else {
+            newEpisodes = nil
+            onInflow = nil
+            offInflow = nil
+            netOnChange = nil
+            closingTotalProfiles = nil
+            closingWorkingCount = nil
+            closingWaitingCount = nil
+            closingLeftCount = nil
+        }
 
         let projectCount = kpiObj.optNullableInt("project_count", "projectCount") ?? byProject.count
         let recruiterCount = kpiObj.optNullableInt("recruiter_count", "recruiterCount") ?? byRecruiter.count
@@ -3850,20 +3951,16 @@ public final class WorkReportsAndReportingService {
                 ?? (breakdownsObj["leadingProject"] as? [String: Any]) else {
                 return nil
             }
-            let count = obj.optInt("recruitedCount", "recruited_count", "total_count", "totalCount", "eligible_episode_count", "count", "total")
+            let count = obj.optInt("count", "total_count", "totalCount", "total")
             guard count > 0 else { return nil }
             let itemKey = obj.optString(
-                "key", "projectKey", "project_key", "project_id", "code", "id",
+                "key", "project_id", "code", "id",
                 defaultValue: "unknown"
             )
-            let display = normalizeBucketDisplay(
-                rawDisplay: obj.optString(
-                    "display", "displayName", "display_name",
-                    "projectDisplay", "project_display", "label", "name",
-                    defaultValue: itemKey
-                ),
-                fallbackKey: itemKey
-            )
+            let rawDisplay = obj.optString("display", "label", "name")
+            let display = rawDisplay.isEmpty
+                ? normalizeBucketDisplay(rawDisplay: itemKey, fallbackKey: itemKey)
+                : rawDisplay
             let denom = max(1, totalProfiles > 0 ? totalProfiles : count)
             let sharePct = obj.optNullableDouble("share_pct", "sharePct")
                 ?? (Double(count) * 100.0 / Double(denom))
@@ -3892,21 +3989,21 @@ public final class WorkReportsAndReportingService {
             isPeriodFiltered: isPeriodFiltered,
             workingRatePct: workingRatePct,
             placementRatePct: placementRatePct,
-            retention7dPct: kpiObj.optNullableDouble("retention_7d_pct", "retention7dPct"),
+            retention7dPct: retention7dPct,
             retention30dPct: kpiObj.optNullableDouble("retention_30d_pct", "retention30dPct"),
-            closingTotalProfiles: kpiObj.optNullableInt("closing_total_profiles", "closingTotalProfiles"),
-            closingWorkingCount: kpiObj.optNullableInt("closing_working_count", "closingWorkingCount"),
-            closingWaitingCount: kpiObj.optNullableInt("closing_waiting_count", "closingWaitingCount"),
-            closingLeftCount: kpiObj.optNullableInt("closing_left_count", "closingLeftCount"),
+            closingTotalProfiles: closingTotalProfiles,
+            closingWorkingCount: closingWorkingCount,
+            closingWaitingCount: closingWaitingCount,
+            closingLeftCount: closingLeftCount,
             projectCount: projectCount,
             recruiterCount: recruiterCount,
             managedTotal: managedTotal,
             recruitedTotal: recruitedTotal,
             teamTotal: teamTotal,
-            activeHiringDays: paceObj.optInt("active_hiring_days", "activeHiringDays"),
-            avgPerActiveDay: paceObj.optNullableDouble("avg_per_active_day", "avgPerActiveDay"),
+            activeHiringDays: paceObj.optInt("active_days_count", "activeDaysCount", "active_hiring_days", "activeHiringDays"),
+            avgPerActiveDay: paceObj.optNullableDouble("avg_daily_count", "avgDailyCount", "avg_per_active_day", "avgPerActiveDay"),
             peakDailyCount: paceObj.optNullableInt("peak_daily_count", "peakDailyCount"),
-            peakDateIso: paceObj.optNullableString("peak_date_iso", "peakDateIso", "peak_date"),
+            peakDateIso: paceObj.optNullableString("peak_date", "peakDate", "peak_date_iso", "peakDateIso"),
             leadingProject: leadingProject,
             byRecruiter: byRecruiter,
             byProject: byProject,
@@ -3919,8 +4016,11 @@ public final class WorkReportsAndReportingService {
             periodOnInflow: onInflow,
             periodOffInflow: offInflow,
             periodNetOnChange: netOnChange,
-            allowedScopes: allowedScopes,
-            dedupeKey: dedupeKey
+            allowedScopes: grantedScopes,
+            dedupeKey: dedupeKey,
+            hiredInPeriodCount: hiredInPeriodCount,
+            allScopeTotal: allScopeTotal,
+            providerFilter: providerFilter
         )
 
         let legacyModels = buildLegacyOverviewAndTeamReport(

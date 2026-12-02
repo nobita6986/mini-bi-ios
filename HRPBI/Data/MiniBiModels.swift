@@ -1073,6 +1073,9 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
     public let periodNetOnChange: Int?
     public let allowedScopes: [String]
     public let dedupeKey: String?
+    public let hiredInPeriodCount: Int?
+    public let allScopeTotal: Int?
+    public let providerFilter: String?
 
     public init(
         asOfDate: String = "",
@@ -1113,7 +1116,10 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
         periodOffInflow: Int? = nil,
         periodNetOnChange: Int? = nil,
         allowedScopes: [String] = [],
-        dedupeKey: String? = nil
+        dedupeKey: String? = nil,
+        hiredInPeriodCount: Int? = nil,
+        allScopeTotal: Int? = nil,
+        providerFilter: String? = nil
     ) {
         self.asOfDate = asOfDate
         self.scopeDescription = scopeDescription
@@ -1154,6 +1160,9 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
         self.periodNetOnChange = periodNetOnChange
         self.allowedScopes = allowedScopes
         self.dedupeKey = dedupeKey
+        self.hiredInPeriodCount = hiredInPeriodCount
+        self.allScopeTotal = allScopeTotal
+        self.providerFilter = providerFilter
     }
 }
 
