@@ -1429,8 +1429,12 @@ public enum WorkerSourceMode: String, CaseIterable, Identifiable, Equatable, Sen
     }
 
     public static func resolve(providerType: String, collaboratorId: String?) -> WorkerSourceMode {
-        if providerType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "vendor" {
+        let normalizedProvider = providerType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedProvider == "vendor" {
             return .vendor
+        }
+        if normalizedProvider == "hrp_ctv" || normalizedProvider == "ctv" {
+            return .ctv
         }
         let cleanCollab = (collaboratorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanCollab.isEmpty && cleanCollab != "__system_vendor__" {

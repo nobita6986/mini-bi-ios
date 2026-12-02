@@ -8890,6 +8890,21 @@ final class HRPBTests: XCTestCase {
                 )
             }
             if path == "/api/reporting/team-report" {
+                let queryStr = url.query ?? ""
+                if queryStr.contains("bucket_key=unknown") {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "bucket": {"key": "unknown", "display": "Chưa gán nhóm"},
+                          "report": {"recruitedTotal": 0, "byDate": {}},
+                          "detail": {"rows": [], "has_more": false}
+                        }
+                        """
+                    )
+                }
                 return Self.makeJsonResponse(
                     req,
                     statusCode: 200,
@@ -9002,6 +9017,7 @@ final class HRPBTests: XCTestCase {
                       "employment_status_code": "ON",
                       "nganh_nghe": "Thời vụ",
                       "provider_type": "hrp_ctv",
+                      "collaborator_id": "ctv-001",
                       "team_id": "team_1",
                       "team_display": "Nhóm 1"
                     },
