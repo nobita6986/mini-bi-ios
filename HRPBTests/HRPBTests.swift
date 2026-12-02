@@ -9485,7 +9485,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.generalOverviewSnapshot?.byRecruiter.map(\.display), ["Nguyễn Văn A", "Trần Thị B"])
         XCTAssertEqual(vm.generalOverviewSnapshot?.bySecondaryGroup.map(\.display), ["Thời vụ", "Chính thức"])
         XCTAssertEqual(vm.generalOverviewSnapshot?.bySecondaryGroup.map(\.sharePct), [70.0, 30.0])
-        XCTAssertEqual(vm.teamReportOptions.map(\.display), ["Nhóm Tuyển dụng 1", "Chưa phân nhóm / Không xác định"])
+        XCTAssertEqual(vm.teamScopeOptions.map(\.display), ["Nhóm Tuyển dụng 1", "Chưa phân nhóm / Không xác định"])
         XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/direct-entry/workers") }))
 
         // 2a. ALL_TIME mode MUST NOT send `range=all`, period_balance.applicable=false yields nil period metrics, ungranted scopes stay nil, leadingProject skips "unknown"
