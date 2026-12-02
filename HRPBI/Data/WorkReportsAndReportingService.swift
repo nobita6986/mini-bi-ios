@@ -2638,7 +2638,7 @@ public final class WorkReportsAndReportingService {
                 switch w.resolvedSourceMode {
                 case .vendor: return ("vendor", "Vendor")
                 case .ctv: return ("hrp_ctv", "CTV")
-                case .hrp: return ("hrp_direct", "Nội bộ HRP")
+                case .hrpDirect: return ("hrp_direct", "Nội bộ HRP")
                 }
             }()
             let provName = provInfo.display
@@ -2771,7 +2771,7 @@ public final class WorkReportsAndReportingService {
                 switch w.resolvedSourceMode {
                 case .vendor: return ("vendor", "Vendor")
                 case .ctv: return ("hrp_ctv", "CTV")
-                case .hrp: return ("hrp_direct", "Nội bộ HRP")
+                case .hrpDirect: return ("hrp_direct", "Nội bộ HRP")
                 }
             }()
             let provName = provInfo.display
