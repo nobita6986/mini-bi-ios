@@ -575,6 +575,20 @@ public enum WorkReportsContract {
     }
 }
 
+public enum DashboardOverviewApiOutcome: Sendable {
+    case loaded(
+        snapshot: GeneralOverviewSnapshot,
+        teamOptions: [BiBucketItem],
+        canViewTeamReport: Bool,
+        legacyOverview: GeneralOverviewData,
+        legacyTeamReport: TeamReportData,
+        statusCode: Int
+    )
+    case notAvailable(statusCode: Int)
+    case forbidden(message: String, errorCode: String?)
+    case failure(message: String, statusCode: Int, errorCode: String?)
+}
+
 public struct PeriodAllScopeAggregation {
     public let totalWorkers: Int
     public let activeCount: Int
@@ -591,6 +605,7 @@ public struct PeriodAllScopeAggregation {
     public let byTeamItems: [BiBucketItem]
     public let byProviderItems: [BiBucketItem]
     public let hiringSummary: HiringDaySummary
+    public let httpRequestCount: Int
 }
 
 private actor DashboardReportingCoalescer {
@@ -602,37 +617,65 @@ private actor DashboardReportingCoalescer {
 
     private var cachedAdminTeamMap: [String: String]?
     private var verifiedCatalogTeamCodes: Set<String> = []
-    private var inFlightAdminTeamMap: Task<([String: String], Set<String>), Never>?
+    private var inFlightAdminTeamMap: Task<([String: String], Set<String>, Bool), Never>?
+
+    private var cachedScopedAllTime: [String: [String: [WorkerItem]]] = [:]
+    private var overviewAvailabilityByBaseUrl: [String: Bool] = [:]
 
     private let cacheTtlSeconds: TimeInterval = 2.5
+
+    func clearAllCaches() {
+        cachedWorkforceDeep.removeAll()
+        cachedPeriodAgg.removeAll()
+        cachedAdminTeamMap = nil
+        verifiedCatalogTeamCodes.removeAll()
+        cachedScopedAllTime.removeAll()
+        overviewAvailabilityByBaseUrl.removeAll()
+    }
+
+    func getOverviewAvailability(baseUrl: String) -> Bool? {
+        overviewAvailabilityByBaseUrl[baseUrl]
+    }
+
+    func setOverviewAvailability(baseUrl: String, available: Bool) {
+        overviewAvailabilityByBaseUrl[baseUrl] = available
+    }
+
+    func getScopedAllTime(key: String) -> [String: [WorkerItem]]? {
+        cachedScopedAllTime[key]
+    }
+
+    func setScopedAllTime(key: String, rowsByScope: [String: [WorkerItem]]) {
+        cachedScopedAllTime[key] = rowsByScope
+    }
 
     func fetchAdminTeamMap(
         canFetchRemote: Bool,
         defaultMap: [String: String],
-        loader: @escaping @Sendable () async -> ([String: String], Set<String>)
-    ) async -> (map: [String: String], verifiedCodes: Set<String>) {
+        loader: @escaping @Sendable () async -> ([String: String], Set<String>, Bool)
+    ) async -> (map: [String: String], verifiedCodes: Set<String>, didFetchRemote: Bool) {
         if let cachedAdminTeamMap {
-            return (cachedAdminTeamMap, verifiedCatalogTeamCodes)
+            return (cachedAdminTeamMap, verifiedCatalogTeamCodes, false)
         }
         guard canFetchRemote else {
-            return (defaultMap, verifiedCatalogTeamCodes)
+            return (defaultMap, verifiedCatalogTeamCodes, false)
         }
         if let existing = inFlightAdminTeamMap {
             let res = await existing.value
-            return (res.0, res.1)
+            return (res.0, res.1, false)
         }
         let task = Task {
             await loader()
         }
         inFlightAdminTeamMap = task
-        let (loadedMap, verified) = await task.value
+        let (loadedMap, verified, didFetch) = await task.value
         inFlightAdminTeamMap = nil
         if !loadedMap.isEmpty {
             cachedAdminTeamMap = loadedMap
             verifiedCatalogTeamCodes.formUnion(verified)
-            return (loadedMap, verifiedCatalogTeamCodes)
+            return (loadedMap, verifiedCatalogTeamCodes, didFetch)
         }
-        return (defaultMap, verifiedCatalogTeamCodes)
+        return (defaultMap, verifiedCatalogTeamCodes, didFetch)
     }
 
     func fetchWorkforceDeep(
@@ -692,6 +735,10 @@ public final class WorkReportsAndReportingService {
 
     public init(httpClient: BackendHttpClient = .shared) {
         self.httpClient = httpClient
+    }
+
+    public func clearReportingCaches() async {
+        await reportingCoalescer.clearAllCaches()
     }
 
     // MARK: - 1. Work Report Obligations (`GET /api/work-reports/obligations`)
@@ -1481,11 +1528,11 @@ public final class WorkReportsAndReportingService {
 
     private func fetchAdminTeamCatalogMetadata(
         canManageTeamCatalog: Bool
-    ) async -> (map: [String: String], verifiedCodes: Set<String>) {
+    ) async -> (map: [String: String], verifiedCodes: Set<String>, didFetchRemote: Bool) {
         let defaultMap = Self.canonicalTeamCodeMap
         let defaultVerified = Set(defaultMap.values.map { $0.lowercased() })
         guard canManageTeamCatalog else {
-            return (defaultMap, defaultVerified)
+            return (defaultMap, defaultVerified, false)
         }
         let client = self.httpClient
         return await reportingCoalescer.fetchAdminTeamMap(
@@ -1504,7 +1551,7 @@ public final class WorkReportsAndReportingService {
                 ]
             )
             guard resp.isSuccess, let root = resp.jsonObject else {
-                return ( [:], verified )
+                return ([:], verified, true)
             }
             let dataObj = (root["data"] as? [String: Any]) ?? root
             let items = root.optObjectArray("items", "teams")
@@ -1525,7 +1572,7 @@ public final class WorkReportsAndReportingService {
                     map[displayName.lowercased()] = teamCode
                 }
             }
-            return (map, verified)
+            return (map, verified, true)
         }
     }
 
@@ -1718,8 +1765,10 @@ public final class WorkReportsAndReportingService {
         let trimmed = rawDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = trimmed.isEmpty ? fallbackKey.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
         switch candidate.lowercased() {
-        case "hrp":
+        case "hrp", "hrp_direct", "internal":
             return "Nội bộ HRP"
+        case "hrp_ctv", "ctv":
+            return "CTV"
         case "vendor":
             return "Vendor"
         case "thoi_vu", "seasonal":
@@ -1760,12 +1809,13 @@ public final class WorkReportsAndReportingService {
         dynamicMap: [String: String] = [:],
         startDate: String,
         endDate: String
-    ) async -> [String: Any]? {
+    ) async -> (report: [String: Any]?, requestCount: Int) {
         let candidates = Self.candidateTeamCodes(
             rawKey: rawKey.isEmpty ? canonicalCode : rawKey,
             rawDisplay: rawDisplay,
             dynamicMap: dynamicMap
         )
+        var requestCount = 0
         for candidate in candidates {
             let bucketKey = Self.encodeTeamBucketKey(candidate)
             var q: [URLQueryItem] = [
@@ -1774,19 +1824,20 @@ public final class WorkReportsAndReportingService {
             ]
             if !startDate.isEmpty { q.append(URLQueryItem(name: "from", value: startDate)) }
             if !endDate.isEmpty { q.append(URLQueryItem(name: "to", value: endDate)) }
+            requestCount += 1
             let resp = await httpClient.request(
                 method: "GET",
                 path: "/api/reporting/team-report",
                 queryItems: q
             )
             if resp.isSuccess, let root = resp.jsonObject, root["bucket"] != nil || root["report"] != nil {
-                return root
+                return (root, requestCount)
             }
             if resp.statusCode == 401 || resp.statusCode == 403 {
                 break
             }
         }
-        return nil
+        return (nil, requestCount)
     }
 
     private func fetchCoalescedPeriodAggregation(
@@ -1799,7 +1850,9 @@ public final class WorkReportsAndReportingService {
         let cleanEnd = endDate.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanStart.isEmpty || !cleanEnd.isEmpty else { return nil }
         let cacheKey = "period_agg|\(cleanStart)|\(cleanEnd)"
-        let dynamicMap = await fetchAdminTeamCodeMap(canManageTeamCatalog: canManageTeamCatalog)
+        let catalogMeta = await fetchAdminTeamCatalogMetadata(canManageTeamCatalog: canManageTeamCatalog)
+        let dynamicMap = catalogMeta.map
+        let catalogRequestCount = catalogMeta.didFetchRemote ? 1 : 0
 
         struct TeamSeed: Sendable {
             let rawKey: String
@@ -1834,34 +1887,39 @@ public final class WorkReportsAndReportingService {
             }
 
             var slices: [TeamPeriodSlice] = []
+            var totalHttpRequests = catalogRequestCount
             let chunkSize = 4
             var offset = 0
             while offset < seeds.count {
                 let endIdx = min(offset + chunkSize, seeds.count)
                 let batch = Array(seeds[offset..<endIdx])
-                let batchResults = await withTaskGroup(of: TeamPeriodSlice?.self, returning: [TeamPeriodSlice].self) { group in
+                let batchResults = await withTaskGroup(of: (TeamPeriodSlice?, Int).self, returning: ([TeamPeriodSlice], Int).self) { group in
                     for seed in batch {
                         group.addTask {
-                            if let rep = await self.fetchSingleTeamPeriodReport(
+                            let res = await self.fetchSingleTeamPeriodReport(
                                 canonicalCode: seed.canonicalCode,
                                 rawKey: seed.rawKey,
                                 rawDisplay: seed.display,
                                 dynamicMap: dynamicMap,
                                 startDate: cleanStart,
                                 endDate: cleanEnd
-                            ) {
-                                return TeamPeriodSlice(seed: seed, report: rep)
+                            )
+                            if let rep = res.report {
+                                return (TeamPeriodSlice(seed: seed, report: rep), res.requestCount)
                             }
-                            return nil
+                            return (nil, res.requestCount)
                         }
                     }
                     var collected: [TeamPeriodSlice] = []
-                    for await item in group {
+                    var reqCount = 0
+                    for await (item, count) in group {
+                        reqCount += count
                         if let item { collected.append(item) }
                     }
-                    return collected
+                    return (collected, reqCount)
                 }
-                slices.append(contentsOf: batchResults)
+                slices.append(contentsOf: batchResults.0)
+                totalHttpRequests += batchResults.1
                 offset = endIdx
             }
 
@@ -2096,7 +2154,8 @@ public final class WorkReportsAndReportingService {
                 byProjectItems: byProjectItems,
                 byTeamItems: byTeamItems,
                 byProviderItems: byProviderItems,
-                hiringSummary: hiringSummary
+                hiringSummary: hiringSummary,
+                httpRequestCount: totalHttpRequests
             )
         }
     }
@@ -2575,8 +2634,15 @@ public final class WorkReportsAndReportingService {
             eCur.count += 1; eCur.on += isOn; eCur.wait += isWait; eCur.off += isOff
             empMap[empKey] = eCur
 
-            let provName = w.providerType.lowercased() == "vendor" ? "Vendor" : "Nội bộ HRP"
-            let provKey = provName.lowercased()
+            let provInfo: (key: String, display: String) = {
+                switch w.resolvedSourceMode {
+                case .vendor: return ("vendor", "Vendor")
+                case .ctv: return ("hrp_ctv", "CTV")
+                case .hrp: return ("hrp_direct", "Nội bộ HRP")
+                }
+            }()
+            let provName = provInfo.display
+            let provKey = provInfo.key
             var prCur = provMap[provKey] ?? (provName, 0, 0, 0, 0)
             prCur.count += 1; prCur.on += isOn; prCur.wait += isWait; prCur.off += isOff
             provMap[provKey] = prCur
@@ -2701,8 +2767,15 @@ public final class WorkReportsAndReportingService {
             eCur.count += 1; eCur.on += isOn; eCur.wait += isWait; eCur.off += isOff
             empMap[empKey] = eCur
 
-            let provName = w.providerType.lowercased() == "vendor" ? "Vendor" : "Nội bộ HRP"
-            let provKey = provName.lowercased()
+            let provInfo: (key: String, display: String) = {
+                switch w.resolvedSourceMode {
+                case .vendor: return ("vendor", "Vendor")
+                case .ctv: return ("hrp_ctv", "CTV")
+                case .hrp: return ("hrp_direct", "Nội bộ HRP")
+                }
+            }()
+            let provName = provInfo.display
+            let provKey = provInfo.key
             var prCur = provMap[provKey] ?? (provName, 0, 0, 0, 0)
             prCur.count += 1; prCur.on += isOn; prCur.wait += isWait; prCur.off += isOff
             provMap[provKey] = prCur
@@ -2769,15 +2842,95 @@ public final class WorkReportsAndReportingService {
         )
     }
 
+    private static func buildLegacyOverviewAndTeamReport(
+        from snapshot: GeneralOverviewSnapshot,
+        teamOptions: [BiBucketItem],
+        newCount: Int? = nil,
+        offInflow: Int? = nil
+    ) -> (legacyOverview: GeneralOverviewData, legacyTeamReport: TeamReportData) {
+        let legacyProjects = snapshot.byProject.enumerated().map { idx, b in
+            ProjectBreakdownRow(
+                id: b.key.isEmpty ? "proj_\(idx)" : b.key,
+                projectName: b.display,
+                totalCount: b.count,
+                activeCount: b.onCount ?? 0,
+                inactiveCount: b.offCount ?? 0,
+                newCount: b.unconfirmedCount ?? 0,
+                activeSharePct: b.sharePct
+            )
+        }
+        let legacyRecruiters = snapshot.byRecruiter.map { b in
+            PersonPerformanceRow(
+                id: b.key,
+                code: b.key,
+                name: b.display,
+                totalCount: b.count,
+                activeCount: b.onCount ?? 0,
+                inactiveCount: b.offCount ?? 0,
+                activeRatePct: b.sharePct
+            )
+        }
+        let legacyManagers = snapshot.bySecondaryGroup.map { b in
+            PersonPerformanceRow(
+                id: b.key,
+                code: b.key,
+                name: b.display,
+                totalCount: b.count,
+                activeCount: b.onCount ?? 0,
+                inactiveCount: b.offCount ?? 0,
+                activeRatePct: b.sharePct
+            )
+        }
+        let resolvedNewCount = newCount ?? snapshot.periodNewEpisodes ?? (snapshot.isPeriodFiltered ? snapshot.totalProfiles : 0)
+        let resolvedOffInflow = offInflow ?? snapshot.periodOffInflow ?? (snapshot.isPeriodFiltered ? snapshot.leftCount : 0)
+        let legacyOverview = GeneralOverviewData(
+            scope: snapshot.audienceKind,
+            kpis: GeneralOverviewKpis(
+                totalHeadcount: snapshot.totalProfiles,
+                activeCount: snapshot.workingCount,
+                inactiveCount: snapshot.leftCount,
+                interviewCount: snapshot.waitingCount,
+                newCount: resolvedNewCount,
+                resignedInPeriodCount: resolvedOffInflow,
+                retentionRate: snapshot.retention30dPct ?? snapshot.workingRatePct ?? 0.0,
+                turnoverRate: snapshot.totalProfiles > 0 ? (Double(snapshot.leftCount) * 100.0 / Double(snapshot.totalProfiles)) : 0.0
+            ),
+            projects: legacyProjects,
+            projectsTotal: snapshot.projectCount,
+            projectsPage: 1,
+            projectsTotalPages: 1,
+            recruiters: legacyRecruiters,
+            managers: legacyManagers
+        )
+        let legacyTeams: [TeamSummaryRow] = teamOptions.map { b in
+            TeamSummaryRow(
+                id: b.key,
+                teamCode: b.key,
+                teamName: b.display,
+                leaderName: "",
+                memberCount: 0,
+                totalWorkers: b.count,
+                activeWorkers: b.onCount ?? 0,
+                inactiveWorkers: b.offCount ?? 0,
+                newWorkers: b.unconfirmedCount ?? 0,
+                activeRatePct: b.sharePct,
+                members: []
+            )
+        }
+        return (legacyOverview, TeamReportData(teams: legacyTeams))
+    }
+
     public func fetchWorkforceDeepDashboard(
         startDate: String? = nil,
         endDate: String? = nil,
-        canManageTeamCatalog: Bool = false
+        canManageTeamCatalog: Bool = false,
+        includePeriodAggregation: Bool = false
     ) async -> MiniBiApiResult<(
         snapshot: GeneralOverviewSnapshot,
         teamOptions: [BiBucketItem],
         legacyOverview: GeneralOverviewData,
-        legacyTeamReport: TeamReportData
+        legacyTeamReport: TeamReportData,
+        rawTeamBuckets: [[String: Any]]
     )> {
         let cleanStart = (startDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanEnd = (endDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2892,7 +3045,7 @@ public final class WorkReportsAndReportingService {
             let byRecruiterDim = parseDimBuckets(recruitersBucketsRaw, fallbackPrefix: "rec", denom: snapshotTotal)
             let byProviderDim = parseDimBuckets(providerBucketsRaw, fallbackPrefix: "prov", denom: snapshotTotal)
 
-            let periodAgg: PeriodAllScopeAggregation? = hasDateFilter
+            let periodAgg: PeriodAllScopeAggregation? = (hasDateFilter && includePeriodAggregation)
                 ? await fetchCoalescedPeriodAggregation(
                     teamBucketsRaw: teamBucketsRaw,
                     startDate: cleanStart,
@@ -3045,80 +3198,20 @@ public final class WorkReportsAndReportingService {
                 )
             }
 
-            let legacyProjects = snapshot.byProject.enumerated().map { idx, b in
-                ProjectBreakdownRow(
-                    id: b.key.isEmpty ? "proj_\(idx)" : b.key,
-                    projectName: b.display,
-                    totalCount: b.count,
-                    activeCount: b.onCount ?? 0,
-                    inactiveCount: b.offCount ?? 0,
-                    newCount: b.unconfirmedCount ?? 0,
-                    activeSharePct: b.sharePct
-                )
-            }
-            let legacyRecruiters = snapshot.byRecruiter.map { b in
-                PersonPerformanceRow(
-                    id: b.key,
-                    code: b.key,
-                    name: b.display,
-                    totalCount: b.count,
-                    activeCount: b.onCount ?? 0,
-                    inactiveCount: b.offCount ?? 0,
-                    activeRatePct: b.sharePct
-                )
-            }
-            let legacyManagers = snapshot.bySecondaryGroup.map { b in
-                PersonPerformanceRow(
-                    id: b.key,
-                    code: b.key,
-                    name: b.display,
-                    totalCount: b.count,
-                    activeCount: b.onCount ?? 0,
-                    inactiveCount: b.offCount ?? 0,
-                    activeRatePct: b.sharePct
-                )
-            }
-            let legacyOverview = GeneralOverviewData(
-                scope: "all",
-                kpis: GeneralOverviewKpis(
-                    totalHeadcount: snapshot.totalProfiles,
-                    activeCount: snapshot.workingCount,
-                    inactiveCount: snapshot.leftCount,
-                    interviewCount: snapshot.waitingCount,
-                    newCount: newCount,
-                    resignedInPeriodCount: offInflow,
-                    retentionRate: snapshot.retention30dPct ?? snapshot.workingRatePct ?? 0.0,
-                    turnoverRate: snapshot.totalProfiles > 0 ? (Double(snapshot.leftCount) * 100.0 / Double(snapshot.totalProfiles)) : 0.0
-                ),
-                projects: legacyProjects,
-                projectsTotal: snapshot.projectCount,
-                projectsPage: 1,
-                projectsTotalPages: 1,
-                recruiters: legacyRecruiters,
-                managers: legacyManagers
+            let legacyModels = Self.buildLegacyOverviewAndTeamReport(
+                from: snapshot,
+                teamOptions: teamOptions,
+                newCount: newCount,
+                offInflow: offInflow
             )
-            let legacyTeams: [TeamSummaryRow] = teamOptions.map { b in
-                TeamSummaryRow(
-                    id: b.key,
-                    teamCode: b.key,
-                    teamName: b.display,
-                    leaderName: "",
-                    memberCount: 0,
-                    totalWorkers: b.count,
-                    activeWorkers: b.onCount ?? 0,
-                    inactiveWorkers: b.offCount ?? 0,
-                    newWorkers: b.unconfirmedCount ?? 0,
-                    activeRatePct: b.sharePct,
-                    members: []
-                )
-            }
 
             return .success(
                 (
                     snapshot: snapshot,
                     teamOptions: teamOptions,
-                    legacyOverview: legacyOverview,
-                    legacyTeamReport: TeamReportData(teams: legacyTeams)
+                    legacyOverview: legacyModels.legacyOverview,
+                    legacyTeamReport: legacyModels.legacyTeamReport,
+                    rawTeamBuckets: teamBucketsRaw
                 ),
                 statusCode: response.statusCode
             )
@@ -3176,23 +3269,148 @@ public final class WorkReportsAndReportingService {
                 snapshot: snapshot,
                 teamOptions: [],
                 legacyOverview: legacyOverview,
-                legacyTeamReport: TeamReportData(teams: [])
+                legacyTeamReport: TeamReportData(teams: []),
+                rawTeamBuckets: []
             ),
             statusCode: response.statusCode
+        )
+    }
+
+    public func fetchWorkforcePeriodEnrichment(
+        baseSnapshot: GeneralOverviewSnapshot,
+        baseTeamOptions: [BiBucketItem],
+        teamBucketsRaw: [[String: Any]],
+        startDate: String,
+        endDate: String,
+        canManageTeamCatalog: Bool = false
+    ) async -> (
+        snapshot: GeneralOverviewSnapshot,
+        teamOptions: [BiBucketItem],
+        legacyOverview: GeneralOverviewData,
+        legacyTeamReport: TeamReportData,
+        httpRequestCount: Int
+    )? {
+        let cleanStart = startDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEnd = endDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (!cleanStart.isEmpty || !cleanEnd.isEmpty),
+              let agg = await fetchCoalescedPeriodAggregation(
+                teamBucketsRaw: teamBucketsRaw,
+                startDate: cleanStart,
+                endDate: cleanEnd,
+                canManageTeamCatalog: canManageTeamCatalog
+              ) else {
+            return nil
+        }
+
+        let totalProfiles = agg.totalWorkers > 0 ? agg.totalWorkers : baseSnapshot.totalProfiles
+        let finalByRecruiter = agg.byRecruiterItems.isEmpty ? baseSnapshot.byRecruiter : agg.byRecruiterItems
+        let finalByProject = agg.byProjectItems.isEmpty ? baseSnapshot.byProject : agg.byProjectItems
+        let finalByTeam = agg.byTeamItems.isEmpty ? baseSnapshot.bySecondaryGroup : agg.byTeamItems
+        let finalByProvider = agg.byProviderItems.isEmpty ? baseSnapshot.byProvider : agg.byProviderItems
+
+        let mergedOptions: [BiBucketItem]
+        if !agg.byTeamItems.isEmpty {
+            var periodMap: [String: BiBucketItem] = [:]
+            for item in agg.byTeamItems {
+                periodMap[item.key.lowercased()] = item
+            }
+            var merged: [BiBucketItem] = []
+            var seenKeys: Set<String> = []
+            for baseTeam in baseTeamOptions {
+                let lk = baseTeam.key.lowercased()
+                seenKeys.insert(lk)
+                if let matched = periodMap[lk] {
+                    merged.append(matched)
+                } else {
+                    merged.append(
+                        BiBucketItem(
+                            key: baseTeam.key,
+                            display: baseTeam.display,
+                            count: 0,
+                            sharePct: 0.0,
+                            onCount: nil,
+                            unconfirmedCount: nil,
+                            offCount: nil
+                        )
+                    )
+                }
+            }
+            for item in agg.byTeamItems where !seenKeys.contains(item.key.lowercased()) {
+                merged.append(item)
+            }
+            mergedOptions = merged
+        } else {
+            mergedOptions = baseTeamOptions
+        }
+
+        let enrichedSnapshot = GeneralOverviewSnapshot(
+            asOfDate: baseSnapshot.asOfDate,
+            scopeDescription: baseSnapshot.scopeDescription,
+            totalProfiles: totalProfiles,
+            workingCount: baseSnapshot.workingCount,
+            waitingCount: baseSnapshot.waitingCount,
+            leftCount: baseSnapshot.leftCount,
+            audienceKind: baseSnapshot.audienceKind,
+            isPeriodFiltered: true,
+            workingRatePct: baseSnapshot.workingRatePct,
+            placementRatePct: baseSnapshot.placementRatePct,
+            retention7dPct: baseSnapshot.retention7dPct,
+            retention30dPct: baseSnapshot.retention30dPct,
+            closingTotalProfiles: baseSnapshot.closingTotalProfiles,
+            closingWorkingCount: baseSnapshot.closingWorkingCount,
+            closingWaitingCount: baseSnapshot.closingWaitingCount,
+            closingLeftCount: baseSnapshot.closingLeftCount,
+            projectCount: finalByProject.count,
+            recruiterCount: finalByRecruiter.count,
+            managedTotal: baseSnapshot.managedTotal,
+            recruitedTotal: baseSnapshot.recruitedTotal,
+            teamTotal: baseSnapshot.teamTotal,
+            activeHiringDays: agg.hiringSummary.activeHiringDays,
+            avgPerActiveDay: agg.hiringSummary.avgPerActiveDay,
+            peakDailyCount: agg.hiringSummary.peakDailyCount,
+            peakDateIso: agg.hiringSummary.peakDateIso,
+            leadingProject: finalByProject.first,
+            byRecruiter: finalByRecruiter,
+            byProject: finalByProject,
+            bySecondaryGroup: finalByTeam,
+            secondaryGroupTitle: baseSnapshot.secondaryGroupTitle,
+            byProvider: finalByProvider,
+            periodFromDate: baseSnapshot.periodFromDate,
+            periodToDate: baseSnapshot.periodToDate,
+            periodNewEpisodes: totalProfiles,
+            periodOnInflow: baseSnapshot.periodOnInflow,
+            periodOffInflow: baseSnapshot.periodOffInflow,
+            periodNetOnChange: baseSnapshot.periodNetOnChange
+        )
+        let legacyModels = Self.buildLegacyOverviewAndTeamReport(
+            from: enrichedSnapshot,
+            teamOptions: mergedOptions
+        )
+        return (
+            snapshot: enrichedSnapshot,
+            teamOptions: mergedOptions,
+            legacyOverview: legacyModels.legacyOverview,
+            legacyTeamReport: legacyModels.legacyTeamReport,
+            httpRequestCount: agg.httpRequestCount
         )
     }
 
     public func fetchScopedDashboardSnapshots(
         user: MiniBiUser,
         startDate: String? = nil,
-        endDate: String? = nil
+        endDate: String? = nil,
+        useInMemoryCache: Bool = true
     ) async -> MiniBiApiResult<(
         snapshot: GeneralOverviewSnapshot,
         teamOptions: [BiBucketItem],
         teamReportsByKey: [String: TeamReportSnapshot],
         canViewTeamReport: Bool,
         legacyOverview: GeneralOverviewData,
-        legacyTeamReport: TeamReportData
+        legacyTeamReport: TeamReportData,
+        httpRequestCount: Int,
+        pagesLoaded: Int,
+        hitPageCap: Bool,
+        fromCache: Bool
     )> {
         let allowedSet = Set(user.safeAllowedWorkerDirectoryScopes)
         let hasTeamScope = user.hasScopeKind("team")
@@ -3201,70 +3419,98 @@ public final class WorkReportsAndReportingService {
         let cleanEnd = (endDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let isPeriodFiltered = !cleanStart.isEmpty || !cleanEnd.isEmpty
 
-        let repo = MiniBiRepository(httpClient: httpClient, keychain: KeychainStore.shared)
-        var rowsByScope: [String: [WorkerItem]] = [:]
+        let cacheKey = "\(httpClient.baseUrl)|\(user.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(scopesToLoad.joined(separator: ","))"
+        var allTimeRowsByScope: [String: [WorkerItem]] = [:]
         var anyStatusCode: Int?
         var firstError: (message: String, status: Int, code: String?)?
+        var httpRequestCount = 0
+        var pagesLoaded = 0
+        var hitPageCap = false
+        var fromCache = false
 
-        for sc in scopesToLoad {
-            var seenInScope: Set<String> = []
-            var scopeItems: [WorkerItem] = []
-            var cursor: String? = nil
-            pageLoop: for page in 1...10 {
-                let res = await repo.fetchWorkers(
-                    scope: sc,
-                    cursor: cursor,
-                    page: page,
-                    pageSize: 100
-                )
-                switch res {
-                case .success(let wData, let status):
-                    anyStatusCode = status
-                    var addedInPage = 0
-                    for item in wData.items {
-                        let key = item.maNld.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                        guard !key.isEmpty, seenInScope.insert(key).inserted else { continue }
-                        scopeItems.append(item)
-                        addedInPage += 1
-                    }
-                    let nextCur = (wData.nextCursor ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let hasMorePages = wData.hasMore || !nextCur.isEmpty
-                    if !hasMorePages || addedInPage == 0 {
+        if useInMemoryCache,
+           !scopesToLoad.isEmpty,
+           let cachedRows = await reportingCoalescer.getScopedAllTime(key: cacheKey) {
+            allTimeRowsByScope = cachedRows
+            anyStatusCode = 200
+            fromCache = true
+        } else {
+            let repo = MiniBiRepository(httpClient: httpClient, keychain: KeychainStore.shared)
+            for sc in scopesToLoad {
+                var seenInScope: Set<String> = []
+                var scopeItems: [WorkerItem] = []
+                var cursor: String? = nil
+                pageLoop: for page in 1...10 {
+                    httpRequestCount += 1
+                    let res = await repo.fetchWorkers(
+                        scope: sc,
+                        cursor: cursor,
+                        page: page,
+                        pageSize: 100
+                    )
+                    switch res {
+                    case .success(let wData, let status):
+                        anyStatusCode = status
+                        pagesLoaded += 1
+                        var addedInPage = 0
+                        for item in wData.items {
+                            let key = item.canonicalDedupeKey
+                            guard !key.isEmpty, seenInScope.insert(key).inserted else { continue }
+                            scopeItems.append(item)
+                            addedInPage += 1
+                        }
+                        let nextCur = (wData.nextCursor ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let hasMorePages = wData.hasMore || !nextCur.isEmpty
+                        if !hasMorePages || addedInPage == 0 {
+                            break pageLoop
+                        }
+                        if page == 10 {
+                            hitPageCap = true
+                        }
+                        cursor = nextCur.isEmpty ? nil : nextCur
+                    case .failure(let message, let httpStatus, let errorCode, _):
+                        if httpStatus == 403 {
+                            anyStatusCode = 200
+                            break pageLoop
+                        }
+                        if firstError == nil {
+                            firstError = (message, httpStatus ?? 0, errorCode)
+                        }
                         break pageLoop
                     }
-                    cursor = nextCur.isEmpty ? nil : nextCur
-                case .failure(let message, let httpStatus, let errorCode, _):
-                    if httpStatus == 403 {
-                        anyStatusCode = 200
-                        break pageLoop
-                    }
-                    if firstError == nil {
-                        firstError = (message, httpStatus ?? 0, errorCode)
-                    }
-                    break pageLoop
                 }
+                allTimeRowsByScope[sc] = scopeItems
             }
+
+            if anyStatusCode == nil, let err = firstError {
+                return .failure(message: err.message, httpStatus: err.status, errorCode: err.code)
+            }
+            if !scopesToLoad.isEmpty && !hitPageCap && firstError == nil {
+                await reportingCoalescer.setScopedAllTime(key: cacheKey, rowsByScope: allTimeRowsByScope)
+            }
+        }
+
+        var rowsByScope: [String: [WorkerItem]] = [:]
+        for sc in scopesToLoad {
+            let baseItems = allTimeRowsByScope[sc] ?? []
             if isPeriodFiltered {
-                scopeItems = scopeItems.filter { item in
+                rowsByScope[sc] = baseItems.filter { item in
                     let dateIso = WorkReportsContract.normalizeDateIso(item.ngayVaoLam)
                     guard !dateIso.isEmpty else { return false }
                     if !cleanStart.isEmpty && dateIso < cleanStart { return false }
                     if !cleanEnd.isEmpty && dateIso > cleanEnd { return false }
                     return true
                 }
+            } else {
+                rowsByScope[sc] = baseItems
             }
-            rowsByScope[sc] = scopeItems
-        }
-
-        if anyStatusCode == nil, let err = firstError {
-            return .failure(message: err.message, httpStatus: err.status, errorCode: err.code)
         }
 
         var combinedSeen: Set<String> = []
         var combinedWorkers: [WorkerItem] = []
         for sc in scopesToLoad {
             for item in rowsByScope[sc] ?? [] {
-                let key = item.maNld.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let key = item.canonicalDedupeKey
                 guard !key.isEmpty, combinedSeen.insert(key).inserted else { continue }
                 combinedWorkers.append(item)
             }
@@ -3383,9 +3629,259 @@ public final class WorkReportsAndReportingService {
                 teamReportsByKey: teamReportsByKey,
                 canViewTeamReport: hasTeamScope,
                 legacyOverview: legacyOverview,
-                legacyTeamReport: TeamReportData(teams: legacyTeams)
+                legacyTeamReport: TeamReportData(teams: legacyTeams),
+                httpRequestCount: httpRequestCount,
+                pagesLoaded: pagesLoaded,
+                hitPageCap: hitPageCap,
+                fromCache: fromCache
             ),
             statusCode: anyStatusCode ?? 200
+        )
+    }
+
+    // MARK: - 4. Unified Scoped Overview Aggregation Seam (`GET /api/reporting/overview`)
+
+    public func fetchOverviewAggregation(
+        startDate: String? = nil,
+        endDate: String? = nil
+    ) async -> (outcome: DashboardOverviewApiOutcome, didSendRequest: Bool) {
+        let baseUrlKey = httpClient.baseUrl
+        if await reportingCoalescer.getOverviewAvailability(baseUrl: baseUrlKey) == false {
+            return (.notAvailable(statusCode: 404), false)
+        }
+
+        let cleanStart = (startDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEnd = (endDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var queryItems: [URLQueryItem] = []
+        if cleanStart.isEmpty && cleanEnd.isEmpty {
+            queryItems.append(URLQueryItem(name: "range", value: "all"))
+        } else {
+            if !cleanStart.isEmpty {
+                queryItems.append(URLQueryItem(name: "from", value: cleanStart))
+            }
+            if !cleanEnd.isEmpty {
+                queryItems.append(URLQueryItem(name: "to", value: cleanEnd))
+            }
+        }
+
+        let response = await httpClient.request(
+            method: "GET",
+            path: "/api/reporting/overview",
+            queryItems: queryItems
+        )
+
+        if response.statusCode == 403 {
+            return (
+                .forbidden(
+                    message: response.errorMessage ?? "Tài khoản không có quyền xem báo cáo tổng quan.",
+                    errorCode: response.errorCode
+                ),
+                true
+            )
+        }
+        if response.statusCode == 404 || response.statusCode == 405 || response.statusCode == 501 {
+            await reportingCoalescer.setOverviewAvailability(baseUrl: baseUrlKey, available: false)
+            return (.notAvailable(statusCode: response.statusCode), true)
+        }
+        guard response.isSuccess, let root = response.jsonObject else {
+            return (
+                .failure(
+                    message: response.errorMessage ?? "Không thể tải báo cáo tổng quan.",
+                    statusCode: response.statusCode,
+                    errorCode: response.errorCode
+                ),
+                true
+            )
+        }
+        guard let parsed = Self.parseOverviewAggregationResponse(
+            root,
+            startDate: cleanStart,
+            endDate: cleanEnd
+        ) else {
+            await reportingCoalescer.setOverviewAvailability(baseUrl: baseUrlKey, available: false)
+            return (.notAvailable(statusCode: response.statusCode), true)
+        }
+        await reportingCoalescer.setOverviewAvailability(baseUrl: baseUrlKey, available: true)
+        return (
+            .loaded(
+                snapshot: parsed.snapshot,
+                teamOptions: parsed.teamOptions,
+                canViewTeamReport: parsed.canViewTeamReport,
+                legacyOverview: parsed.legacyOverview,
+                legacyTeamReport: parsed.legacyTeamReport,
+                statusCode: response.statusCode
+            ),
+            true
+        )
+    }
+
+    public static func parseOverviewAggregationResponse(
+        _ root: [String: Any],
+        startDate: String = "",
+        endDate: String = ""
+    ) -> (
+        snapshot: GeneralOverviewSnapshot,
+        teamOptions: [BiBucketItem],
+        canViewTeamReport: Bool,
+        legacyOverview: GeneralOverviewData,
+        legacyTeamReport: TeamReportData
+    )? {
+        let dataObj = (root["data"] as? [String: Any]) ?? root
+        let overviewObj = (dataObj["overview"] as? [String: Any])
+            ?? (root["overview"] as? [String: Any])
+            ?? dataObj
+
+        guard let kpiObj = (overviewObj["kpi"] as? [String: Any])
+            ?? (overviewObj["summary"] as? [String: Any]) else {
+            return nil
+        }
+
+        let metaObj = (overviewObj["meta"] as? [String: Any]) ?? [:]
+        let balanceObj = (overviewObj["period_balance"] as? [String: Any])
+            ?? (overviewObj["periodBalance"] as? [String: Any]) ?? [:]
+        let paceObj = (overviewObj["hiring_pace"] as? [String: Any])
+            ?? (overviewObj["hiringPace"] as? [String: Any]) ?? [:]
+        let breakdownsObj = (overviewObj["breakdowns"] as? [String: Any]) ?? overviewObj
+
+        let cleanStart = startDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEnd = endDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fromDate = metaObj.optNullableString("from", "period_from_date", "periodFromDate")
+            ?? (cleanStart.isEmpty ? nil : cleanStart)
+        let toDate = metaObj.optNullableString("to", "period_to_date", "periodToDate")
+            ?? (cleanEnd.isEmpty ? nil : cleanEnd)
+        let isPeriodFiltered = (metaObj.optNullableInt("is_period_filtered", "isPeriodFiltered") != nil
+            ? metaObj.optBool("is_period_filtered", "isPeriodFiltered")
+            : (fromDate != nil || toDate != nil))
+
+        let rawAudience = metaObj.optString("scope_kind", "audience_kind", "audienceKind", defaultValue: "own").lowercased()
+        let audienceKind = ["all", "team", "own"].contains(rawAudience) ? rawAudience : "own"
+        let scopeDescription: String = {
+            let explicit = metaObj.optString("scope_description", "scopeDescription")
+            if !explicit.isEmpty { return explicit }
+            switch audienceKind {
+            case "all": return "Toàn hệ thống"
+            case "team": return "Nhóm phụ trách"
+            default: return "Cá nhân & dự án phụ trách"
+            }
+        }()
+        let canViewTeamReport = (metaObj.optNullableInt("can_view_team_report", "canViewTeamReport") != nil
+            ? metaObj.optBool("can_view_team_report", "canViewTeamReport")
+            : (audienceKind == "all" || audienceKind == "team"))
+
+        let totalProfiles = kpiObj.optInt("total_profiles", "totalProfiles", "total_workers", "total")
+        let workingCount = kpiObj.optInt("working_count", "workingCount", "on_count", "onCount")
+        let waitingCount = kpiObj.optInt("waiting_count", "waitingCount", "unconfirmed_count", "unconfirmedCount")
+        let leftCount = kpiObj.optInt("left_count", "leftCount", "off_count", "offCount")
+
+        let workingRatePct: Double? = {
+            if let r = kpiObj.optNullableDouble("working_rate_pct", "workingRatePct") {
+                return r
+            }
+            return totalProfiles > 0 ? (Double(workingCount) * 100.0 / Double(totalProfiles)) : nil
+        }()
+        let placementRatePct: Double? = {
+            if let r = kpiObj.optNullableDouble("placement_rate_pct", "placementRatePct") {
+                return r
+            }
+            return totalProfiles > 0 ? (Double(workingCount + leftCount) * 100.0 / Double(totalProfiles)) : nil
+        }()
+
+        let byRecruiter = buildBiBucketItems(
+            from: parseReportingBucketEntries(from: breakdownsObj, keys: ["by_recruiter", "byRecruiter"]),
+            totalDenominator: totalProfiles
+        )
+        let byProject = buildBiBucketItems(
+            from: parseReportingBucketEntries(from: breakdownsObj, keys: ["by_project", "byProject"]),
+            totalDenominator: totalProfiles
+        )
+        let byTeam = buildBiBucketItems(
+            from: parseReportingBucketEntries(from: breakdownsObj, keys: ["by_team", "byTeam"]),
+            totalDenominator: totalProfiles
+        )
+        let byEmployment = buildBiBucketItems(
+            from: parseReportingBucketEntries(
+                from: breakdownsObj,
+                keys: ["by_employment_type", "byEmploymentType", "by_labor_type", "byLaborType"]
+            ),
+            totalDenominator: totalProfiles
+        )
+        let byProvider = buildBiBucketItems(
+            from: parseReportingBucketEntries(from: breakdownsObj, keys: ["by_provider", "byProvider", "by_provider_type"]),
+            totalDenominator: totalProfiles
+        )
+
+        let bySecondaryGroup = audienceKind == "all"
+            ? (byTeam.isEmpty ? byEmployment : byTeam)
+            : (byEmployment.isEmpty ? byTeam : byEmployment)
+        let secondaryGroupTitle = audienceKind == "all"
+            ? "Cơ cấu theo nhóm tuyển dụng"
+            : "Cơ cấu theo loại hình lao động"
+
+        let newEpisodes = balanceObj.optNullableInt("new_episodes", "newEpisodes", "total")
+            ?? (isPeriodFiltered ? totalProfiles : nil)
+        let onInflow = balanceObj.optNullableInt("on_inflow", "onInflow")
+            ?? (isPeriodFiltered ? workingCount : nil)
+        let offInflow = balanceObj.optNullableInt("off_inflow", "offInflow")
+            ?? (isPeriodFiltered ? leftCount : nil)
+        let netOnChange = balanceObj.optNullableInt("net_on_change", "netOnChange")
+            ?? ((onInflow != nil && offInflow != nil) ? (onInflow! - offInflow!) : nil)
+
+        let projectCount = kpiObj.optNullableInt("project_count", "projectCount") ?? byProject.count
+        let recruiterCount = kpiObj.optNullableInt("recruiter_count", "recruiterCount") ?? byRecruiter.count
+
+        let snapshot = GeneralOverviewSnapshot(
+            asOfDate: metaObj.optString("as_of_date", "asOfDate", defaultValue: LeaveContract.todayVietnamIsoDate()),
+            scopeDescription: scopeDescription,
+            totalProfiles: totalProfiles,
+            workingCount: workingCount,
+            waitingCount: waitingCount,
+            leftCount: leftCount,
+            audienceKind: audienceKind,
+            isPeriodFiltered: isPeriodFiltered,
+            workingRatePct: workingRatePct,
+            placementRatePct: placementRatePct,
+            retention7dPct: kpiObj.optNullableDouble("retention_7d_pct", "retention7dPct"),
+            retention30dPct: kpiObj.optNullableDouble("retention_30d_pct", "retention30dPct"),
+            closingTotalProfiles: kpiObj.optNullableInt("closing_total_profiles", "closingTotalProfiles"),
+            closingWorkingCount: kpiObj.optNullableInt("closing_working_count", "closingWorkingCount"),
+            closingWaitingCount: kpiObj.optNullableInt("closing_waiting_count", "closingWaitingCount"),
+            closingLeftCount: kpiObj.optNullableInt("closing_left_count", "closingLeftCount"),
+            projectCount: projectCount,
+            recruiterCount: recruiterCount,
+            managedTotal: metaObj.optNullableInt("managed_total", "managedTotal"),
+            recruitedTotal: metaObj.optNullableInt("recruited_total", "recruitedTotal"),
+            teamTotal: metaObj.optNullableInt("team_total", "teamTotal"),
+            activeHiringDays: paceObj.optInt("active_hiring_days", "activeHiringDays"),
+            avgPerActiveDay: paceObj.optNullableDouble("avg_per_active_day", "avgPerActiveDay"),
+            peakDailyCount: paceObj.optNullableInt("peak_daily_count", "peakDailyCount"),
+            peakDateIso: paceObj.optNullableString("peak_date_iso", "peakDateIso", "peak_date"),
+            leadingProject: byProject.first,
+            byRecruiter: byRecruiter,
+            byProject: byProject,
+            bySecondaryGroup: bySecondaryGroup,
+            secondaryGroupTitle: secondaryGroupTitle,
+            byProvider: byProvider,
+            periodFromDate: fromDate,
+            periodToDate: toDate,
+            periodNewEpisodes: newEpisodes,
+            periodOnInflow: onInflow,
+            periodOffInflow: offInflow,
+            periodNetOnChange: netOnChange
+        )
+
+        let legacyModels = buildLegacyOverviewAndTeamReport(
+            from: snapshot,
+            teamOptions: byTeam,
+            newCount: newEpisodes ?? 0,
+            offInflow: offInflow ?? 0
+        )
+
+        return (
+            snapshot: snapshot,
+            teamOptions: byTeam,
+            canViewTeamReport: canViewTeamReport,
+            legacyOverview: legacyModels.legacyOverview,
+            legacyTeamReport: legacyModels.legacyTeamReport
         )
     }
 

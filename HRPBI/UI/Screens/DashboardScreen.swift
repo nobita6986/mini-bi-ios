@@ -32,7 +32,7 @@ public struct DashboardScreen: View {
                             HapticsManager.selection()
                         }
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
-                            viewModel.selectedDashboardSubTab = tab
+                            viewModel.selectDashboardSubTab(tab)
                         }
                     } label: {
                         Text(tab.titleVi)
@@ -92,7 +92,7 @@ public struct DashboardScreen: View {
                             Button("Thử lại") {
                                 HapticsManager.lightImpact()
                                 viewModel.resetDashboardDisplayForFilterChange()
-                                Task { await viewModel.loadDashboardData(includeCccdTabs: false, force: true) }
+                                Task { await viewModel.loadDashboardData(includeCccdTabs: false, force: true, invalidateScopedCache: true) }
                             }
                             .font(.caption.weight(.bold))
                             .foregroundColor(theme.primary)
@@ -103,6 +103,26 @@ public struct DashboardScreen: View {
                         .background(SemanticColors.dangerBg)
                         .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                     }
+
+                    #if DEBUG || UAT_DIAGNOSTICS
+                    if let perf = viewModel.lastDashboardPerfMeasurement {
+                        HStack(spacing: 6) {
+                            Image(systemName: "speedometer")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(theme.primary)
+                            Text("\(perf.source) · req \(perf.httpRequestCount) · p\(perf.pagesLoaded)\(perf.hitPageCap ? "(cap)" : "") · main \(perf.primaryReadyMs)ms · sec \(perf.secondaryWaitMs)ms")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(SemanticColors.textSecondary)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.92))
+                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                        .accessibilityIdentifier("dashboard_perf_diagnostics_pill")
+                    }
+                    #endif
 
                     if viewModel.isLoadingDashboard && !hasLoadedAnyOverviewData {
                         dashboardSkeletonPlaceholder(theme: theme, activeTab: activeTab)
@@ -116,7 +136,7 @@ public struct DashboardScreen: View {
             }
             .refreshable {
                 await viewModel.performRefreshable {
-                    await viewModel.loadDashboardData(force: true)
+                    await viewModel.loadDashboardData(force: true, invalidateScopedCache: true)
                 }
             }
         }
@@ -226,7 +246,7 @@ public struct DashboardScreen: View {
                 KeyboardDismissal.dismiss()
                 HapticsManager.lightImpact()
                 viewModel.resetDashboardDisplayForFilterChange()
-                Task { await viewModel.loadDashboardData(includeCccdTabs: false, force: true) }
+                Task { await viewModel.loadDashboardData(includeCccdTabs: false, force: true, invalidateScopedCache: true) }
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.caption.weight(.bold))
@@ -380,6 +400,9 @@ public struct DashboardScreen: View {
                     .padding(24)
                     .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
                 }
+            }
+            .task(id: "\(viewModel.selectedTeamBucketKey ?? "")|\(viewModel.filterStartDate)|\(viewModel.filterEndDate)") {
+                await viewModel.ensureSelectedTeamReportLoaded()
             }
         }
     }

@@ -1102,6 +1102,43 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
     }
 }
 
+public struct DashboardPerfMeasurement: Equatable, Sendable {
+    public let scenario: String
+    public let audienceKind: String
+    public let source: String
+    public let datePreset: String
+    public let httpRequestCount: Int
+    public let pagesLoaded: Int
+    public let hitPageCap: Bool
+    public let primaryReadyMs: Int
+    public let secondaryWaitMs: Int
+    public let recordedAtIso: String
+
+    public init(
+        scenario: String,
+        audienceKind: String,
+        source: String,
+        datePreset: String,
+        httpRequestCount: Int,
+        pagesLoaded: Int,
+        hitPageCap: Bool,
+        primaryReadyMs: Int,
+        secondaryWaitMs: Int,
+        recordedAtIso: String
+    ) {
+        self.scenario = scenario
+        self.audienceKind = audienceKind
+        self.source = source
+        self.datePreset = datePreset
+        self.httpRequestCount = httpRequestCount
+        self.pagesLoaded = pagesLoaded
+        self.hitPageCap = hitPageCap
+        self.primaryReadyMs = primaryReadyMs
+        self.secondaryWaitMs = secondaryWaitMs
+        self.recordedAtIso = recordedAtIso
+    }
+}
+
 public struct TeamDrillDownItem: Identifiable, Equatable, Sendable {
     public let id: String
     public let businessDate: String
@@ -1932,6 +1969,7 @@ public struct DirectEntryBatchSubmitOutcome: Equatable, Sendable {
 
 public struct WorkerItem: Identifiable, Equatable, Sendable {
     public var id: String { maNld }
+    public let entryId: String
     public let maNld: String
     public let employeeCode: String
     public let entryVersion: Int
@@ -2012,7 +2050,16 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         return ""
     }
 
+    public var canonicalDedupeKey: String {
+        let explicit = entryId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !explicit.isEmpty {
+            return explicit
+        }
+        return maNld.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     public init(
+        entryId: String = "",
         maNld: String,
         employeeCode: String = "",
         entryVersion: Int = 1,
@@ -2056,6 +2103,7 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         collaboratorId: String? = nil,
         collaboratorDisplayName: String? = nil
     ) {
+        self.entryId = entryId
         self.maNld = maNld
         self.employeeCode = employeeCode
         self.entryVersion = entryVersion
