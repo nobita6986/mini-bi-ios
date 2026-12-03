@@ -5584,8 +5584,10 @@ final class HRPBTests: XCTestCase {
         XCTAssertNil(ovTrang?.onCount, "onCount must be nil when Server JSON does not include on_count")
         XCTAssertNil(ovTrang?.offCount, "offCount must be nil when Server JSON does not include off_count")
 
+        vm.selectDashboardSubTab(.teamReport)
+        await vm.ensureSelectedTeamReportLoaded()
         guard let team1 = vm.selectedTeamReport else {
-            XCTFail("selectedTeamReport must be auto-loaded for default team")
+            XCTFail("selectedTeamReport must be lazy-loaded when opening .teamReport tab")
             return
         }
         XCTAssertEqual(team1.bucketKey, "team:team_1")
@@ -6465,6 +6467,8 @@ final class HRPBTests: XCTestCase {
             scopes: [ActorScopeGrant(kind: "all", reference: nil)]
         )
         await vm.loadDashboardData(force: true)
+        vm.selectDashboardSubTab(.teamReport)
+        await vm.ensureSelectedTeamReportLoaded()
         XCTAssertTrue(
             MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/admin/catalog/teams") }),
             "New team_master_manage capability must trigger /api/admin/catalog/teams"
@@ -10052,5 +10056,759 @@ final class HRPBTests: XCTestCase {
         vm.removeSavedAccount(savedPartner)
         XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
         XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
+    }
+
+    // MARK: - Batch 2 Dashboard Overview Performance & Unified Overview Seam Tests
+
+    @MainActor
+    func testDashboardOverviewLazyTeamReportAndTwoPhasePeriodLoad() async throws {
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.pathDelaySec = [
+            "/api/reporting/team-report": 0.12
+        ]
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let path = url.path
+            let query = url.query ?? ""
+            if path == "/api/reporting/overview" {
+                return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false,"error":"NOT_FOUND"}"#)
+            }
+            if path == "/api/reporting/workforce-deep" {
+                let isFiltered = query.contains("from=")
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "workforce": {
+                        "as_of_date": "2026-12-02",
+                        "snapshot": {
+                          "eligible_episode_total": 200,
+                          "on_count": 150,
+                          "off_count": 30,
+                          "unconfirmed_count": 20
+                        },
+                        "balance": {
+                          "applicable": \(isFiltered ? "true" : "false"),
+                          "new_episodes_in_period": {"total": 25},
+                          "by_status": {
+                            "on": {"total_inflow_count": 20, "net_change": 15},
+                            "off": {"total_inflow_count": 5},
+                            "unconfirmed": {"total_inflow_count": 0}
+                          }
+                        },
+                        "dimensions": {
+                          "by_team": {
+                            "buckets": [
+                              {"key": "team_1", "display": "Nhóm Tuyển dụng 1", "eligible_episode_count": 120, "on_count": 90, "off_count": 20, "unconfirmed_count": 10}
+                            ]
+                          },
+                          "by_project": {
+                            "buckets": [
+                              {"key": "proj_1", "display": "Dự án A", "eligible_episode_count": 200, "on_count": 150, "off_count": 30, "unconfirmed_count": 20}
+                            ]
+                          }
+                        }
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/admin/catalog/teams" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"items":[{"team_id":"team_1","team_code":"TEAM1","display_name":"Nhóm Tuyển dụng 1"}]}"#
+                )
+            }
+            if path == "/api/reporting/team-report" {
+                let queryStr = url.query ?? ""
+                if queryStr.contains("bucket_key=unknown") {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "bucket": {"key": "unknown", "display": "Chưa gán nhóm"},
+                          "report": {"recruitedTotal": 0, "byDate": {}},
+                          "detail": {"rows": [], "has_more": false}
+                        }
+                        """
+                    )
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "bucket": {"key": "team:TEAM1", "display": "Nhóm Tuyển dụng 1"},
+                      "report": {
+                        "recruitedTotal": 25,
+                        "byDate": {"2026-12-01": 15, "2026-12-02": 10},
+                        "byProject": [{"key": "proj_1", "display": "Dự án A", "recruitedCount": 25}],
+                        "byRecruiter": [{"key": "rec_1", "display": "Tuyển A", "recruitedCount": 25}],
+                        "byProvider": [{"key": "hrp_ctv", "display": "CTV", "recruitedCount": 25}]
+                      },
+                      "detail": {"rows": [], "has_more": false}
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+        }
+        defer {
+            MockURLProtocol.pathDelaySec = [:]
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "dash.perf.lazy")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "admin-perf-1",
+            username: "admin.perf",
+            fullName: "Admin Perf",
+            permissions: ["entry_admin", "team_master_manage"],
+            allowedWorkerTabs: ["all"],
+            scopes: [ActorScopeGrant(kind: "all", reference: nil)]
+        )
+        vm.isAuthenticated = true
+        vm.selectedDashboardSubTab = .overview
+        vm.applyDatePreset(.all, reload: false)
+
+        // 1. Opening `.overview` fetches ONLY overview probe (404) + workforce-deep; NEVER eagerly fetches team-report or catalog/teams
+        await vm.loadDashboardData(force: true)
+        XCTAssertFalse(vm.isLoadingDashboard)
+        XCTAssertTrue(vm.hasLoadedDashboardInSession)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 200)
+        XCTAssertNil(vm.selectedTeamReport, "team-report must NOT be eagerly loaded while user is on .overview")
+
+        let urlsAfterOverview = MockURLProtocol.recordedUrls()
+        XCTAssertFalse(urlsAfterOverview.contains(where: { $0.contains("/api/reporting/team-report") }))
+        XCTAssertFalse(urlsAfterOverview.contains(where: { $0.contains("/api/admin/catalog/teams") }))
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.source, "workforce_deep")
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.secondaryWaitMs, 0)
+
+        // 2. Switching to `.teamReport` lazy-loads team-report + catalog/teams and updates secondary timing
+        vm.selectDashboardSubTab(.teamReport)
+        await vm.ensureSelectedTeamReportLoaded()
+        XCTAssertEqual(vm.selectedTeamReport?.totalRecruited, 25)
+        XCTAssertGreaterThan(vm.lastDashboardPerfMeasurement?.secondaryWaitMs ?? 0, 0)
+        XCTAssertTrue(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/reporting/team-report") }))
+        XCTAssertTrue(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/admin/catalog/teams") }))
+
+        // 3. Filtering period while back on `.overview`: Phase 1 finishes with balance KPIs (25) IMMEDIATELY before Phase 2 finishes
+        MockURLProtocol.resetRecordedUrls()
+        vm.selectDashboardSubTab(.overview)
+        vm.filterStartDate = "2026-12-01"
+        vm.filterEndDate = "2026-12-02"
+        await vm.loadDashboardData(force: true)
+        XCTAssertFalse(vm.isLoadingDashboard)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 25)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.workingCount, 20)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leftCount, 5)
+
+        await vm.awaitDashboardSecondaryTasksForTesting()
+        XCTAssertEqual(vm.generalOverviewSnapshot?.activeHiringDays, 2)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.peakDailyCount, 15)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.first?.display, "CTV")
+    }
+
+    @MainActor
+    func testScopedDashboardInMemoryCacheEntryIdDedupeAndSessionWipe() async throws {
+        var fetchWorkersCalls = 0
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let path = url.path
+            if path == "/api/reporting/overview" {
+                return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false,"error":"NOT_FOUND"}"#)
+            }
+            if path == "/api/direct-entry/workers" {
+                fetchWorkersCalls += 1
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")
+                df.dateFormat = "yyyy-MM-dd"
+                let todayIso = df.string(from: Date())
+                // Deliberately two distinct workers (`entry-1`, `entry-2`) sharing the same fallback `ma_nld` ("SHARED_CODE"),
+                // plus `hrp_ctv` provider_type to verify entry_id dedupe and CTV classification.
+                let body = """
+                {
+                  "ok": true,
+                  "items": [
+                    {
+                      "entry_id": "entry-uuid-1",
+                      "ma_nld": "SHARED_CODE",
+                      "ho_ten": "CTV Worker",
+                      "du_an": "Dự án Alpha",
+                      "nguoi_tuyen": "Leader A",
+                      "ngay_vao_lam": "\(todayIso)",
+                      "employment_status_code": "ON",
+                      "nganh_nghe": "Thời vụ",
+                      "provider_type": "hrp_ctv",
+                      "collaborator_id": "ctv-001",
+                      "team_id": "team_1",
+                      "team_display": "Nhóm 1"
+                    },
+                    {
+                      "entry_id": "entry-uuid-2",
+                      "ma_nld": "SHARED_CODE",
+                      "ho_ten": "Old Direct Worker",
+                      "du_an": "Dự án Alpha",
+                      "nguoi_tuyen": "Leader A",
+                      "ngay_vao_lam": "2020-01-10",
+                      "employment_status_code": "OFF",
+                      "nganh_nghe": "Chính thức",
+                      "provider_type": "hrp_direct",
+                      "team_id": "team_1",
+                      "team_display": "Nhóm 1"
+                    }
+                  ],
+                  "total": 2,
+                  "page": 1,
+                  "total_pages": 1,
+                  "has_more": false
+                }
+                """
+                return Self.makeJsonResponse(req, statusCode: 200, json: body)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+        }
+        defer { MockURLProtocol.resetRecordedUrls() }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "dash.perf.scoped")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "scoped-perf-1",
+            username: "leader.scoped",
+            fullName: "Leader Scoped",
+            permissions: ["entry_read"],
+            allowedWorkerTabs: ["team", "recruited"],
+            scopes: [
+                ActorScopeGrant(kind: "team", reference: "team_1"),
+                ActorScopeGrant(kind: "recruited", reference: nil)
+            ]
+        )
+        vm.isAuthenticated = true
+        vm.applyDatePreset(.all, reload: false)
+
+        // 1. Initial load: dedupes strictly by explicit `entry_id` (both workers kept despite shared ma_nld) + separates CTV
+        await vm.loadDashboardData(force: true)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 2)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.display).sorted(), ["CTV", "Nội bộ HRP"])
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.source, "scoped_workers")
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.pagesLoaded, 2)
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.hitPageCap, false)
+        let networkCallsAfterFirstLoad = fetchWorkersCalls
+        XCTAssertEqual(networkCallsAfterFirstLoad, 2) // 1 page for team + 1 page for recruited
+
+        // 2. Switching date preset `.thisMonth` MUST hit in-memory cache: ZERO HTTP requests!
+        MockURLProtocol.resetRecordedUrls()
+        vm.applyDatePreset(.thisMonth, reload: false)
+        await vm.loadDashboardData(force: true, invalidateScopedCache: false)
+        XCTAssertEqual(fetchWorkersCalls, networkCallsAfterFirstLoad, "Preset change must use in-memory cache with 0 fetchWorkers calls")
+        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty, "Overview probe must also be skipped when host marked unavailable")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 1)
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.source, "scoped_cache")
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.httpRequestCount, 0)
+
+        // 3. Logout wipes in-memory cache completely; logging back in re-fetches from server
+        await vm.performLogout()
+        XCTAssertNil(vm.lastDashboardPerfMeasurement)
+        vm.onAuthenticatedSessionEstablished(user: MiniBiUser(
+            id: "scoped-perf-1",
+            username: "leader.scoped",
+            fullName: "Leader Scoped",
+            permissions: ["entry_read"],
+            allowedWorkerTabs: ["team", "recruited"],
+            scopes: [
+                ActorScopeGrant(kind: "team", reference: "team_1"),
+                ActorScopeGrant(kind: "recruited", reference: nil)
+            ]
+        ))
+        await vm.loadDashboardData(force: true)
+        XCTAssertGreaterThan(fetchWorkersCalls, networkCallsAfterFirstLoad)
+    }
+
+    @MainActor
+    func testReportingOverviewApiContractEmptyStateForbidden403AndFallback404() async throws {
+        var scenario = "valid"
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/reporting/overview" {
+                switch scenario {
+                case "valid":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "data": {
+                            "meta": {
+                              "as_of_date": "2026-11-25",
+                              "from_date": "2026-11-01",
+                              "to_date": "2026-11-25",
+                              "is_period_filtered": true,
+                              "provider": "all",
+                              "audience_kind": "team",
+                              "granted_scopes": ["team", "managed", "recruited"]
+                            },
+                            "kpi": {
+                              "hired_in_period_count": 20,
+                              "scope_counts": {
+                                "all": null,
+                                "team": 14,
+                                "managed": 10,
+                                "recruited": 8
+                              },
+                              "eligible_episode_total": 48,
+                              "working_count": 36,
+                              "waiting_count": 4,
+                              "left_count": 8,
+                              "unknown_count": 0,
+                              "future_episode_count": 2,
+                              "working_rate_pct": 75.0,
+                              "retention_7d": {
+                                "checkpoint_days": 7,
+                                "cohort_episode_total": 42,
+                                "matured_count": 35,
+                                "immature_count": 7,
+                                "retained_count": 28,
+                                "exited_count": 7,
+                                "rate_pct": 80.0
+                              }
+                            },
+                            "period_balance": {
+                              "applicable": true,
+                              "reason": null,
+                              "from_date": "2026-11-01",
+                              "to_date": "2026-11-25",
+                              "opening_as_of_date": "2026-10-31",
+                              "closing_as_of_date": "2026-11-25",
+                              "opening_eligible_total": 28,
+                              "new_episode_total": 20,
+                              "transition_inflow_total": 6,
+                              "transition_outflow_total": 6,
+                              "net_eligible_change": 20,
+                              "closing_eligible_total": 48,
+                              "by_status": {
+                                "on": {
+                                  "opening_count": 22,
+                                  "new_episode_inflow_count": 14,
+                                  "transition_inflow_count": 3,
+                                  "outflow_count": 3,
+                                  "net_change": 14,
+                                  "closing_count": 36
+                                },
+                                "unconfirmed": {
+                                  "opening_count": 1,
+                                  "new_episode_inflow_count": 6,
+                                  "transition_inflow_count": 0,
+                                  "outflow_count": 3,
+                                  "net_change": 3,
+                                  "closing_count": 4
+                                },
+                                "off": {
+                                  "opening_count": 5,
+                                  "new_episode_inflow_count": 0,
+                                  "transition_inflow_count": 3,
+                                  "outflow_count": 0,
+                                  "net_change": 3,
+                                  "closing_count": 8
+                                },
+                                "unknown": {
+                                  "opening_count": 0,
+                                  "new_episode_inflow_count": 0,
+                                  "transition_inflow_count": 0,
+                                  "outflow_count": 0,
+                                  "net_change": 0,
+                                  "closing_count": 0
+                                }
+                              }
+                            },
+                            "hiring_pace": {
+                              "total_hired": 20,
+                              "period_days": 25,
+                              "active_days_count": 4,
+                              "avg_daily_count": 0.8,
+                              "peak_daily_count": 7,
+                              "peak_date": "2026-11-08",
+                              "daily_series": [
+                                { "date": "2026-11-03", "count": 4 },
+                                { "date": "2026-11-08", "count": 7 },
+                                { "date": "2026-11-15", "count": 5 },
+                                { "date": "2026-11-21", "count": 4 }
+                              ]
+                            },
+                            "breakdowns": {
+                              "by_channel": [
+                                { "key": "hrp_direct", "display": "HRP Trực tiếp", "count": 10, "share_pct": 50.0 },
+                                { "key": "hrp_ctv", "display": "HRP CTV", "count": 6, "share_pct": 30.0 },
+                                { "key": "vendor", "display": "Vendor", "count": 4, "share_pct": 20.0 }
+                              ],
+                              "by_project": [
+                                { "project_id": "PRJ_ALPHA", "key": "prj_alpha", "display": "Dự án Alpha", "count": 12, "share_pct": 60.0 },
+                                { "project_id": "PRJ_BETA", "key": "prj_beta", "display": "Dự án Beta", "count": 8, "share_pct": 40.0 }
+                              ],
+                              "by_team": [
+                                {
+                                  "team_id": "10000000-0000-4000-8000-000000000011",
+                                  "key": "team_tuyen_dung_1",
+                                  "display": "Nhóm Tuyển dụng 1",
+                                  "active": true,
+                                  "count": 14,
+                                  "share_pct": 70.0
+                                },
+                                {
+                                  "team_id": null,
+                                  "key": "unknown",
+                                  "display": "Chưa phân nhóm / Không xác định",
+                                  "active": null,
+                                  "count": 6,
+                                  "share_pct": 30.0
+                                }
+                              ],
+                              "by_recruiter": [
+                                {
+                                  "recruiter_id": "20000000-0000-4000-8000-000000000021",
+                                  "key": "nguyen_van_a",
+                                  "display": "Nguyễn Văn A",
+                                  "count": 12,
+                                  "share_pct": 60.0
+                                },
+                                {
+                                  "recruiter_id": "20000000-0000-4000-8000-000000000022",
+                                  "key": "tran_thi_b",
+                                  "display": "Trần Thị B",
+                                  "count": 8,
+                                  "share_pct": 40.0
+                                }
+                              ],
+                              "by_employment": [
+                                { "key": "thời vụ", "display": "Thời vụ", "count": 14, "share_pct": 70.0 },
+                                { "key": "chính thức", "display": "Chính thức", "count": 6, "share_pct": 30.0 }
+                              ]
+                            }
+                          }
+                        }
+                        """
+                    )
+                case "all_time_ungranted_fallback":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "data": {
+                            "meta": {
+                              "as_of_date": "2026-11-25",
+                              "from_date": null,
+                              "to_date": null,
+                              "is_period_filtered": false,
+                              "provider": "all",
+                              "audience_kind": "own",
+                              "granted_scopes": ["recruited"]
+                            },
+                            "kpi": {
+                              "hired_in_period_count": 12,
+                              "scope_counts": {
+                                "all": null,
+                                "team": null,
+                                "managed": null,
+                                "recruited": 12
+                              },
+                              "eligible_episode_total": 12,
+                              "working_count": 10,
+                              "waiting_count": 1,
+                              "left_count": 1,
+                              "working_rate_pct": 83.3,
+                              "retention_7d": {
+                                "checkpoint_days": 7,
+                                "cohort_episode_total": 10,
+                                "matured_count": 0,
+                                "immature_count": 10,
+                                "retained_count": 0,
+                                "exited_count": 0,
+                                "rate_pct": null
+                              }
+                            },
+                            "period_balance": {
+                              "applicable": false,
+                              "reason": "all_time",
+                              "from_date": null,
+                              "to_date": null
+                            },
+                            "hiring_pace": {
+                              "total_hired": 12,
+                              "period_days": null,
+                              "active_days_count": 2,
+                              "avg_daily_count": null,
+                              "peak_daily_count": 8,
+                              "peak_date": "2026-11-10",
+                              "daily_series": []
+                            },
+                            "breakdowns": {
+                              "by_channel": [],
+                              "by_project": [
+                                {"project_id": "UNKNOWN", "key": "unknown", "display": "Chưa phân dự án", "count": 10, "share_pct": 83.3},
+                                {"project_id": "P2", "key": "p2", "display": "Dự án 2", "count": 2, "share_pct": 16.7}
+                              ],
+                              "by_team": [],
+                              "by_recruiter": [],
+                              "by_employment": []
+                            }
+                          }
+                        }
+                        """
+                    )
+                case "empty":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "data": {
+                            "meta": {
+                              "as_of_date": "2026-11-25",
+                              "from_date": null,
+                              "to_date": null,
+                              "is_period_filtered": false,
+                              "provider": "all",
+                              "audience_kind": "own",
+                              "granted_scopes": ["recruited"]
+                            },
+                            "kpi": {
+                              "hired_in_period_count": 0,
+                              "scope_counts": {
+                                "all": null,
+                                "team": null,
+                                "managed": null,
+                                "recruited": 0
+                              },
+                              "eligible_episode_total": 0,
+                              "working_count": 0,
+                              "waiting_count": 0,
+                              "left_count": 0,
+                              "working_rate_pct": null,
+                              "retention_7d": {
+                                "checkpoint_days": 7,
+                                "cohort_episode_total": 0,
+                                "matured_count": 0,
+                                "immature_count": 0,
+                                "retained_count": 0,
+                                "exited_count": 0,
+                                "rate_pct": null
+                              }
+                            },
+                            "period_balance": {
+                              "applicable": false,
+                              "reason": "all_time",
+                              "from_date": null,
+                              "to_date": null
+                            },
+                            "hiring_pace": {
+                              "total_hired": 0,
+                              "period_days": null,
+                              "active_days_count": 0,
+                              "avg_daily_count": null,
+                              "peak_daily_count": 0,
+                              "peak_date": null,
+                              "daily_series": []
+                            },
+                            "breakdowns": {
+                              "by_channel": [],
+                              "by_project": [],
+                              "by_team": [],
+                              "by_recruiter": [],
+                              "by_employment": []
+                            }
+                          }
+                        }
+                        """
+                    )
+                case "forbidden":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 403,
+                        json: #"{"ok":false,"code":"REPORTING_OVERVIEW_DENIED","error":"Quyền báo cáo đã bị thu hồi"}"#
+                    )
+                default:
+                    return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false,"error":"NOT_FOUND"}"#)
+                }
+            }
+            if path == "/api/direct-entry/workers" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[],"total":0,"has_more":false}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+        }
+        defer { MockURLProtocol.resetRecordedUrls() }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "dash.perf.overview.seam")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "overview-user-1",
+            username: "leader.overview",
+            fullName: "Leader Overview",
+            permissions: ["entry_read"],
+            allowedWorkerTabs: ["team", "managed", "recruited"],
+            scopes: [ActorScopeGrant(kind: "team", reference: "team_1")]
+        )
+        vm.isAuthenticated = true
+
+        // 1. Verbatim BI PR #72 fixture (period filtered)
+        scenario = "valid"
+        vm.filterStartDate = "2026-11-01"
+        vm.filterEndDate = "2026-11-25"
+        await vm.loadDashboardData(force: true, invalidateScopedCache: true)
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.source, "overview_api")
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.httpRequestCount, 1)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.asOfDate, "2026-11-25")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodFromDate, "2026-11-01")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodToDate, "2026-11-25")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.isPeriodFiltered, true)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.providerFilter, "all")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.audienceKind, "team")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.allowedScopes, ["team", "managed", "recruited"])
+        XCTAssertNil(vm.generalOverviewSnapshot?.dedupeKey)
+        XCTAssertTrue(vm.canViewTeamReport)
+
+        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 48)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.hiredInPeriodCount, 20)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.workingCount, 36)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.waitingCount, 4)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leftCount, 8)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.workingRatePct, 75.0)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.retention7dPct, 80.0)
+        XCTAssertNil(vm.generalOverviewSnapshot?.allScopeTotal)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.teamTotal, 14)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.managedTotal, 10)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 8)
+
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodNewEpisodes, 20)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodOnInflow, 17)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodOffInflow, 3)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.periodNetOnChange, 14)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.closingTotalProfiles, 48)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.closingWorkingCount, 36)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.closingWaitingCount, 4)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.closingLeftCount, 8)
+
+        XCTAssertEqual(vm.generalOverviewSnapshot?.activeHiringDays, 4)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.avgPerActiveDay, 0.8)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.peakDailyCount, 7)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.peakDateIso, "2026-11-08")
+
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.key), ["hrp_direct", "hrp_ctv", "vendor"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.display), ["HRP Trực tiếp", "HRP CTV", "Vendor"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.count), [10, 6, 4])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProvider.map(\.sharePct), [50.0, 30.0, 20.0])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byProject.map(\.key), ["prj_alpha", "prj_beta"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.key, "prj_alpha")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.display, "Dự án Alpha")
+        XCTAssertEqual(vm.generalOverviewSnapshot?.byRecruiter.map(\.display), ["Nguyễn Văn A", "Trần Thị B"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.bySecondaryGroup.map(\.display), ["Thời vụ", "Chính thức"])
+        XCTAssertEqual(vm.generalOverviewSnapshot?.bySecondaryGroup.map(\.sharePct), [70.0, 30.0])
+        XCTAssertEqual(vm.teamScopeOptions.map(\.display), ["Nhóm Tuyển dụng 1", "Chưa phân nhóm / Không xác định"])
+        XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/direct-entry/workers") }))
+
+        // 2a. ALL_TIME mode MUST NOT send `range=all`, period_balance.applicable=false yields nil period metrics, ungranted scopes stay nil, leadingProject skips "unknown"
+        scenario = "all_time_ungranted_fallback"
+        MockURLProtocol.resetRecordedUrls()
+        vm.filterStartDate = ""
+        vm.filterEndDate = ""
+        await vm.loadDashboardData(force: true, invalidateScopedCache: true)
+        let allTimeOverviewUrls = MockURLProtocol.recordedUrls().filter { $0.contains("/api/reporting/overview") }
+        XCTAssertEqual(allTimeOverviewUrls.count, 1)
+        XCTAssertFalse(allTimeOverviewUrls.contains(where: { $0.contains("range=") }))
+        XCTAssertEqual(vm.dashboardErrorMessage, "")
+        XCTAssertFalse(vm.canViewTeamReport)
+        XCTAssertNil(vm.generalOverviewSnapshot?.periodNewEpisodes)
+        XCTAssertNil(vm.generalOverviewSnapshot?.periodOnInflow)
+        XCTAssertNil(vm.generalOverviewSnapshot?.periodOffInflow)
+        XCTAssertNil(vm.generalOverviewSnapshot?.periodNetOnChange)
+        XCTAssertNil(vm.generalOverviewSnapshot?.closingTotalProfiles)
+        XCTAssertNil(vm.generalOverviewSnapshot?.closingWorkingCount)
+        XCTAssertNil(vm.generalOverviewSnapshot?.closingWaitingCount)
+        XCTAssertNil(vm.generalOverviewSnapshot?.closingLeftCount)
+        XCTAssertNil(vm.generalOverviewSnapshot?.retention7dPct)
+        XCTAssertNil(vm.generalOverviewSnapshot?.allScopeTotal)
+        XCTAssertNil(vm.generalOverviewSnapshot?.teamTotal)
+        XCTAssertNil(vm.generalOverviewSnapshot?.managedTotal)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 12)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.leadingProject?.key, "p2")
+
+        // 2b. Empty 200 overview returns valid zero-count snapshot with empty breakdowns
+        scenario = "empty"
+        await vm.loadDashboardData(force: true, invalidateScopedCache: true)
+        XCTAssertEqual(vm.dashboardErrorMessage, "")
+        XCTAssertFalse(vm.canViewTeamReport)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.totalProfiles, 0)
+        XCTAssertNil(vm.generalOverviewSnapshot?.workingRatePct)
+        XCTAssertNil(vm.generalOverviewSnapshot?.teamTotal)
+        XCTAssertNil(vm.generalOverviewSnapshot?.managedTotal)
+        XCTAssertEqual(vm.generalOverviewSnapshot?.recruitedTotal, 0)
+        XCTAssertNil(vm.generalOverviewSnapshot?.leadingProject)
+        XCTAssertTrue(vm.generalOverviewSnapshot?.byProvider.isEmpty == true)
+
+        // 3. 403 Forbidden fails CLOSED (does NOT fall back to /api/direct-entry/workers or workforce-deep)
+        scenario = "forbidden"
+        MockURLProtocol.resetRecordedUrls()
+        await vm.loadDashboardData(force: true, invalidateScopedCache: true)
+        XCTAssertNil(vm.generalOverviewSnapshot)
+        XCTAssertFalse(vm.canViewTeamReport)
+        XCTAssertFalse(vm.dashboardErrorMessage.isEmpty)
+        XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/direct-entry/workers") }))
+        XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/reporting/workforce-deep") }))
+
+        // 4. 404 Not Available cleanly falls back to scoped workers flow
+        scenario = "404"
+        MockURLProtocol.resetRecordedUrls()
+        await vm.loadDashboardData(force: true, invalidateScopedCache: true)
+        XCTAssertEqual(vm.dashboardErrorMessage, "")
+        XCTAssertEqual(vm.lastDashboardPerfMeasurement?.source, "scoped_workers")
+        XCTAssertTrue(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/direct-entry/workers") }))
+    }
+
+    func testUatEnvironmentResolvesBiHrpVietnamVnHost() {
+        let uatEnv = AppEnvironmentConfig.fromInfoDictionary(
+            [
+                "DEFAULT_SERVER_HOST": "bi.hrpvietnam.vn",
+                "APP_DISPLAY_NAME": "HRP BI UAT",
+                "BRAND_BADGE_LABEL": "UAT",
+                "CFBundleShortVersionString": "1.1.3",
+                "CFBundleVersion": "184"
+            ],
+            bundleIdentifier: "com.aistudio.minibi.hrpbia",
+            compiledStaging: false,
+            uatDiagnosticsCompiled: true
+        )
+        XCTAssertEqual(uatEnv.defaultBaseUrl, "https://bi.hrpvietnam.vn")
+        XCTAssertEqual(uatEnv.appBrandBadgeText, "UAT")
+        XCTAssertTrue(uatEnv.enforceHttps)
+
+        let prodEnv = AppEnvironmentConfig.fromInfoDictionary(
+            [
+                "DEFAULT_SERVER_HOST": "bi.hrpartner.vn",
+                "APP_DISPLAY_NAME": "HRP BI",
+                "BRAND_BADGE_LABEL": "BI",
+                "CFBundleShortVersionString": "1.1.3",
+                "CFBundleVersion": "184"
+            ],
+            bundleIdentifier: "com.aistudio.minibi.hrpbia",
+            compiledStaging: false,
+            uatDiagnosticsCompiled: false
+        )
+        XCTAssertEqual(prodEnv.defaultBaseUrl, "https://bi.hrpartner.vn")
+        XCTAssertEqual(prodEnv.variant, .release)
     }
 }

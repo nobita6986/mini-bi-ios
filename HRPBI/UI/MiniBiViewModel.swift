@@ -1,8 +1,15 @@
 import Foundation
 import Combine
+#if DEBUG || UAT_DIAGNOSTICS
+import os
+#endif
 
 // MARK: - Root ViewModel (Single Source of Truth for App State)
 // Mirrors Android's `ui/MiniBiViewModel.kt` 100%
+
+#if DEBUG || UAT_DIAGNOSTICS
+private let dashboardPerfLogger = Logger(subsystem: "com.aistudio.minibi", category: "DashboardPerf")
+#endif
 
 @MainActor
 public final class MiniBiViewModel: ObservableObject {
@@ -146,6 +153,7 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var selectedCccdReviewItem: CccdReviewItem?
     @Published public var isLoadingCccdReview: Bool = false
     @Published public private(set) var hasLoadedDashboardInSession: Bool = false
+    @Published public private(set) var lastDashboardPerfMeasurement: DashboardPerfMeasurement? = nil
 
     // MARK: - Direct Entry ("Cấp mới") State — Preserved Across Menu/Tab Switches!
     @Published public var newWorkerDraftRows: [NewWorkerEntryDraft] = [NewWorkerEntryDraft()]
@@ -576,13 +584,17 @@ public final class MiniBiViewModel: ObservableObject {
         self.taskReminders = taskReminderManager.reconcileExpiredOnceReminders()
 
         let bundleEnv = AppEnvironmentConfig.current
+        #if UAT_DIAGNOSTICS
+        let resolvedEnv = bundleEnv
+        #else
         let resolvedEnv = AppEnvironmentConfig.forVariant(
             .release,
             marketingVersion: bundleEnv.marketingVersion,
             buildNumber: bundleEnv.buildNumber
         )
+        #endif
         self.environmentConfig = resolvedEnv
-        self.repository.setSelectedEnvironmentVariant(.release)
+        self.repository.setSelectedEnvironmentVariant(resolvedEnv.variant)
         self.repository.httpClient.setBaseUrl(resolvedEnv.defaultBaseUrl)
 
         self.selectedTheme = MiniBiThemes.byId(repository.getSelectedThemeId())
@@ -1139,6 +1151,12 @@ public final class MiniBiViewModel: ObservableObject {
     public func selectEnvironmentVariant(_ variant: AppEnvironmentVariant) {
         sessionGeneration &+= 1
         cancelAllSessionTasks()
+        dashboardSecondaryTask?.cancel()
+        dashboardSecondaryTask = nil
+        loadedTeamReportSignature = nil
+        lastDashboardPerfMeasurement = nil
+        let workReportsSvc = self.workReportsService
+        Task { await workReportsSvc.clearReportingCaches() }
         resetPartnerFinanceState()
         let currentEnv = AppEnvironmentConfig.current
         let nextEnv = AppEnvironmentConfig.forVariant(
@@ -1339,6 +1357,12 @@ public final class MiniBiViewModel: ObservableObject {
 
     private func resetSessionScopedState(clearDraftRows: Bool) {
         cancelAllSessionTasks()
+        dashboardSecondaryTask?.cancel()
+        dashboardSecondaryTask = nil
+        loadedTeamReportSignature = nil
+        lastDashboardPerfMeasurement = nil
+        let workReportsSvc = self.workReportsService
+        Task { await workReportsSvc.clearReportingCaches() }
         salaryAdvanceContextLoadedGeneration = nil
         dashboardLoadGeneration &+= 1
         initialAttendanceLoadedGeneration = nil
@@ -1465,6 +1489,12 @@ public final class MiniBiViewModel: ObservableObject {
             resetSessionScopedState(clearDraftRows: previousUserId != nil)
         } else {
             cancelAllSessionTasks()
+            dashboardSecondaryTask?.cancel()
+            dashboardSecondaryTask = nil
+            loadedTeamReportSignature = nil
+            lastDashboardPerfMeasurement = nil
+            let workReportsSvc = self.workReportsService
+            Task { await workReportsSvc.clearReportingCaches() }
             salaryAdvanceContextLoadedGeneration = nil
             initialAttendanceLoadedGeneration = nil
             hasLoadedAttendanceHistoryInSession = false
@@ -1646,6 +1676,7 @@ public final class MiniBiViewModel: ObservableObject {
         quickApplyApplicantPhone = ""
         publicJobsError = nil
         resetSessionScopedState(clearDraftRows: true)
+        await workReportsService.clearReportingCaches()
         syncBulletinAppBadge()
         await repository.logout()
         timeAnchorManager.clearAnchor()
@@ -1783,6 +1814,44 @@ public final class MiniBiViewModel: ObservableObject {
     // MARK: - Dashboard & CCCD Review Actions
 
     private var dashboardReloadTask: Task<Void, Never>?
+    private var dashboardSecondaryTask: Task<Void, Never>?
+    private var loadedTeamReportSignature: String? = nil
+
+    public func awaitDashboardSecondaryTasksForTesting() async {
+        await dashboardSecondaryTask?.value
+    }
+
+    public func selectDashboardSubTab(_ tab: DashboardSubTab) {
+        selectedDashboardSubTab = tab
+        if tab == .teamReport {
+            Task { @MainActor [weak self] in
+                await self?.ensureSelectedTeamReportLoaded()
+            }
+        }
+    }
+
+    public func ensureSelectedTeamReportLoaded() async {
+        guard isAuthenticated,
+              canViewTeamReport,
+              currentUser?.hasScopeKind("all") == true,
+              let bucketKey = selectedTeamBucketKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bucketKey.isEmpty,
+              !isLoadingTeamReport,
+              let token = captureSessionToken() else {
+            return
+        }
+        let sig = "\(bucketKey.lowercased())|\(filterStartDate)|\(filterEndDate)"
+        if loadedTeamReportSignature == sig && selectedTeamReport != nil {
+            return
+        }
+        await performLoadTeamReport(
+            bucketKey: bucketKey,
+            startDate: filterStartDate,
+            endDate: filterEndDate,
+            token: token,
+            loadGen: dashboardLoadGeneration
+        )
+    }
 
     public func normalizeSelectedDashboardSubTab() {
         if !DashboardSubTab.primaryTabs.contains(selectedDashboardSubTab) {
@@ -1792,6 +1861,9 @@ public final class MiniBiViewModel: ObservableObject {
 
     public func resetDashboardDisplayForFilterChange() {
         dashboardLoadGeneration &+= 1
+        dashboardSecondaryTask?.cancel()
+        dashboardSecondaryTask = nil
+        loadedTeamReportSignature = nil
         hasLoadedDashboardInSession = false
         if let currentSelected = selectedTeamBucketKey, !currentSelected.isEmpty {
             lastSelectedTeamBucketKey = currentSelected
@@ -1891,21 +1963,55 @@ public final class MiniBiViewModel: ObservableObject {
             dashboardReloadTask?.cancel()
             cancelInFlightTasksWithPrefix("dashboard:")
             dashboardReloadTask = Task { [weak self] in
-                await self?.loadDashboardData(includeCccdTabs: false, force: true)
+                await self?.loadDashboardData(includeCccdTabs: false, force: true, invalidateScopedCache: false)
             }
         }
     }
 
-    public func loadDashboardData(includeCccdTabs: Bool = false, force: Bool = false) async {
+    private func recordDashboardPerfMeasurement(_ measurement: DashboardPerfMeasurement) {
+        lastDashboardPerfMeasurement = measurement
+        #if DEBUG || UAT_DIAGNOSTICS
+        dashboardPerfLogger.debug(
+            "dashboard_perf scenario=\(measurement.scenario, privacy: .public) scope=\(measurement.audienceKind, privacy: .public) source=\(measurement.source, privacy: .public) preset=\(measurement.datePreset, privacy: .public) req=\(measurement.httpRequestCount) pages=\(measurement.pagesLoaded) cap=\(measurement.hitPageCap) primary_ms=\(measurement.primaryReadyMs) secondary_ms=\(measurement.secondaryWaitMs)"
+        )
+        #endif
+    }
+
+    private func appendSecondaryDashboardPerf(additionalRequests: Int, additionalWaitMs: Int) {
+        guard let current = lastDashboardPerfMeasurement else { return }
+        let updated = DashboardPerfMeasurement(
+            scenario: current.scenario,
+            audienceKind: current.audienceKind,
+            source: current.source,
+            datePreset: current.datePreset,
+            httpRequestCount: current.httpRequestCount + max(0, additionalRequests),
+            pagesLoaded: current.pagesLoaded,
+            hitPageCap: current.hitPageCap,
+            primaryReadyMs: current.primaryReadyMs,
+            secondaryWaitMs: current.secondaryWaitMs + max(0, additionalWaitMs),
+            recordedAtIso: current.recordedAtIso
+        )
+        recordDashboardPerfMeasurement(updated)
+    }
+
+    public func loadDashboardData(
+        includeCccdTabs: Bool = false,
+        force: Bool = false,
+        invalidateScopedCache: Bool = false
+    ) async {
         guard captureSessionToken() != nil else { return }
         normalizeSelectedDashboardSubTab()
         let targetScope = dashboardScope
         let targetStart = filterStartDate
         let targetEnd = filterEndDate
+        let targetPreset = selectedDatePreset.rawValue
         let dedupeKey = "dashboard:\(targetScope):\(targetStart):\(targetEnd)"
 
         await runDeduplicatedSessionTask(key: dedupeKey, force: force) { [weak self] token in
             guard let self, self.isSessionValid(token) else { return }
+            self.dashboardSecondaryTask?.cancel()
+            self.dashboardSecondaryTask = nil
+            self.loadedTeamReportSignature = nil
             self.dashboardLoadGeneration &+= 1
             let loadGen = self.dashboardLoadGeneration
             self.isLoadingDashboard = true
@@ -1917,7 +2023,113 @@ public final class MiniBiViewModel: ObservableObject {
                 }
             }
 
+            if invalidateScopedCache {
+                await self.workReportsService.clearReportingCaches()
+            }
+
+            let perfStart = Date()
+            let nowIso = ISO8601DateFormatter().string(from: perfStart)
+            let scenarioLabel = (!targetStart.isEmpty || !targetEnd.isEmpty) ? "period_filter" : "open"
+            var totalHttpRequests = 0
+
+            // 1. Unified Scoped Overview API seam (automatically falls back on 404 / not-deployed)
+            let overviewProbe = await self.workReportsService.fetchOverviewAggregation(
+                startDate: targetStart,
+                endDate: targetEnd
+            )
+            if overviewProbe.didSendRequest {
+                totalHttpRequests += 1
+            }
+
+            guard !Task.isCancelled,
+                  self.isSessionValid(token),
+                  self.dashboardLoadGeneration == loadGen,
+                  self.dashboardScope == targetScope,
+                  self.filterStartDate == targetStart,
+                  self.filterEndDate == targetEnd else {
+                return
+            }
+
             let user = self.currentUser
+            switch overviewProbe.outcome {
+            case .loaded(let snapshot, let teamOptions, let canViewTeam, let legacyOverview, let legacyTeamReport, _):
+                self.canViewTeamReport = canViewTeam
+                self.scopedTeamReportsByKey = [:]
+                self.generalOverviewSnapshot = snapshot
+                self.teamScopeOptions = teamOptions
+                self.generalOverview = legacyOverview
+                self.teamReport = legacyTeamReport
+
+                let defaultTeamKey = canViewTeam
+                    ? Self.selectDefaultTeamBucketKey(
+                        from: teamOptions,
+                        preferredKey: self.lastSelectedTeamBucketKey ?? self.selectedTeamBucketKey
+                    )
+                    : nil
+                self.selectedTeamBucketKey = defaultTeamKey
+                if let defaultTeamKey {
+                    self.lastSelectedTeamBucketKey = defaultTeamKey
+                } else {
+                    self.selectedTeamReport = nil
+                }
+
+                self.hasLoadedDashboardInSession = true
+                self.isLoadingDashboard = false
+                let primaryMs = max(0, Int(Date().timeIntervalSince(perfStart) * 1000))
+                self.recordDashboardPerfMeasurement(
+                    DashboardPerfMeasurement(
+                        scenario: scenarioLabel,
+                        audienceKind: snapshot.audienceKind,
+                        source: "overview_api",
+                        datePreset: targetPreset,
+                        httpRequestCount: totalHttpRequests,
+                        pagesLoaded: 0,
+                        hitPageCap: false,
+                        primaryReadyMs: primaryMs,
+                        secondaryWaitMs: 0,
+                        recordedAtIso: nowIso
+                    )
+                )
+
+                if self.selectedDashboardSubTab == .teamReport,
+                   canViewTeam,
+                   user?.hasScopeKind("all") == true,
+                   let defaultTeamKey, !defaultTeamKey.isEmpty {
+                    await self.performLoadTeamReport(
+                        bucketKey: defaultTeamKey,
+                        startDate: targetStart,
+                        endDate: targetEnd,
+                        token: token,
+                        loadGen: loadGen
+                    )
+                }
+                return
+
+            case .forbidden(let message, _):
+                // Fail-closed: 403 must never silently fall back to legacy worker scraping
+                self.canViewTeamReport = false
+                self.generalOverviewSnapshot = nil
+                self.teamScopeOptions = []
+                self.selectedTeamBucketKey = nil
+                self.selectedTeamReport = nil
+                self.scopedTeamReportsByKey = [:]
+                self.generalOverview = GeneralOverviewData()
+                self.teamReport = TeamReportData()
+                self.dashboardErrorMessage = message
+                self.hasLoadedDashboardInSession = false
+                self.isLoadingDashboard = false
+                return
+
+            case .failure(let message, _, _):
+                self.dashboardErrorMessage = message
+                self.isLoadingDashboard = false
+                return
+
+            case .notAvailable:
+                break
+            }
+
+            // 2. Fallback to existing BI APIs (non-blocking Phase 1 -> lazy Phase 2 & lazy team-report)
             let canLoadWorkforceDeep = user?.hasScopeKind("all") == true
                 && (user?.hasCapability("entry_admin") == true || user?.hasCapability("report_analytics_view") == true)
             var shouldLoadScopedFallback = !canLoadWorkforceDeep
@@ -1925,10 +2137,12 @@ public final class MiniBiViewModel: ObservableObject {
             if canLoadWorkforceDeep {
                 self.canViewTeamReport = true
                 self.scopedTeamReportsByKey = [:]
+                totalHttpRequests += 1
                 let deepRes = await self.workReportsService.fetchWorkforceDeepDashboard(
                     startDate: targetStart,
                     endDate: targetEnd,
-                    canManageTeamCatalog: self.canCurrentUserManageTeamCatalog
+                    canManageTeamCatalog: self.canCurrentUserManageTeamCatalog,
+                    includePeriodAggregation: false
                 )
 
                 guard !Task.isCancelled,
@@ -1956,8 +2170,72 @@ public final class MiniBiViewModel: ObservableObject {
                         preferredKey: self.lastSelectedTeamBucketKey ?? self.selectedTeamBucketKey
                     )
                     self.selectedTeamBucketKey = defaultTeamKey
-                    if let defaultTeamKey, !defaultTeamKey.isEmpty {
+                    if let defaultTeamKey {
                         self.lastSelectedTeamBucketKey = defaultTeamKey
+                    } else {
+                        self.selectedTeamReport = nil
+                    }
+
+                    self.hasLoadedDashboardInSession = true
+                    self.isLoadingDashboard = false
+
+                    let primaryMs = max(0, Int(Date().timeIntervalSince(perfStart) * 1000))
+                    self.recordDashboardPerfMeasurement(
+                        DashboardPerfMeasurement(
+                            scenario: scenarioLabel,
+                            audienceKind: "all",
+                            source: "workforce_deep",
+                            datePreset: targetPreset,
+                            httpRequestCount: totalHttpRequests,
+                            pagesLoaded: 0,
+                            hitPageCap: false,
+                            primaryReadyMs: primaryMs,
+                            secondaryWaitMs: 0,
+                            recordedAtIso: nowIso
+                        )
+                    )
+
+                    let needsPeriodEnrich = !targetStart.isEmpty || !targetEnd.isEmpty
+                    if needsPeriodEnrich {
+                        let baseSnapshot = data.snapshot
+                        let baseTeamOptions = data.teamOptions
+                        let rawTeamBuckets = data.rawTeamBuckets
+                        let canManageCatalog = self.canCurrentUserManageTeamCatalog
+                        self.dashboardSecondaryTask = Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            let enrichStart = Date()
+                            if let enriched = await self.workReportsService.fetchWorkforcePeriodEnrichment(
+                                baseSnapshot: baseSnapshot,
+                                baseTeamOptions: baseTeamOptions,
+                                teamBucketsRaw: rawTeamBuckets,
+                                startDate: targetStart,
+                                endDate: targetEnd,
+                                canManageTeamCatalog: canManageCatalog
+                            ) {
+                                guard !Task.isCancelled,
+                                      self.isSessionValid(token),
+                                      self.dashboardLoadGeneration == loadGen else {
+                                    return
+                                }
+                                self.generalOverviewSnapshot = enriched.snapshot
+                                self.teamScopeOptions = enriched.teamOptions
+                                self.generalOverview = enriched.legacyOverview
+                                self.teamReport = enriched.legacyTeamReport
+                                let enrichMs = max(0, Int(Date().timeIntervalSince(enrichStart) * 1000))
+                                self.appendSecondaryDashboardPerf(
+                                    additionalRequests: enriched.httpRequestCount,
+                                    additionalWaitMs: enrichMs
+                                )
+                            }
+                        }
+                    }
+
+                    // Lazy-load team-report ONLY when the user is actively viewing `.teamReport` (after `isLoadingDashboard = false`)
+                    if self.selectedDashboardSubTab == .teamReport,
+                       let defaultTeamKey, !defaultTeamKey.isEmpty,
+                       !Task.isCancelled,
+                       self.isSessionValid(token),
+                       self.dashboardLoadGeneration == loadGen {
                         await self.performLoadTeamReport(
                             bucketKey: defaultTeamKey,
                             startDate: targetStart,
@@ -1965,8 +2243,6 @@ public final class MiniBiViewModel: ObservableObject {
                             token: token,
                             loadGen: loadGen
                         )
-                    } else {
-                        self.selectedTeamReport = nil
                     }
                 case .failure(let message, let httpStatus, _, _):
                     if httpStatus == 403 && user != nil {
@@ -1981,7 +2257,8 @@ public final class MiniBiViewModel: ObservableObject {
                 let scopedRes = await self.workReportsService.fetchScopedDashboardSnapshots(
                     user: user,
                     startDate: targetStart,
-                    endDate: targetEnd
+                    endDate: targetEnd,
+                    useInMemoryCache: !invalidateScopedCache
                 )
 
                 guard !Task.isCancelled,
@@ -1999,6 +2276,7 @@ public final class MiniBiViewModel: ObservableObject {
 
                 switch scopedRes {
                 case .success(let data, _):
+                    totalHttpRequests += data.httpRequestCount
                     self.canViewTeamReport = data.canViewTeamReport
                     self.generalOverviewSnapshot = data.snapshot
                     self.teamScopeOptions = data.teamOptions
@@ -2022,17 +2300,28 @@ public final class MiniBiViewModel: ObservableObject {
                         self.selectedTeamBucketKey = nil
                         self.selectedTeamReport = nil
                     }
+                    self.hasLoadedDashboardInSession = true
+                    self.isLoadingDashboard = false
+
+                    let primaryMs = max(0, Int(Date().timeIntervalSince(perfStart) * 1000))
+                    self.recordDashboardPerfMeasurement(
+                        DashboardPerfMeasurement(
+                            scenario: scenarioLabel,
+                            audienceKind: data.snapshot.audienceKind,
+                            source: data.fromCache ? "scoped_cache" : "scoped_workers",
+                            datePreset: targetPreset,
+                            httpRequestCount: totalHttpRequests,
+                            pagesLoaded: data.pagesLoaded,
+                            hitPageCap: data.hitPageCap,
+                            primaryReadyMs: primaryMs,
+                            secondaryWaitMs: 0,
+                            recordedAtIso: nowIso
+                        )
+                    )
                 case .failure(let message, _, _, _):
                     self.dashboardErrorMessage = message
                 }
             }
-
-            guard !Task.isCancelled,
-                  self.isSessionValid(token),
-                  self.dashboardLoadGeneration == loadGen else {
-                return
-            }
-            self.hasLoadedDashboardInSession = true
         }
     }
 
@@ -2076,6 +2365,7 @@ public final class MiniBiViewModel: ObservableObject {
         let knownHint = teamScopeOptions.first {
             $0.key.caseInsensitiveCompare(bucketKey) == .orderedSame
         }
+        let secStart = Date()
         isLoadingTeamReport = true
         teamReportErrorMessage = nil
         defer {
@@ -2100,9 +2390,13 @@ public final class MiniBiViewModel: ObservableObject {
             return
         }
 
+        let secMs = max(0, Int(Date().timeIntervalSince(secStart) * 1000))
+        appendSecondaryDashboardPerf(additionalRequests: 1, additionalWaitMs: secMs)
+
         switch res {
         case .success(let snapshot, _):
             selectedTeamReport = snapshot
+            loadedTeamReportSignature = "\(bucketKey.lowercased())|\(startDate)|\(endDate)"
             teamReportErrorMessage = nil
         case .failure(let message, _, _, _):
             if !res.isCancelledRequest {

@@ -1280,7 +1280,8 @@ public final class MiniBiRepository {
 
         let rawEmployeeCode = obj.optString("employee_code", "ma_nld", "worker_code")
         let cleanEmployeeCode = WorkerItem.isUuidLike(rawEmployeeCode) ? "" : rawEmployeeCode
-        let entryId = obj.optString("entry_id", "worker_entry_id", "id", "employee_code", "ma_nld", "worker_code")
+        let explicitEntryId = obj.optString("entry_id", "worker_entry_id", "id")
+        let entryId = explicitEntryId.ifEmpty(obj.optString("employee_code", "ma_nld", "worker_code"))
         let entryVersion = obj.optInt("entry_version", "version", defaultValue: 1)
 
         let projectId = projectObj?.optString("project_id", "id") ?? obj.optString("project_id")
@@ -1411,6 +1412,7 @@ public final class MiniBiRepository {
         }()
 
         return WorkerItem(
+            entryId: explicitEntryId,
             maNld: entryId,
             employeeCode: cleanEmployeeCode,
             entryVersion: entryVersion,
