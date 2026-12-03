@@ -249,6 +249,455 @@ public struct RecruitmentPostItem: Equatable, Identifiable, Sendable {
     public let allowedActions: RecruitmentPostAllowedActions
 }
 
+public struct RecruitmentPostProvinceOption: Identifiable, Equatable, Sendable {
+    public var id: String { provinceId }
+    public let provinceId: String
+    public let provinceCode: String
+    public let displayName: String
+    public let active: Bool
+
+    public init(provinceId: String, provinceCode: String, displayName: String, active: Bool) {
+        self.provinceId = provinceId
+        self.provinceCode = provinceCode
+        self.displayName = displayName
+        self.active = active
+    }
+}
+
+public struct RecruitmentPostIndustrialParkOption: Identifiable, Equatable, Sendable {
+    public var id: String { industrialParkId }
+    public let industrialParkId: String
+    public let industrialParkCode: String
+    public let provinceId: String
+    public let displayName: String
+    public let active: Bool
+
+    public init(
+        industrialParkId: String,
+        industrialParkCode: String,
+        provinceId: String,
+        displayName: String,
+        active: Bool
+    ) {
+        self.industrialParkId = industrialParkId
+        self.industrialParkCode = industrialParkCode
+        self.provinceId = provinceId
+        self.displayName = displayName
+        self.active = active
+    }
+}
+
+public struct RecruitmentPostLaborTypeOption: Identifiable, Equatable, Sendable {
+    public var id: String { laborTypeKey }
+    public let laborTypeKey: String
+    public let displayName: String
+    public let active: Bool
+
+    public init(laborTypeKey: String, displayName: String, active: Bool) {
+        self.laborTypeKey = laborTypeKey
+        self.displayName = displayName
+        self.active = active
+    }
+}
+
+public struct RecruitmentPostContext: Equatable, Sendable {
+    public let canCreate: Bool
+    public let managedProjects: [RecruitmentPostProjectSummary]
+    public let filterProjects: [RecruitmentPostProjectSummary]
+    public let provinces: [RecruitmentPostProvinceOption]
+    public let industrialParks: [RecruitmentPostIndustrialParkOption]
+    public let laborTypes: [RecruitmentPostLaborTypeOption]
+
+    public init(
+        canCreate: Bool,
+        managedProjects: [RecruitmentPostProjectSummary],
+        filterProjects: [RecruitmentPostProjectSummary],
+        provinces: [RecruitmentPostProvinceOption],
+        industrialParks: [RecruitmentPostIndustrialParkOption],
+        laborTypes: [RecruitmentPostLaborTypeOption]
+    ) {
+        self.canCreate = canCreate
+        self.managedProjects = managedProjects
+        self.filterProjects = filterProjects
+        self.provinces = provinces
+        self.industrialParks = industrialParks
+        self.laborTypes = laborTypes
+    }
+}
+
+public struct RecruitmentPostMutationResult: Equatable, Sendable {
+    public let post: RecruitmentPostItem
+    public let changed: Bool
+    public let replayed: Bool
+
+    public init(post: RecruitmentPostItem, changed: Bool, replayed: Bool) {
+        self.post = post
+        self.changed = changed
+        self.replayed = replayed
+    }
+}
+
+public struct RecruitmentPostContentDraft: Equatable, Sendable {
+    // 1. General
+    public var customerName: String = ""
+    public var investmentOrigin: String = ""
+    public var manufacturingIndustry: String = ""
+    public var jobDescription: String = ""
+    public var environmentTypes: [String] = []
+    public var workPostures: [String] = []
+    public var shiftPattern: String = "TWO_SHIFTS"
+    public var shiftDetails: String = ""
+    public var managerName: String = ""
+    public var managerPhone: String = ""
+    public var laborTypeKeys: [String] = []
+    public var supplyScheduleText: String = ""
+    public var expectedHeadcountText: String = ""
+
+    // 2. Candidate
+    public var ageMinText: String = ""
+    public var ageMaxText: String = ""
+    public var genderRequirement: String = "ANY"
+    public var educationRequirement: String = "NONE"
+    public var experienceRequired: Bool = false
+    public var experienceDetails: String = ""
+    public var acceptFormerCustomerWorkers: Bool = true
+    public var entryAssessmentText: String = ""
+    public var otherRequirementsText: String = ""
+
+    // 3. Compensation
+    public var baseSalaryVnd: String = ""
+    public var baseSalaryConditions: String = ""
+    public var attendanceBonusVnd: String = ""
+    public var attendanceBonusConditions: String = ""
+    public var livingAllowanceVnd: String = ""
+    public var livingAllowanceConditions: String = ""
+    public var seniorityAllowanceVnd: String = ""
+    public var seniorityAllowanceConditions: String = ""
+    public var eyesightAllowanceVnd: String = ""
+    public var eyesightAllowanceConditions: String = ""
+    public var otherAllowanceText: String = ""
+    public var averageIncomeMinVnd: String = ""
+    public var averageIncomeMaxVnd: String = ""
+    public var salaryPaymentSchedule: String = ""
+    public var salaryAdvanceAvailable: Bool = false
+    public var salaryAdvanceAmountVnd: String = ""
+    public var salaryAdvanceSchedule: String = ""
+    public var weeklySalaryAvailable: Bool = false
+    public var weeklySalaryPaymentSchedule: String = ""
+    public var dayShift8hVnd: String = ""
+    public var dayShift11hVnd: String = ""
+    public var nightShift8hVnd: String = ""
+    public var nightShift11hVnd: String = ""
+    public var sundayDay11hVnd: String = ""
+    public var sundayNight11hVnd: String = ""
+    public var holidayDay11hVnd: String = ""
+    public var holidayNight11hVnd: String = ""
+    public var ppeProvided: Bool = false
+    public var ppeDetails: String = ""
+    public var otherBenefits: String = ""
+
+    // 4. Documents
+    public var requireOriginalCccdAndCopy: Bool = true
+    public var requireCertifiedResume: Bool = false
+    public var requireHealthCertificateWithin6Months: Bool = false
+    public var requirePhoto3x4: Bool = false
+    public var requireDegreeOrCertificate: Bool = false
+    public var requireSocialInsuranceBook: Bool = false
+    public var requireOtherDocuments: Bool = false
+    public var otherDocumentsText: String = ""
+
+    public init() {}
+
+    public static func empty(
+        defaultManagerName: String = "",
+        defaultLaborTypeKey: String? = nil
+    ) -> RecruitmentPostContentDraft {
+        var draft = RecruitmentPostContentDraft()
+        draft.managerName = defaultManagerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let key = defaultLaborTypeKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            draft.laborTypeKeys = [key]
+        }
+        return draft
+    }
+
+    public static func fromItem(_ item: RecruitmentPostItem) -> RecruitmentPostContentDraft {
+        var d = RecruitmentPostContentDraft()
+        let g = item.general
+        d.customerName = g.customerName
+        d.investmentOrigin = g.investmentOrigin ?? ""
+        d.manufacturingIndustry = g.manufacturingIndustry ?? ""
+        d.jobDescription = g.jobDescription
+        d.environmentTypes = g.environmentTypes
+        d.workPostures = g.workPostures
+        d.shiftPattern = g.shiftPattern
+        d.shiftDetails = g.shiftDetails ?? ""
+        d.managerName = g.managerName
+        d.managerPhone = g.managerPhone
+        d.laborTypeKeys = g.laborTypes.map(\.laborTypeKey)
+        d.supplyScheduleText = g.supplyScheduleText ?? ""
+        d.expectedHeadcountText = g.expectedHeadcount.map(String.init) ?? ""
+
+        let c = item.candidate
+        d.ageMinText = c.ageMin.map(String.init) ?? ""
+        d.ageMaxText = c.ageMax.map(String.init) ?? ""
+        d.genderRequirement = c.genderRequirement
+        d.educationRequirement = c.educationRequirement
+        d.experienceRequired = c.experienceRequired
+        d.experienceDetails = c.experienceDetails ?? ""
+        d.acceptFormerCustomerWorkers = c.acceptFormerCustomerWorkers
+        d.entryAssessmentText = c.entryAssessmentText ?? ""
+        d.otherRequirementsText = c.otherRequirementsText ?? ""
+
+        let comp = item.compensation
+        d.baseSalaryVnd = comp.baseSalaryVnd ?? ""
+        d.baseSalaryConditions = comp.baseSalaryConditions ?? ""
+        d.attendanceBonusVnd = comp.attendanceBonusVnd ?? ""
+        d.attendanceBonusConditions = comp.attendanceBonusConditions ?? ""
+        d.livingAllowanceVnd = comp.livingAllowanceVnd ?? ""
+        d.livingAllowanceConditions = comp.livingAllowanceConditions ?? ""
+        d.seniorityAllowanceVnd = comp.seniorityAllowanceVnd ?? ""
+        d.seniorityAllowanceConditions = comp.seniorityAllowanceConditions ?? ""
+        d.eyesightAllowanceVnd = comp.eyesightAllowanceVnd ?? ""
+        d.eyesightAllowanceConditions = comp.eyesightAllowanceConditions ?? ""
+        d.otherAllowanceText = comp.otherAllowanceText ?? ""
+        d.averageIncomeMinVnd = comp.averageIncomeMinVnd ?? ""
+        d.averageIncomeMaxVnd = comp.averageIncomeMaxVnd ?? ""
+        d.salaryPaymentSchedule = comp.salaryPaymentSchedule ?? ""
+        d.salaryAdvanceAvailable = comp.salaryAdvanceAvailable
+        d.salaryAdvanceAmountVnd = comp.salaryAdvanceAmountVnd ?? ""
+        d.salaryAdvanceSchedule = comp.salaryAdvanceSchedule ?? ""
+        d.weeklySalaryAvailable = comp.weeklySalaryAvailable
+        d.weeklySalaryPaymentSchedule = comp.weeklySalaryPaymentSchedule ?? ""
+        d.dayShift8hVnd = comp.dayShift8hVnd ?? ""
+        d.dayShift11hVnd = comp.dayShift11hVnd ?? ""
+        d.nightShift8hVnd = comp.nightShift8hVnd ?? ""
+        d.nightShift11hVnd = comp.nightShift11hVnd ?? ""
+        d.sundayDay11hVnd = comp.sundayDay11hVnd ?? ""
+        d.sundayNight11hVnd = comp.sundayNight11hVnd ?? ""
+        d.holidayDay11hVnd = comp.holidayDay11hVnd ?? ""
+        d.holidayNight11hVnd = comp.holidayNight11hVnd ?? ""
+        d.ppeProvided = comp.ppeProvided
+        d.ppeDetails = comp.ppeDetails ?? ""
+        d.otherBenefits = comp.otherBenefits ?? ""
+
+        let doc = item.documents
+        d.requireOriginalCccdAndCopy = doc.requireOriginalCccdAndCopy
+        d.requireCertifiedResume = doc.requireCertifiedResume
+        d.requireHealthCertificateWithin6Months = doc.requireHealthCertificateWithin6Months
+        d.requirePhoto3x4 = doc.requirePhoto3x4
+        d.requireDegreeOrCertificate = doc.requireDegreeOrCertificate
+        d.requireSocialInsuranceBook = doc.requireSocialInsuranceBook
+        d.requireOtherDocuments = doc.requireOtherDocuments
+        d.otherDocumentsText = doc.otherDocumentsText ?? ""
+        return d
+    }
+
+    private static func trimOrEmpty(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func nullableStr(_ raw: String) -> Any {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? NSNull() : trimmed
+    }
+
+    private static func cleanVndDigits(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ".", with: "")
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: " ", with: "")
+    }
+
+    private static func nullableVnd(_ raw: String) -> Any {
+        let cleaned = cleanVndDigits(raw)
+        return cleaned.isEmpty ? NSNull() : cleaned
+    }
+
+    private static func nullableInt(_ raw: String) -> Any {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let val = Int(cleaned) else { return NSNull() }
+        return val
+    }
+
+    public func validateLocal() -> String? {
+        if Self.trimOrEmpty(customerName).isEmpty {
+            return "Vui lòng nhập tên khách hàng / nhà máy."
+        }
+        if Self.trimOrEmpty(jobDescription).isEmpty {
+            return "Vui lòng nhập mô tả công việc."
+        }
+        if Self.trimOrEmpty(managerName).isEmpty {
+            return "Vui lòng nhập tên quản lý phụ trách."
+        }
+        let phone = Self.trimOrEmpty(managerPhone)
+        let phoneDigits = phone.filter(\.isNumber)
+        if phoneDigits.count < 6 || !RecruitmentPostContract.isValidManagerPhone(phone) {
+            return "Số điện thoại quản lý không hợp lệ (tối thiểu 6 chữ số)."
+        }
+        if laborTypeKeys.map(Self.trimOrEmpty).filter({ !$0.isEmpty }).isEmpty {
+            return "Vui lòng chọn ít nhất một hình thức lao động."
+        }
+        if shiftPattern == "OTHER" && Self.trimOrEmpty(shiftDetails).isEmpty {
+            return "Vui lòng mô tả chi tiết ca làm việc khi chọn Khác."
+        }
+
+        let headStr = Self.trimOrEmpty(expectedHeadcountText)
+        if !headStr.isEmpty {
+            guard let count = Int(headStr),
+                  count >= 0,
+                  count <= RecruitmentPostContract.maxExpectedHeadcount else {
+                return "Số lượng dự kiến phải là số nguyên không âm (<= 1.000.000)."
+            }
+        }
+
+        var parsedAgeMin: Int?
+        var parsedAgeMax: Int?
+        let ageMinStr = Self.trimOrEmpty(ageMinText)
+        if !ageMinStr.isEmpty {
+            guard let v = Int(ageMinStr),
+                  v >= RecruitmentPostContract.ageMin,
+                  v <= RecruitmentPostContract.ageMax else {
+                return "Độ tuổi tối thiểu phải từ \(RecruitmentPostContract.ageMin) đến \(RecruitmentPostContract.ageMax)."
+            }
+            parsedAgeMin = v
+        }
+        let ageMaxStr = Self.trimOrEmpty(ageMaxText)
+        if !ageMaxStr.isEmpty {
+            guard let v = Int(ageMaxStr),
+                  v >= RecruitmentPostContract.ageMin,
+                  v <= RecruitmentPostContract.ageMax else {
+                return "Độ tuổi tối đa phải từ \(RecruitmentPostContract.ageMin) đến \(RecruitmentPostContract.ageMax)."
+            }
+            parsedAgeMax = v
+        }
+        if let minAge = parsedAgeMin, let maxAge = parsedAgeMax, maxAge < minAge {
+            return "Độ tuổi tối đa không được nhỏ hơn độ tuổi tối thiểu."
+        }
+        if experienceRequired && Self.trimOrEmpty(experienceDetails).isEmpty {
+            return "Vui lòng nhập chi tiết kinh nghiệm khi yêu cầu kinh nghiệm."
+        }
+
+        let vndPairs: [(label: String, raw: String)] = [
+            ("Lương cơ bản", baseSalaryVnd),
+            ("Thưởng chuyên cần", attendanceBonusVnd),
+            ("Phụ cấp sinh hoạt", livingAllowanceVnd),
+            ("Phụ cấp thâm niên", seniorityAllowanceVnd),
+            ("Phụ cấp thị lực", eyesightAllowanceVnd),
+            ("Thu nhập TB tối thiểu", averageIncomeMinVnd),
+            ("Thu nhập TB tối đa", averageIncomeMaxVnd),
+            ("Mức ứng lương", salaryAdvanceAvailable ? salaryAdvanceAmountVnd : ""),
+            ("Đơn giá ca ngày 8h", dayShift8hVnd),
+            ("Đơn giá ca ngày 11h", dayShift11hVnd),
+            ("Đơn giá ca đêm 8h", nightShift8hVnd),
+            ("Đơn giá ca đêm 11h", nightShift11hVnd),
+            ("Đơn giá CN ngày 11h", sundayDay11hVnd),
+            ("Đơn giá CN đêm 11h", sundayNight11hVnd),
+            ("Đơn giá Lễ ngày 11h", holidayDay11hVnd),
+            ("Đơn giá Lễ đêm 11h", holidayNight11hVnd)
+        ]
+        for pair in vndPairs {
+            let cleaned = Self.cleanVndDigits(pair.raw)
+            if !cleaned.isEmpty && !RecruitmentPostContract.isValidVndAmountString(cleaned) {
+                return "\(pair.label) phải là số nguyên VND hợp lệ."
+            }
+        }
+        let minIncome = Self.cleanVndDigits(averageIncomeMinVnd)
+        let maxIncome = Self.cleanVndDigits(averageIncomeMaxVnd)
+        if !minIncome.isEmpty && !maxIncome.isEmpty && RecruitmentPostContract.compareVndStrings(maxIncome, minIncome) < 0 {
+            return "Thu nhập trung bình tối đa không được nhỏ hơn tối thiểu."
+        }
+        if requireOtherDocuments && Self.trimOrEmpty(otherDocumentsText).isEmpty {
+            return "Vui lòng mô tả giấy tờ khác khi bật Yêu cầu giấy tờ khác."
+        }
+        return nil
+    }
+
+    public func toWireContentDictionary() -> [String: Any] {
+        let sortedEnvs = Array(Set(environmentTypes.map(Self.trimOrEmpty).filter { !$0.isEmpty })).sorted()
+        let sortedPostures = Array(Set(workPostures.map(Self.trimOrEmpty).filter { !$0.isEmpty })).sorted()
+        let sortedLaborKeys = Array(Set(laborTypeKeys.map(Self.trimOrEmpty).filter { !$0.isEmpty })).sorted()
+
+        let general: [String: Any] = [
+            "customer_name": Self.trimOrEmpty(customerName),
+            "investment_origin": Self.nullableStr(investmentOrigin),
+            "manufacturing_industry": Self.nullableStr(manufacturingIndustry),
+            "job_description": Self.trimOrEmpty(jobDescription),
+            "environment_types": sortedEnvs,
+            "work_postures": sortedPostures,
+            "shift_pattern": Self.trimOrEmpty(shiftPattern),
+            "shift_details": Self.nullableStr(shiftDetails),
+            "manager_name": Self.trimOrEmpty(managerName),
+            "manager_phone": Self.trimOrEmpty(managerPhone),
+            "labor_type_keys": sortedLaborKeys,
+            "supply_schedule_text": Self.nullableStr(supplyScheduleText),
+            "expected_headcount": Self.nullableInt(expectedHeadcountText)
+        ]
+
+        let candidate: [String: Any] = [
+            "age_min": Self.nullableInt(ageMinText),
+            "age_max": Self.nullableInt(ageMaxText),
+            "gender_requirement": Self.trimOrEmpty(genderRequirement),
+            "education_requirement": Self.trimOrEmpty(educationRequirement),
+            "experience_required": experienceRequired,
+            "experience_details": experienceRequired ? Self.nullableStr(experienceDetails) : NSNull(),
+            "accept_former_customer_workers": acceptFormerCustomerWorkers,
+            "entry_assessment_text": Self.nullableStr(entryAssessmentText),
+            "other_requirements_text": Self.nullableStr(otherRequirementsText)
+        ]
+
+        let compensation: [String: Any] = [
+            "base_salary_vnd": Self.nullableVnd(baseSalaryVnd),
+            "base_salary_conditions": Self.nullableStr(baseSalaryConditions),
+            "attendance_bonus_vnd": Self.nullableVnd(attendanceBonusVnd),
+            "attendance_bonus_conditions": Self.nullableStr(attendanceBonusConditions),
+            "living_allowance_vnd": Self.nullableVnd(livingAllowanceVnd),
+            "living_allowance_conditions": Self.nullableStr(livingAllowanceConditions),
+            "seniority_allowance_vnd": Self.nullableVnd(seniorityAllowanceVnd),
+            "seniority_allowance_conditions": Self.nullableStr(seniorityAllowanceConditions),
+            "eyesight_allowance_vnd": Self.nullableVnd(eyesightAllowanceVnd),
+            "eyesight_allowance_conditions": Self.nullableStr(eyesightAllowanceConditions),
+            "other_allowance_text": Self.nullableStr(otherAllowanceText),
+            "average_income_min_vnd": Self.nullableVnd(averageIncomeMinVnd),
+            "average_income_max_vnd": Self.nullableVnd(averageIncomeMaxVnd),
+            "salary_payment_schedule": Self.nullableStr(salaryPaymentSchedule),
+            "salary_advance_available": salaryAdvanceAvailable,
+            "salary_advance_amount_vnd": salaryAdvanceAvailable ? Self.nullableVnd(salaryAdvanceAmountVnd) : NSNull(),
+            "salary_advance_schedule": salaryAdvanceAvailable ? Self.nullableStr(salaryAdvanceSchedule) : NSNull(),
+            "weekly_salary_available": weeklySalaryAvailable,
+            "weekly_salary_payment_schedule": weeklySalaryAvailable ? Self.nullableStr(weeklySalaryPaymentSchedule) : NSNull(),
+            "day_shift_8h_vnd": Self.nullableVnd(dayShift8hVnd),
+            "day_shift_11h_vnd": Self.nullableVnd(dayShift11hVnd),
+            "night_shift_8h_vnd": Self.nullableVnd(nightShift8hVnd),
+            "night_shift_11h_vnd": Self.nullableVnd(nightShift11hVnd),
+            "sunday_day_11h_vnd": Self.nullableVnd(sundayDay11hVnd),
+            "sunday_night_11h_vnd": Self.nullableVnd(sundayNight11hVnd),
+            "holiday_day_11h_vnd": Self.nullableVnd(holidayDay11hVnd),
+            "holiday_night_11h_vnd": Self.nullableVnd(holidayNight11hVnd),
+            "ppe_provided": ppeProvided,
+            "ppe_details": Self.nullableStr(ppeDetails),
+            "other_benefits": Self.nullableStr(otherBenefits)
+        ]
+
+        let documents: [String: Any] = [
+            "require_original_cccd_and_copy": requireOriginalCccdAndCopy,
+            "require_certified_resume": requireCertifiedResume,
+            "require_health_certificate_within_6_months": requireHealthCertificateWithin6Months,
+            "require_photo_3x4": requirePhoto3x4,
+            "require_degree_or_certificate": requireDegreeOrCertificate,
+            "require_social_insurance_book": requireSocialInsuranceBook,
+            "require_other_documents": requireOtherDocuments,
+            "other_documents_text": requireOtherDocuments ? Self.nullableStr(otherDocumentsText) : NSNull()
+        ]
+
+        return [
+            "general": general,
+            "candidate": candidate,
+            "compensation": compensation,
+            "documents": documents
+        ]
+    }
+}
+
 public struct RecruitmentPostListResult: Equatable, Sendable {
     public let items: [RecruitmentPostItem]
     public let pageSize: Int
@@ -433,6 +882,7 @@ public enum RecruitmentPostContract {
     private static let vndStringRegex = try! NSRegularExpression(pattern: "^(0|[1-9][0-9]*)$")
     private static let laborTypeKeyRegex = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9_]{0,63}$")
     private static let locationCodeRegex = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    private static let managerPhoneRegex = try! NSRegularExpression(pattern: "^[0-9+(). -]{6,32}$")
     private static let isoTimestampRegex = try! NSRegularExpression(
         pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
     )
@@ -589,17 +1039,72 @@ public enum RecruitmentPostContract {
     ]
 
     private static let detailDataKeys: Set<String> = ["post"]
+    private static let mutationDataKeys: Set<String> = ["post", "changed", "replayed"]
+    private static let contextDataKeys: Set<String> = [
+        "can_create",
+        "managed_projects",
+        "filter_projects",
+        "provinces",
+        "industrial_parks",
+        "labor_types"
+    ]
+    private static let contextProvinceKeys: Set<String> = [
+        "province_id",
+        "province_code",
+        "display_name",
+        "active"
+    ]
+    private static let contextIndustrialParkKeys: Set<String> = [
+        "industrial_park_id",
+        "industrial_park_code",
+        "province_id",
+        "display_name",
+        "active"
+    ]
+    private static let contextLaborTypeKeys: Set<String> = [
+        "labor_type_key",
+        "display_name",
+        "active"
+    ]
+
+    public static func isValidManagerPhone(_ phone: String) -> Bool {
+        matchesRegex(phone, managerPhoneRegex)
+    }
+
+    public static func isValidVndAmountString(_ value: String) -> Bool {
+        value.count <= 16
+            && matchesRegex(value, vndStringRegex)
+            && compareCanonicalVndStrings(value, maxSafeVndString) <= 0
+    }
+
+    public static func compareVndStrings(_ a: String, _ b: String) -> Int {
+        compareCanonicalVndStrings(a, b)
+    }
 
     public static func errorMessageForCode(_ code: String?) -> String {
         switch code?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
-        case "UNAUTHENTICATED":
+        case "UNAUTHENTICATED", "AUTH_UNAUTHENTICATED":
             return "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
         case "ACTOR_NOT_AVAILABLE":
             return "Tài khoản hiện không khả dụng."
+        case "CSRF_ORIGIN_DENIED":
+            return "Yêu cầu không hợp lệ từ nguồn hiện tại."
         case "RECRUITMENT_POST_ACCESS_DENIED":
-            return "Bạn không có quyền truy cập mục Tin tuyển dụng."
+            return "Bạn không có quyền truy cập hoặc chỉnh sửa Tin tuyển dụng này."
         case "RECRUITMENT_POST_NOT_FOUND":
             return "Tin tuyển dụng không còn hiệu lực."
+        case "RECRUITMENT_POST_STALE":
+            return "Tin tuyển dụng đã được cập nhật ở phiên bản mới hơn. Đang tải lại chi tiết mới nhất."
+        case "RECRUITMENT_POST_ALREADY_WITHDRAWN":
+            return "Tin tuyển dụng này đã được rút trước đó."
+        case "RECRUITMENT_POST_IDEMPOTENCY_CONFLICT":
+            return "Mã yêu cầu bị trùng với một thao tác khác. Vui lòng thử lại."
+        case "RECRUITMENT_POST_IDEMPOTENCY_INVALID":
+            return "Thiếu hoặc sai định dạng mã chống gửi lặp."
+        case "RECRUITMENT_POST_CONTENT_INVALID", "RECRUITMENT_POST_INPUT_INVALID":
+            return "Dữ liệu tin tuyển dụng chưa đúng định dạng hoặc thiếu trường bắt buộc."
+        case "CLIENT_AUTHORITY_FIELD_FORBIDDEN":
+            return "Yêu cầu chứa trường quyền hạn không được phép."
         case "RECRUITMENT_POST_SNAPSHOT_INVALID":
             return "Danh sách tin tuyển dụng đã thay đổi, đang làm mới dữ liệu."
         case "RECRUITMENT_POST_UNAVAILABLE":
@@ -650,6 +1155,66 @@ public enum RecruitmentPostContract {
         let clean = briefId.trimmingCharacters(in: .whitespacesAndNewlines)
         let encoded = clean.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? clean
         return "/api/recruitment-posts/\(encoded)"
+    }
+
+    public static func buildContextPath() -> String {
+        "/api/recruitment-posts/context"
+    }
+
+    public static func buildMineListPath(
+        pageSize: Int = defaultPageSize,
+        cursor: String? = nil,
+        snapshotToken: String? = nil
+    ) -> String {
+        let safePageSize = min(max(pageSize, 1), 15)
+        var components = URLComponents()
+        components.path = "/api/recruitment-posts/mine"
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "page_size", value: String(safePageSize))
+        ]
+        let cleanCursor = cursor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanSnapshot = snapshotToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanCursor.isEmpty && !cleanSnapshot.isEmpty {
+            queryItems.append(URLQueryItem(name: "snapshot_token", value: cleanSnapshot))
+            queryItems.append(URLQueryItem(name: "cursor", value: cleanCursor))
+        }
+        components.queryItems = queryItems
+        if let query = components.percentEncodedQuery, !query.isEmpty {
+            return "\(components.path)?\(query)"
+        }
+        return components.path
+    }
+
+    public static func buildWithdrawPath(briefId: String) -> String {
+        "\(buildDetailPath(briefId: briefId))/withdraw"
+    }
+
+    public static func buildCreateBody(
+        projectId: String,
+        industrialParkId: String,
+        content: RecruitmentPostContentDraft
+    ) -> [String: Any] {
+        [
+            "project_id": projectId.trimmingCharacters(in: .whitespacesAndNewlines),
+            "industrial_park_id": industrialParkId.trimmingCharacters(in: .whitespacesAndNewlines),
+            "content": content.toWireContentDictionary()
+        ]
+    }
+
+    public static func buildUpdateBody(
+        expectedVersion: Int,
+        content: RecruitmentPostContentDraft
+    ) -> [String: Any] {
+        [
+            "expected_version": expectedVersion,
+            "content": content.toWireContentDictionary()
+        ]
+    }
+
+    public static func buildWithdrawBody(expectedVersion: Int) -> [String: Any] {
+        [
+            "expected_version": expectedVersion
+        ]
     }
 
     public static func mergeUniqueItems(
@@ -929,14 +1494,17 @@ public enum RecruitmentPostContract {
         )
     }
 
-    public static func parseListEnvelope(_ root: [String: Any]) throws -> RecruitmentPostListResult {
+    public static func parseListEnvelope(
+        _ root: [String: Any],
+        allowWithdrawn: Bool = false
+    ) throws -> RecruitmentPostListResult {
         guard try requireBoolean(root, "ok") == true else {
             throw RecruitmentPostContractError.invalidContract("Phản hồi danh sách thiếu ok=true.")
         }
         guard let data = root["data"] as? [String: Any] else {
             throw RecruitmentPostContractError.invalidContract("Phản hồi danh sách thiếu data.")
         }
-        return try parseListData(data)
+        return try parseListData(data, allowWithdrawn: allowWithdrawn)
     }
 
     public static func parseDetailEnvelope(_ root: [String: Any]) throws -> RecruitmentPostItem {
@@ -949,7 +1517,115 @@ public enum RecruitmentPostContract {
         return try parseDetailData(data)
     }
 
-    public static func parseListData(_ data: [String: Any]) throws -> RecruitmentPostListResult {
+    public static func parseContextEnvelope(_ root: [String: Any]) throws -> RecruitmentPostContext {
+        guard try requireBoolean(root, "ok") == true else {
+            throw RecruitmentPostContractError.invalidContract("Phản hồi context thiếu ok=true.")
+        }
+        guard let data = root["data"] as? [String: Any] else {
+            throw RecruitmentPostContractError.invalidContract("Phản hồi context thiếu data.")
+        }
+        try requireExactKeys(data, contextDataKeys, label: "recruitment context")
+        let canCreate = try requireBoolean(data, "can_create")
+
+        func parseProjects(_ rawKey: String) throws -> [RecruitmentPostProjectSummary] {
+            guard let rawArr = data[rawKey] as? [[String: Any]] else {
+                throw RecruitmentPostContractError.invalidContract("Trường \(rawKey) phải là mảng.")
+            }
+            return try rawArr.map { obj in
+                try requireExactKeys(obj, projectKeys, label: rawKey)
+                return RecruitmentPostProjectSummary(
+                    projectId: try requireProjectId(obj, "project_id"),
+                    displayName: try requireNonEmptyString(obj, "display_name")
+                )
+            }
+        }
+
+        let managedProjects = try parseProjects("managed_projects")
+        let filterProjects = try parseProjects("filter_projects")
+
+        guard let rawProvinces = data["provinces"] as? [[String: Any]] else {
+            throw RecruitmentPostContractError.invalidContract("Trường provinces phải là mảng.")
+        }
+        let provinces = try rawProvinces.map { obj -> RecruitmentPostProvinceOption in
+            try requireExactKeys(obj, contextProvinceKeys, label: "provinces")
+            let code = try requireNonEmptyString(obj, "province_code")
+            guard matchesRegex(code, locationCodeRegex) else {
+                throw RecruitmentPostContractError.invalidContract("province_code không hợp lệ.")
+            }
+            return RecruitmentPostProvinceOption(
+                provinceId: try requireUuid(obj, "province_id"),
+                provinceCode: code,
+                displayName: try requireNonEmptyString(obj, "display_name"),
+                active: try requireBoolean(obj, "active")
+            )
+        }
+
+        guard let rawParks = data["industrial_parks"] as? [[String: Any]] else {
+            throw RecruitmentPostContractError.invalidContract("Trường industrial_parks phải là mảng.")
+        }
+        let industrialParks = try rawParks.map { obj -> RecruitmentPostIndustrialParkOption in
+            try requireExactKeys(obj, contextIndustrialParkKeys, label: "industrial_parks")
+            let code = try requireNonEmptyString(obj, "industrial_park_code")
+            guard matchesRegex(code, locationCodeRegex) else {
+                throw RecruitmentPostContractError.invalidContract("industrial_park_code không hợp lệ.")
+            }
+            return RecruitmentPostIndustrialParkOption(
+                industrialParkId: try requireUuid(obj, "industrial_park_id"),
+                industrialParkCode: code,
+                provinceId: try requireUuid(obj, "province_id"),
+                displayName: try requireNonEmptyString(obj, "display_name"),
+                active: try requireBoolean(obj, "active")
+            )
+        }
+
+        guard let rawLaborTypes = data["labor_types"] as? [[String: Any]] else {
+            throw RecruitmentPostContractError.invalidContract("Trường labor_types phải là mảng.")
+        }
+        let laborTypes = try rawLaborTypes.map { obj -> RecruitmentPostLaborTypeOption in
+            try requireExactKeys(obj, contextLaborTypeKeys, label: "labor_types")
+            let key = try requireNonEmptyString(obj, "labor_type_key")
+            guard matchesRegex(key, laborTypeKeyRegex) else {
+                throw RecruitmentPostContractError.invalidContract("labor_type_key không hợp lệ.")
+            }
+            return RecruitmentPostLaborTypeOption(
+                laborTypeKey: key,
+                displayName: try requireNonEmptyString(obj, "display_name"),
+                active: try requireBoolean(obj, "active")
+            )
+        }
+
+        return RecruitmentPostContext(
+            canCreate: canCreate,
+            managedProjects: managedProjects,
+            filterProjects: filterProjects,
+            provinces: provinces,
+            industrialParks: industrialParks,
+            laborTypes: laborTypes
+        )
+    }
+
+    public static func parseMutationEnvelope(_ root: [String: Any]) throws -> RecruitmentPostMutationResult {
+        guard try requireBoolean(root, "ok") == true else {
+            throw RecruitmentPostContractError.invalidContract("Phản hồi thao tác thiếu ok=true.")
+        }
+        guard let data = root["data"] as? [String: Any] else {
+            throw RecruitmentPostContractError.invalidContract("Phản hồi thao tác thiếu data.")
+        }
+        try requireExactKeys(data, mutationDataKeys, label: "mutation data")
+        guard let postObj = data["post"] as? [String: Any] else {
+            throw RecruitmentPostContractError.invalidContract("Phản hồi thao tác thiếu post.")
+        }
+        return RecruitmentPostMutationResult(
+            post: try parsePostItem(postObj),
+            changed: try requireBoolean(data, "changed"),
+            replayed: try requireBoolean(data, "replayed")
+        )
+    }
+
+    public static func parseListData(
+        _ data: [String: Any],
+        allowWithdrawn: Bool = false
+    ) throws -> RecruitmentPostListResult {
         let actualKeys = Set(data.keys)
         let allowedKeys = listDataKeys.union(listOptionalKeys)
         if !listDataKeys.isSubset(of: actualKeys) || !actualKeys.isSubset(of: allowedKeys) {
@@ -980,7 +1656,7 @@ public enum RecruitmentPostContract {
                 throw RecruitmentPostContractError.invalidContract("items[\(idx)] không phải object.")
             }
             let parsed = try parsePostItem(itemObj)
-            if parsed.status != "PUBLISHED" {
+            if !allowWithdrawn && parsed.status != "PUBLISHED" {
                 throw RecruitmentPostContractError.invalidContract("Danh sách feed chỉ chấp nhận tin PUBLISHED.")
             }
             items.append(parsed)
@@ -1665,6 +2341,179 @@ public final class RecruitmentPostService: @unchecked Sendable {
         }
         do {
             let parsed = try RecruitmentPostContract.parseDetailEnvelope(root)
+            return .success(parsed, statusCode: response.statusCode)
+        } catch {
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_UNAVAILABLE"),
+                httpStatus: response.statusCode,
+                errorCode: "RECRUITMENT_POST_UNAVAILABLE"
+            )
+        }
+    }
+
+    public func getContext() async -> MiniBiApiResult<RecruitmentPostContext> {
+        let response = await httpClient.request(
+            method: "GET",
+            path: RecruitmentPostContract.buildContextPath()
+        )
+        guard response.isSuccess, let root = response.jsonObject else {
+            let code = response.errorCode
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode(code),
+                httpStatus: response.statusCode > 0 ? response.statusCode : nil,
+                errorCode: code
+            )
+        }
+        do {
+            let parsed = try RecruitmentPostContract.parseContextEnvelope(root)
+            return .success(parsed, statusCode: response.statusCode)
+        } catch {
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_UNAVAILABLE"),
+                httpStatus: response.statusCode,
+                errorCode: "RECRUITMENT_POST_UNAVAILABLE"
+            )
+        }
+    }
+
+    public func listMyRecruitmentPosts(
+        pageSize: Int = RecruitmentPostContract.defaultPageSize,
+        cursor: String? = nil,
+        snapshotToken: String? = nil
+    ) async -> MiniBiApiResult<RecruitmentPostListResult> {
+        let path = RecruitmentPostContract.buildMineListPath(
+            pageSize: pageSize,
+            cursor: cursor,
+            snapshotToken: snapshotToken
+        )
+        let response = await httpClient.request(method: "GET", path: path)
+        guard response.isSuccess, let root = response.jsonObject else {
+            let code = response.errorCode
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode(code),
+                httpStatus: response.statusCode > 0 ? response.statusCode : nil,
+                errorCode: code
+            )
+        }
+        do {
+            let parsed = try RecruitmentPostContract.parseListEnvelope(root, allowWithdrawn: true)
+            return .success(parsed, statusCode: response.statusCode)
+        } catch {
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_UNAVAILABLE"),
+                httpStatus: response.statusCode,
+                errorCode: "RECRUITMENT_POST_UNAVAILABLE"
+            )
+        }
+    }
+
+    public func createRecruitmentPost(
+        projectId: String,
+        industrialParkId: String,
+        content: RecruitmentPostContentDraft,
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<RecruitmentPostMutationResult> {
+        let cleanKey = idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanKey.isEmpty else {
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_IDEMPOTENCY_INVALID"),
+                httpStatus: 400,
+                errorCode: "RECRUITMENT_POST_IDEMPOTENCY_INVALID"
+            )
+        }
+        let body = RecruitmentPostContract.buildCreateBody(
+            projectId: projectId,
+            industrialParkId: industrialParkId,
+            content: content
+        )
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/recruitment-posts",
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanKey]
+        )
+        return parseMutationResponse(response)
+    }
+
+    public func updateRecruitmentPost(
+        briefId: String,
+        expectedVersion: Int,
+        content: RecruitmentPostContentDraft,
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<RecruitmentPostMutationResult> {
+        let cleanBriefId = briefId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKey = idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanBriefId.isEmpty, expectedVersion >= 1 else {
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_INPUT_INVALID"),
+                httpStatus: 400,
+                errorCode: "RECRUITMENT_POST_INPUT_INVALID"
+            )
+        }
+        guard !cleanKey.isEmpty else {
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_IDEMPOTENCY_INVALID"),
+                httpStatus: 400,
+                errorCode: "RECRUITMENT_POST_IDEMPOTENCY_INVALID"
+            )
+        }
+        let body = RecruitmentPostContract.buildUpdateBody(
+            expectedVersion: expectedVersion,
+            content: content
+        )
+        let response = await httpClient.request(
+            method: "PATCH",
+            path: RecruitmentPostContract.buildDetailPath(briefId: cleanBriefId),
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanKey]
+        )
+        return parseMutationResponse(response)
+    }
+
+    public func withdrawRecruitmentPost(
+        briefId: String,
+        expectedVersion: Int,
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<RecruitmentPostMutationResult> {
+        let cleanBriefId = briefId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKey = idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanBriefId.isEmpty, expectedVersion >= 1 else {
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_INPUT_INVALID"),
+                httpStatus: 400,
+                errorCode: "RECRUITMENT_POST_INPUT_INVALID"
+            )
+        }
+        guard !cleanKey.isEmpty else {
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_IDEMPOTENCY_INVALID"),
+                httpStatus: 400,
+                errorCode: "RECRUITMENT_POST_IDEMPOTENCY_INVALID"
+            )
+        }
+        let body = RecruitmentPostContract.buildWithdrawBody(expectedVersion: expectedVersion)
+        let response = await httpClient.request(
+            method: "POST",
+            path: RecruitmentPostContract.buildWithdrawPath(briefId: cleanBriefId),
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanKey]
+        )
+        return parseMutationResponse(response)
+    }
+
+    private func parseMutationResponse(
+        _ response: BackendHttpResponse
+    ) -> MiniBiApiResult<RecruitmentPostMutationResult> {
+        guard response.isSuccess, let root = response.jsonObject else {
+            let code = response.errorCode
+            return .failure(
+                message: RecruitmentPostContract.errorMessageForCode(code),
+                httpStatus: response.statusCode > 0 ? response.statusCode : nil,
+                errorCode: code
+            )
+        }
+        do {
+            let parsed = try RecruitmentPostContract.parseMutationEnvelope(root)
             return .success(parsed, statusCode: response.statusCode)
         } catch {
             return .failure(

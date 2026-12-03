@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct RecruitmentPostsScreen: View {
     @ObservedObject var viewModel: MiniBiViewModel
+    @State private var pendingWithdrawItem: RecruitmentPostItem? = nil
 
     public init(viewModel: MiniBiViewModel) {
         self.viewModel = viewModel
@@ -9,6 +10,7 @@ public struct RecruitmentPostsScreen: View {
 
     public var body: some View {
         let theme = viewModel.selectedTheme
+        let isMineTab = viewModel.selectedRecruitmentPostsTab == .mine
         let allCards = viewModel.recruitmentPosts.map { RecruitmentPostContract.toCardViewModel($0) }
         let filteredCards = viewModel.filteredRecruitmentPosts.map { RecruitmentPostContract.toCardViewModel($0) }
         let isFiltering = viewModel.hasActiveRecruitmentPostFilter
@@ -39,7 +41,7 @@ public struct RecruitmentPostsScreen: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundColor(SemanticColors.textPrimary)
 
-                    if let countBadgeText = viewModel.recruitmentHeaderBadgeText {
+                    if !isMineTab, let countBadgeText = viewModel.recruitmentHeaderBadgeText {
                         Text(countBadgeText)
                             .font(.caption2.weight(.bold).monospacedDigit())
                             .padding(.horizontal, 8)
@@ -48,18 +50,66 @@ public struct RecruitmentPostsScreen: View {
                             .foregroundColor(isFiltering ? theme.primary : SemanticColors.infoText)
                             .clipShape(Capsule())
                             .accessibilityIdentifier("recruitment_posts_count_badge")
+                    } else if isMineTab, !viewModel.myRecruitmentPosts.isEmpty {
+                        Text("\(viewModel.myRecruitmentPosts.count)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(SemanticColors.infoBg)
+                            .foregroundColor(SemanticColors.infoText)
+                            .clipShape(Capsule())
+                            .accessibilityIdentifier("recruitment_my_posts_count_badge")
                     }
 
                     Spacer()
 
-                    if viewModel.recruitmentPostsLoadingMore {
+                    if (isMineTab && viewModel.myRecruitmentPostsLoadingMore)
+                        || (!isMineTab && viewModel.recruitmentPostsLoadingMore)
+                        || viewModel.recruitmentPostEditorLoading {
                         ProgressView()
                             .scaleEffect(0.75)
                             .tint(theme.primary)
                     }
+
+                    if viewModel.canCreateRecruitmentPost {
+                        Button {
+                            HapticsManager.lightImpact()
+                            viewModel.openCreateRecruitmentPostEditor()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.caption.weight(.bold))
+                                Text("Đăng tin")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(theme.primary)
+                            .clipShape(Capsule())
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(HrpPressableButtonStyle())
+                        .accessibilityIdentifier("recruitment_posts_create_button")
+                    }
                 }
 
-                // Single-row Filter Bar: ONLY 2 filters (KCN & Hình thức)
+                Picker("Danh mục tin tuyển dụng", selection: Binding(
+                    get: { viewModel.selectedRecruitmentPostsTab },
+                    set: { newTab in
+                        HapticsManager.selection()
+                        viewModel.selectRecruitmentPostsTab(newTab)
+                    }
+                )) {
+                    ForEach(RecruitmentPostsTab.allCases, id: \.self) { tab in
+                        Text(tab.titleVi).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("recruitment_posts_tab_picker")
+
+                if !isMineTab {
+                    // Single-row Filter Bar: ONLY 2 filters (KCN & Hình thức)
                 HStack(spacing: 8) {
                     // 1. KCN Filter Menu Pill
                     let isKcnActive = (selectedKcnOption != nil)
@@ -202,6 +252,7 @@ public struct RecruitmentPostsScreen: View {
                         .accessibilityIdentifier("recruitment_filter_clear")
                     }
                 }
+                }
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -234,6 +285,8 @@ public struct RecruitmentPostsScreen: View {
                         Task { await viewModel.loadRecruitmentPosts(reset: true) }
                     }
                 )
+            } else if isMineTab {
+                myPostsContent(theme: theme)
             } else if viewModel.recruitmentPostsLoading && allCards.isEmpty {
                 ScrollView {
                     VStack(spacing: 12) {
@@ -390,6 +443,7 @@ public struct RecruitmentPostsScreen: View {
         }
         .background(theme.background)
         .task {
+            await viewModel.loadRecruitmentPostContext()
             if viewModel.recruitmentPosts.isEmpty
                 && !viewModel.recruitmentPostsLoading
                 && !viewModel.recruitmentPostsAccessDenied
@@ -409,6 +463,224 @@ public struct RecruitmentPostsScreen: View {
         ) {
             RecruitmentPostDetailSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { viewModel.isRecruitmentPostEditorPresented },
+                set: { isPresented in
+                    if !isPresented {
+                        viewModel.closeRecruitmentPostEditor()
+                    }
+                }
+            )
+        ) {
+            RecruitmentPostEditorSheet(viewModel: viewModel)
+        }
+        .alert(
+            "Xác nhận rút tin tuyển dụng?",
+            isPresented: Binding(
+                get: { pendingWithdrawItem != nil },
+                set: { shown in if !shown { pendingWithdrawItem = nil } }
+            ),
+            presenting: pendingWithdrawItem
+        ) { target in
+            Button("Rút tin", role: .destructive) {
+                pendingWithdrawItem = nil
+                Task { await viewModel.withdrawRecruitmentPost(target) }
+            }
+            Button("Hủy", role: .cancel) {
+                pendingWithdrawItem = nil
+            }
+        } message: { target in
+            Text("Tin \"\(target.project.displayName)\" sẽ chuyển sang Đã rút và ẩn khỏi Tin đang tuyển.")
+        }
+    }
+
+    @ViewBuilder
+    private func myPostsContent(theme: MiniBiThemePalette) -> some View {
+        let items = viewModel.myRecruitmentPosts
+        if viewModel.myRecruitmentPostsLoading && items.isEmpty {
+            ScrollView {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(theme.primary)
+                        .padding(.top, 40)
+                    Text("Đang tải tin tuyển dụng của tôi...")
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.textSecondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(24)
+            }
+        } else if let error = viewModel.myRecruitmentPostsError, items.isEmpty {
+            ScrollView {
+                RecruitmentPostStateView(
+                    iconName: "wifi.exclamationmark",
+                    title: "Không thể tải Tin của tôi",
+                    message: error,
+                    actionTitle: "Thử lại",
+                    theme: theme,
+                    onAction: {
+                        Task { await viewModel.loadMyRecruitmentPosts(reset: true) }
+                    }
+                )
+                .frame(minHeight: 360)
+            }
+            .refreshable {
+                await viewModel.performRefreshable {
+                    await viewModel.loadRecruitmentPostContext(force: true)
+                    await viewModel.loadMyRecruitmentPosts(reset: true)
+                }
+            }
+        } else if items.isEmpty {
+            ScrollView {
+                RecruitmentPostStateView(
+                    iconName: "doc.text",
+                    title: "Chưa có tin của tôi",
+                    message: viewModel.canCreateRecruitmentPost
+                        ? "Nhấn \"Đăng tin\" ở góc trên để tạo tin tuyển dụng đầu tiên."
+                        : "Bạn chưa có tin tuyển dụng nào trong phạm vi quản lý.",
+                    actionTitle: viewModel.canCreateRecruitmentPost ? "Đăng tin ngay" : nil,
+                    theme: theme,
+                    onAction: viewModel.canCreateRecruitmentPost
+                        ? { viewModel.openCreateRecruitmentPostEditor() }
+                        : nil
+                )
+                .frame(minHeight: 360)
+            }
+            .refreshable {
+                await viewModel.performRefreshable {
+                    await viewModel.loadRecruitmentPostContext(force: true)
+                    await viewModel.loadMyRecruitmentPosts(reset: true)
+                }
+            }
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    if let inlineError = viewModel.myRecruitmentPostsError, !inlineError.isEmpty {
+                        HStack(spacing: 8) {
+                            Text(inlineError)
+                                .font(.caption)
+                                .foregroundColor(SemanticColors.dangerText)
+                            Spacer()
+                            Button("Thử lại") {
+                                HapticsManager.lightImpact()
+                                Task { await viewModel.loadMyRecruitmentPosts(reset: !viewModel.myRecruitmentPostsHasMore) }
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(theme.primary)
+                        }
+                        .padding(12)
+                        .background(SemanticColors.dangerBg)
+                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
+                    }
+
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        let card = RecruitmentPostContract.toCardViewModel(item)
+                        let canRepost = viewModel.canRepostRecruitmentPost(item)
+                        let showActionBar = (item.status == "PUBLISHED" && (item.allowedActions.canEdit || item.allowedActions.canWithdraw)) || canRepost
+                        VStack(alignment: .leading, spacing: 0) {
+                            RecruitmentPostSummaryCardView(
+                                index: idx + 1,
+                                card: card,
+                                theme: theme,
+                                statusLabel: item.status == "WITHDRAWN" ? "Đã rút" : "Đang tuyển",
+                                isWithdrawn: item.status == "WITHDRAWN",
+                                onOpenDetail: {
+                                    HapticsManager.selection()
+                                    Task { await viewModel.openRecruitmentPostDetail(briefId: item.briefId) }
+                                }
+                            )
+
+                            if showActionBar {
+                                HStack(spacing: 8) {
+                                    if item.status == "PUBLISHED" && item.allowedActions.canEdit {
+                                        Button {
+                                            HapticsManager.selection()
+                                            Task { await viewModel.openEditRecruitmentPostEditor(briefId: item.briefId) }
+                                        } label: {
+                                            Label("Sửa", systemImage: "pencil")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(theme.primary)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 36)
+                                                .background(theme.primaryLight)
+                                                .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(HrpPressableButtonStyle())
+                                        .accessibilityIdentifier("my_post_edit_btn_\(item.briefId)")
+                                    }
+
+                                    if item.status == "PUBLISHED" && item.allowedActions.canWithdraw {
+                                        Button {
+                                            HapticsManager.warning()
+                                            pendingWithdrawItem = item
+                                        } label: {
+                                            if viewModel.recruitmentPostWithdrawingBriefId == item.briefId {
+                                                ProgressView().scaleEffect(0.75)
+                                                    .padding(.horizontal, 12)
+                                                    .frame(minHeight: 36)
+                                            } else {
+                                                Label("Rút tin", systemImage: "arrow.uturn.backward.circle")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundColor(SemanticColors.dangerText)
+                                                    .padding(.horizontal, 12)
+                                                    .frame(minHeight: 36)
+                                                    .background(SemanticColors.dangerBg)
+                                                    .clipShape(Capsule())
+                                            }
+                                        }
+                                        .buttonStyle(HrpPressableButtonStyle())
+                                        .disabled(viewModel.recruitmentPostWithdrawingBriefId != nil)
+                                        .accessibilityIdentifier("my_post_withdraw_btn_\(item.briefId)")
+                                    }
+
+                                    if canRepost {
+                                        Button {
+                                            HapticsManager.lightImpact()
+                                            Task { await viewModel.openRepostRecruitmentPostEditor(from: item) }
+                                        } label: {
+                                            Label("Đăng lại", systemImage: "arrow.clockwise.circle")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(theme.primary)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 36)
+                                                .background(theme.primaryLight)
+                                                .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(HrpPressableButtonStyle())
+                                        .accessibilityIdentifier("my_post_repost_btn_\(item.briefId)")
+                                    }
+
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.top, 8)
+                            }
+                        }
+                    }
+
+                    if viewModel.myRecruitmentPostsHasMore {
+                        HrpLoadMoreButton(
+                            loadedCount: items.count,
+                            totalCount: nil,
+                            isLoading: viewModel.myRecruitmentPostsLoadingMore,
+                            theme: theme
+                        ) {
+                            Task { await viewModel.loadMoreMyRecruitmentPosts() }
+                        }
+                        .disabled(viewModel.myRecruitmentPostsLoading || viewModel.myRecruitmentPostsLoadingMore)
+                        .accessibilityIdentifier("my_recruitment_posts_load_more_button")
+                    }
+                }
+                .padding(14)
+            }
+            .refreshable {
+                await viewModel.performRefreshable {
+                    await viewModel.loadRecruitmentPostContext(force: true)
+                    await viewModel.loadMyRecruitmentPosts(reset: true)
+                }
+            }
         }
     }
 }
@@ -460,6 +732,8 @@ private struct RecruitmentPostSummaryCardView: View {
     let index: Int
     let card: RecruitmentPostCardViewModel
     let theme: MiniBiThemePalette
+    var statusLabel: String? = nil
+    var isWithdrawn: Bool = false
     let onOpenDetail: () -> Void
 
     private var locationAndCustomerLine: String {
@@ -476,13 +750,25 @@ private struct RecruitmentPostSummaryCardView: View {
     var body: some View {
         Button(action: onOpenDetail) {
             VStack(alignment: .leading, spacing: 8) {
-                // Row 1: 1-based Sequential Number + Full-width Project Name
-                Text("\(index). \(card.projectName)")
-                    .font(.headline.weight(.bold))
-                    .monospacedDigit()
-                    .foregroundColor(theme.primary)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                // Row 1: 1-based Sequential Number + Project Name + Optional Status Badge
+                HStack(alignment: .top, spacing: 8) {
+                    Text("\(index). \(card.projectName)")
+                        .font(.headline.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundColor(theme.primary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let statusLabel {
+                        Text(statusLabel)
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(isWithdrawn ? SemanticColors.surfaceMuted : SemanticColors.successBg)
+                            .foregroundColor(isWithdrawn ? SemanticColors.textSecondary : SemanticColors.successText)
+                            .clipShape(Capsule())
+                    }
+                }
 
                 // Row 2: Full-width Base Salary & Income Range (Never truncated)
                 ViewThatFits(in: .horizontal) {
@@ -615,6 +901,7 @@ private struct RecruitmentPostMetaRow: View {
 
 private struct RecruitmentPostDetailSheet: View {
     @ObservedObject var viewModel: MiniBiViewModel
+    @State private var confirmWithdrawItem: RecruitmentPostItem? = nil
 
     private func isProvided(_ value: String) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -685,6 +972,31 @@ private struct RecruitmentPostDetailSheet: View {
 
                             // 6. Compact Footer Metadata Tile
                             VStack(alignment: .leading, spacing: 4) {
+                                if let rawItem = viewModel.selectedRecruitmentPostDetail {
+                                    HStack(spacing: 6) {
+                                        Text("Trạng thái:")
+                                            .font(.caption)
+                                            .foregroundColor(SemanticColors.textSecondary)
+                                        Text(rawItem.status == "WITHDRAWN" ? "Đã rút" : "Đang tuyển")
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 2)
+                                            .background(rawItem.status == "WITHDRAWN" ? SemanticColors.surfaceMuted : SemanticColors.successBg)
+                                            .foregroundColor(rawItem.status == "WITHDRAWN" ? SemanticColors.textSecondary : SemanticColors.successText)
+                                            .clipShape(Capsule())
+                                        Text("· v\(rawItem.version)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundColor(SemanticColors.textMuted)
+                                    }
+                                    if rawItem.status == "WITHDRAWN",
+                                       let withdrawnBy = rawItem.withdrawnByDisplayName,
+                                       let withdrawnAt = rawItem.withdrawnAt {
+                                        Text("Đã rút bởi: \(withdrawnBy) · \(RecruitmentPostContract.formatTimestampVi(withdrawnAt))")
+                                            .font(.caption)
+                                            .monospacedDigit()
+                                            .foregroundColor(SemanticColors.textSecondary)
+                                    }
+                                }
                                 Text("Người đăng: \(detail.createdByDisplayName) · \(detail.publishedAtDisplay)")
                                     .font(.caption)
                                     .monospacedDigit()
@@ -710,6 +1022,81 @@ private struct RecruitmentPostDetailSheet: View {
                         viewModel.closeRecruitmentPostDetail()
                     }
                 }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let item = viewModel.selectedRecruitmentPostDetail {
+                    let canRepost = viewModel.canRepostRecruitmentPost(item)
+                    let showEdit = item.status == "PUBLISHED" && item.allowedActions.canEdit
+                    let showWithdraw = item.status == "PUBLISHED" && item.allowedActions.canWithdraw
+                    if showEdit || showWithdraw || canRepost {
+                        HStack(spacing: 10) {
+                            if showEdit {
+                                Button {
+                                    HapticsManager.selection()
+                                    Task { await viewModel.openEditRecruitmentPostEditor(briefId: item.briefId) }
+                                } label: {
+                                    Label("Sửa tin", systemImage: "pencil")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity, minHeight: 42)
+                                        .background(theme.primaryLight)
+                                        .foregroundColor(theme.primary)
+                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                }
+                                .buttonStyle(HrpPressableButtonStyle())
+                            }
+                            if showWithdraw {
+                                Button {
+                                    HapticsManager.warning()
+                                    confirmWithdrawItem = item
+                                } label: {
+                                    Label("Rút tin", systemImage: "arrow.uturn.backward.circle")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity, minHeight: 42)
+                                        .background(SemanticColors.dangerBg)
+                                        .foregroundColor(SemanticColors.dangerText)
+                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                }
+                                .buttonStyle(HrpPressableButtonStyle())
+                                .disabled(viewModel.recruitmentPostWithdrawingBriefId != nil)
+                            }
+                            if canRepost {
+                                Button {
+                                    HapticsManager.lightImpact()
+                                    Task { await viewModel.openRepostRecruitmentPostEditor(from: item) }
+                                } label: {
+                                    Label("Đăng lại", systemImage: "arrow.clockwise.circle")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity, minHeight: 42)
+                                        .background(theme.primary)
+                                        .foregroundColor(.white)
+                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                }
+                                .buttonStyle(HrpPressableButtonStyle())
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial)
+                    }
+                }
+            }
+            .alert(
+                "Xác nhận rút tin tuyển dụng?",
+                isPresented: Binding(
+                    get: { confirmWithdrawItem != nil },
+                    set: { shown in if !shown { confirmWithdrawItem = nil } }
+                ),
+                presenting: confirmWithdrawItem
+            ) { target in
+                Button("Rút tin", role: .destructive) {
+                    confirmWithdrawItem = nil
+                    Task { await viewModel.withdrawRecruitmentPost(target) }
+                }
+                Button("Hủy", role: .cancel) {
+                    confirmWithdrawItem = nil
+                }
+            } message: { target in
+                Text("Tin \"\(target.project.displayName)\" sẽ chuyển sang Đã rút và ẩn khỏi Tin đang tuyển.")
             }
         }
     }

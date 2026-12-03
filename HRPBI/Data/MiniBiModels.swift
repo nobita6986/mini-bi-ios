@@ -133,8 +133,8 @@ public struct AppEnvironmentConfig: Equatable, Sendable {
             return h
         }()
 
-        if uatDiagnosticsCompiled || normalizedHost.lowercased() == "bi.hrpvietnam.vn" {
-            let resolvedHost = normalizedHost.isEmpty ? "bi.hrpvietnam.vn" : normalizedHost
+        if uatDiagnosticsCompiled || ["bi.hrpvietnam.vn", "bi.x-ai.click"].contains(normalizedHost.lowercased()) {
+            let resolvedHost = normalizedHost.isEmpty ? "bi.x-ai.click" : normalizedHost
             return AppEnvironmentConfig(
                 variant: .staging,
                 appBrandTitle: displayName.isEmpty ? "HRP BI UAT" : displayName,
