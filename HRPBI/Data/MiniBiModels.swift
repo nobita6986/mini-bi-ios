@@ -182,26 +182,101 @@ public enum MiniBiApiResult<T> {
 
 // MARK: - Auth & Session Models
 
+public enum SavedLoginAccountKind: String, Codable, Equatable, Sendable, CaseIterable {
+    case hrp = "hrp"
+    case partner = "partner"
+}
+
 public struct SavedLoginAccount: Codable, Equatable, Identifiable, Sendable {
-    public var id: String { identifier.lowercased() }
+    public var id: String { "\(accountKind.rawValue)::\(identifier.lowercased())" }
     public let identifier: String
     public let password: String
     public let displayName: String
     public let role: String
     public let updatedAtEpochMs: Int64
+    public let accountKind: SavedLoginAccountKind
+    internal let hasExplicitAccountKind: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case identifier
+        case password
+        case displayName
+        case role
+        case updatedAtEpochMs
+        case accountKind
+    }
 
     public init(
         identifier: String,
         password: String,
         displayName: String = "",
         role: String = "",
-        updatedAtEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+        updatedAtEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        accountKind: SavedLoginAccountKind = .hrp,
+        hasExplicitAccountKind: Bool = true
     ) {
         self.identifier = identifier
         self.password = password
         self.displayName = displayName.isEmpty ? identifier : displayName
         self.role = role
         self.updatedAtEpochMs = updatedAtEpochMs
+        self.accountKind = accountKind
+        self.hasExplicitAccountKind = hasExplicitAccountKind
+    }
+
+    public static func == (lhs: SavedLoginAccount, rhs: SavedLoginAccount) -> Bool {
+        lhs.identifier == rhs.identifier
+            && lhs.password == rhs.password
+            && lhs.displayName == rhs.displayName
+            && lhs.role == rhs.role
+            && lhs.updatedAtEpochMs == rhs.updatedAtEpochMs
+            && lhs.accountKind == rhs.accountKind
+    }
+
+    public static func inferLegacyAccountKind(role: String) -> SavedLoginAccountKind {
+        let normalizedRole = role
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "D")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .uppercased()
+        let partnerTokens = ["VENDOR", "COLLABORATOR", "PARTNER", "CTV", "DOI TAC"]
+        if partnerTokens.contains(where: { normalizedRole.contains($0) }) {
+            return .partner
+        }
+        return .hrp
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let identifier = try container.decode(String.self, forKey: .identifier)
+        let password = try container.decode(String.self, forKey: .password)
+        let displayName = try container.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        let role = try container.decodeIfPresent(String.self, forKey: .role) ?? ""
+        let updatedAtEpochMs = try container.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs)
+            ?? Int64(Date().timeIntervalSince1970 * 1000)
+        let explicitKind = try container.decodeIfPresent(SavedLoginAccountKind.self, forKey: .accountKind)
+        self.init(
+            identifier: identifier,
+            password: password,
+            displayName: displayName,
+            role: role,
+            updatedAtEpochMs: updatedAtEpochMs,
+            accountKind: explicitKind ?? Self.inferLegacyAccountKind(role: role),
+            hasExplicitAccountKind: explicitKind != nil
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(identifier, forKey: .identifier)
+        try container.encode(password, forKey: .password)
+        try container.encode(displayName, forKey: .displayName)
+        try container.encode(role, forKey: .role)
+        try container.encode(updatedAtEpochMs, forKey: .updatedAtEpochMs)
+        if hasExplicitAccountKind {
+            try container.encode(accountKind, forKey: .accountKind)
+        }
     }
 }
 
