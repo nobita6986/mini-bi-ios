@@ -10881,7 +10881,7 @@ final class HRPBTests: XCTestCase {
                     return (resp, Data(#"{"ok":true}"#.utf8))
                 }
             }
-            if path == "/api/auth/me" {
+            if path == "/api/auth/session" || path == "/api/auth/me" {
                 capturedCookieHeaders.append(req.allHTTPHeaderFields?["Cookie"] ?? "")
                 let json: String
                 if refreshedUserRole == "PARTNER" {

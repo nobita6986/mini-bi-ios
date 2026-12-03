@@ -1494,14 +1494,17 @@ public enum RecruitmentPostContract {
         )
     }
 
-    public static func parseListEnvelope(_ root: [String: Any]) throws -> RecruitmentPostListResult {
+    public static func parseListEnvelope(
+        _ root: [String: Any],
+        allowWithdrawn: Bool = false
+    ) throws -> RecruitmentPostListResult {
         guard try requireBoolean(root, "ok") == true else {
             throw RecruitmentPostContractError.invalidContract("Phản hồi danh sách thiếu ok=true.")
         }
         guard let data = root["data"] as? [String: Any] else {
             throw RecruitmentPostContractError.invalidContract("Phản hồi danh sách thiếu data.")
         }
-        return try parseListData(data)
+        return try parseListData(data, allowWithdrawn: allowWithdrawn)
     }
 
     public static func parseDetailEnvelope(_ root: [String: Any]) throws -> RecruitmentPostItem {
@@ -1619,7 +1622,10 @@ public enum RecruitmentPostContract {
         )
     }
 
-    public static func parseListData(_ data: [String: Any]) throws -> RecruitmentPostListResult {
+    public static func parseListData(
+        _ data: [String: Any],
+        allowWithdrawn: Bool = false
+    ) throws -> RecruitmentPostListResult {
         let actualKeys = Set(data.keys)
         let allowedKeys = listDataKeys.union(listOptionalKeys)
         if !listDataKeys.isSubset(of: actualKeys) || !actualKeys.isSubset(of: allowedKeys) {
@@ -1650,7 +1656,7 @@ public enum RecruitmentPostContract {
                 throw RecruitmentPostContractError.invalidContract("items[\(idx)] không phải object.")
             }
             let parsed = try parsePostItem(itemObj)
-            if parsed.status != "PUBLISHED" {
+            if !allowWithdrawn && parsed.status != "PUBLISHED" {
                 throw RecruitmentPostContractError.invalidContract("Danh sách feed chỉ chấp nhận tin PUBLISHED.")
             }
             items.append(parsed)
@@ -2390,7 +2396,7 @@ public final class RecruitmentPostService: @unchecked Sendable {
             )
         }
         do {
-            let parsed = try RecruitmentPostContract.parseListEnvelope(root)
+            let parsed = try RecruitmentPostContract.parseListEnvelope(root, allowWithdrawn: true)
             return .success(parsed, statusCode: response.statusCode)
         } catch {
             return .failure(
