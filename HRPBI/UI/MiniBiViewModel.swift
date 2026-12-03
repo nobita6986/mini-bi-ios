@@ -11,6 +11,40 @@ import os
 private let dashboardPerfLogger = Logger(subsystem: "com.aistudio.minibi", category: "DashboardPerf")
 #endif
 
+public enum ChangePasswordOutcome: Equatable, Sendable {
+    case success
+    case validationError(String)
+    case invalidCurrentPassword(String)
+    case sessionExpired
+    case failure(String, code: String?)
+}
+
+public enum RecruitmentPostsTab: String, CaseIterable, Equatable, Sendable {
+    case published
+    case mine
+
+    public var titleVi: String {
+        switch self {
+        case .published: return "Tin đang tuyển"
+        case .mine: return "Tin của tôi"
+        }
+    }
+}
+
+public enum RecruitmentPostEditorMode: Equatable, Sendable {
+    case create
+    case edit(briefId: String, expectedVersion: Int, projectName: String, industrialParkName: String)
+    case repost(sourceBriefId: String)
+
+    public var navigationTitle: String {
+        switch self {
+        case .create: return "Đăng tin tuyển dụng"
+        case .edit: return "Chỉnh sửa tin tuyển dụng"
+        case .repost: return "Đăng lại tin tuyển dụng"
+        }
+    }
+}
+
 @MainActor
 public final class MiniBiViewModel: ObservableObject {
     // MARK: - Dependencies
@@ -82,6 +116,8 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var isTaskReminderSheetPresented: Bool = false
     @Published public var taskReminders: [TaskReminderItem] = []
     @Published public var isBulletinSheetPresented: Bool = false
+    @Published public var isHrpChangePasswordSheetPresented: Bool = false
+    @Published public private(set) var isChangingPassword: Bool = false
     @Published public var bulletinItems: [HrpBulletinItem] = HrpBulletinContract.REMOTE_API_ENABLED ? [] : HrpBulletinItem.defaultMockupItems
     @Published public var selectedBulletinCategory: HrpBulletinCategory = .all
     @Published public var selectedBulletinDetailId: String? = nil
@@ -334,6 +370,30 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var recruitmentPostDetailBriefId: String?
     private var recruitmentPostsFetchGeneration: Int64 = 0
     private var recruitmentPostDetailFetchGeneration: Int64 = 0
+
+    // My Recruitment Posts ("Tin của tôi" — Context / Mine / Create / Edit / Withdraw / Repost)
+    @Published public var selectedRecruitmentPostsTab: RecruitmentPostsTab = .published
+    @Published public var recruitmentPostContext: RecruitmentPostContext? = nil
+    @Published public var recruitmentPostContextLoading: Bool = false
+    @Published public var myRecruitmentPosts: [RecruitmentPostItem] = []
+    @Published public var myRecruitmentPostsLoading: Bool = false
+    @Published public var myRecruitmentPostsLoadingMore: Bool = false
+    @Published public var myRecruitmentPostsError: String? = nil
+    @Published public var myRecruitmentPostsHasMore: Bool = false
+    @Published public var myRecruitmentPostsNextCursor: String? = nil
+    @Published public var myRecruitmentPostsSnapshotToken: String? = nil
+    @Published public var isRecruitmentPostEditorPresented: Bool = false
+    @Published public var recruitmentPostEditorMode: RecruitmentPostEditorMode = .create
+    @Published public var recruitmentPostEditorProjectId: String = ""
+    @Published public var recruitmentPostEditorProvinceId: String = ""
+    @Published public var recruitmentPostEditorIndustrialParkId: String = ""
+    @Published public var recruitmentPostEditorDraft: RecruitmentPostContentDraft = RecruitmentPostContentDraft()
+    @Published public var recruitmentPostEditorLoading: Bool = false
+    @Published public var recruitmentPostEditorSubmitting: Bool = false
+    @Published public var recruitmentPostEditorError: String? = nil
+    @Published public var recruitmentPostWithdrawingBriefId: String? = nil
+    private var myRecruitmentPostsFetchGeneration: Int64 = 0
+    private var recruitmentPostMutationIdempotencyKeys: [String: (fingerprint: String, key: String)] = [:]
 
     // MARK: - Public Jobs Portal ("Sàn Việc Làm Miền Bắc" — Pre-login & Partner PR #63)
     @Published public var publicJobs: [PublicJobItem] = []
@@ -1474,6 +1534,7 @@ public final class MiniBiViewModel: ObservableObject {
         selectedPartnerTab = .recruitment
         selectedPartnerAccountSubSection = nil
         selectedPartnerPublicJobId = nil
+        isHrpChangePasswordSheetPresented = false
         if clearDraftRows {
             if let prevUserId = currentUser?.id, !prevUserId.isEmpty {
                 DirectEntryDraftStore.clear(forUserId: prevUserId, defaults: draftStoreDefaults)
@@ -1670,6 +1731,7 @@ public final class MiniBiViewModel: ObservableObject {
         selectedPartnerTab = .recruitment
         selectedPartnerAccountSubSection = nil
         selectedPartnerPublicJobId = nil
+        isHrpChangePasswordSheetPresented = false
         closePublicJobDetail()
         closeQuickApply()
         quickApplyApplicantName = ""
@@ -6623,6 +6685,20 @@ public final class MiniBiViewModel: ObservableObject {
         selectedRecruitmentPostDetail = nil
         recruitmentPostDetailError = nil
         recruitmentPostDetailBriefId = nil
+        selectedRecruitmentPostsTab = .published
+        recruitmentPostContext = nil
+        recruitmentPostContextLoading = false
+        myRecruitmentPosts = []
+        myRecruitmentPostsLoading = false
+        myRecruitmentPostsLoadingMore = false
+        myRecruitmentPostsError = nil
+        myRecruitmentPostsHasMore = false
+        myRecruitmentPostsNextCursor = nil
+        myRecruitmentPostsSnapshotToken = nil
+        myRecruitmentPostsFetchGeneration &+= 1
+        closeRecruitmentPostEditor()
+        recruitmentPostWithdrawingBriefId = nil
+        recruitmentPostMutationIdempotencyKeys = [:]
     }
 
     public func loadRecruitmentPosts(reset: Bool = true) async {
@@ -6852,9 +6928,7 @@ public final class MiniBiViewModel: ObservableObject {
             selectedRecruitmentPostDetail = item
             recruitmentPostDetailError = nil
             recruitmentPostDetailLoading = false
-            if let idx = recruitmentPosts.firstIndex(where: { $0.briefId == item.briefId }) {
-                recruitmentPosts[idx] = item
-            }
+            syncRecruitmentPostItemInLists(item)
 
         case .failure(let message, let httpStatus, let errorCode, _):
             if res.isCancelledRequest {
@@ -6893,6 +6967,590 @@ public final class MiniBiViewModel: ObservableObject {
         recruitmentPostDetailError = nil
         selectedRecruitmentPostDetail = nil
         recruitmentPostDetailBriefId = nil
+    }
+
+    // MARK: - My Recruitment Posts ("Tin của tôi" — Context / Mine / Create / Edit / Withdraw / Repost)
+
+    public var canCreateRecruitmentPost: Bool {
+        recruitmentPostContext?.canCreate == true
+            && !(recruitmentPostContext?.managedProjects.isEmpty ?? true)
+    }
+
+    public func canRepostRecruitmentPost(_ item: RecruitmentPostItem) -> Bool {
+        guard item.status == "WITHDRAWN", canCreateRecruitmentPost else { return false }
+        return recruitmentPostContext?.managedProjects.contains(where: { $0.projectId == item.project.projectId }) == true
+    }
+
+    public func resolveRecruitmentMutationIdempotencyKey(
+        operation: String,
+        payloadObject: [String: Any]
+    ) -> String {
+        let fingerprint: String = {
+            if let data = try? JSONSerialization.data(withJSONObject: payloadObject, options: [.sortedKeys]),
+               let str = String(data: data, encoding: .utf8) {
+                return str
+            }
+            return UUID().uuidString
+        }()
+        if let existing = recruitmentPostMutationIdempotencyKeys[operation],
+           existing.fingerprint == fingerprint {
+            return existing.key
+        }
+        let freshKey = UUID().uuidString.lowercased()
+        recruitmentPostMutationIdempotencyKeys[operation] = (fingerprint: fingerprint, key: freshKey)
+        return freshKey
+    }
+
+    private func syncRecruitmentPostItemInLists(_ item: RecruitmentPostItem) {
+        if item.status == "WITHDRAWN" {
+            recruitmentPosts.removeAll(where: { $0.briefId == item.briefId })
+        } else if let idx = recruitmentPosts.firstIndex(where: { $0.briefId == item.briefId }) {
+            recruitmentPosts[idx] = item
+        }
+        if let myIdx = myRecruitmentPosts.firstIndex(where: { $0.briefId == item.briefId }) {
+            myRecruitmentPosts[myIdx] = item
+        }
+        if selectedRecruitmentPostDetail?.briefId == item.briefId {
+            selectedRecruitmentPostDetail = item
+        }
+    }
+
+    public func loadRecruitmentPostContext(force: Bool = false) async {
+        guard currentUser?.isPartner != true, let token = captureSessionToken() else {
+            recruitmentPostContext = nil
+            return
+        }
+        if recruitmentPostContextLoading && !force { return }
+        if recruitmentPostContext != nil && !force { return }
+
+        recruitmentPostContextLoading = true
+        defer { recruitmentPostContextLoading = false }
+
+        let res = await recruitmentPostService.getContext()
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+
+        switch res {
+        case .success(let ctx, _):
+            recruitmentPostContext = ctx
+        case .failure(_, let httpStatus, let errorCode, _):
+            let code = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if httpStatus == 401 || code == "UNAUTHENTICATED" || code == "AUTH_UNAUTHENTICATED" {
+                expireSessionAndReturnToLogin()
+            } else if httpStatus == 403 || code == "ACTOR_NOT_AVAILABLE" || code == "RECRUITMENT_POST_ACCESS_DENIED" {
+                recruitmentPostContext = nil
+            }
+        }
+    }
+
+    public func selectRecruitmentPostsTab(_ tab: RecruitmentPostsTab) {
+        selectedRecruitmentPostsTab = tab
+        if tab == .mine && myRecruitmentPosts.isEmpty && !myRecruitmentPostsLoading {
+            Task { await loadMyRecruitmentPosts(reset: true) }
+        }
+    }
+
+    public func loadMyRecruitmentPosts(reset: Bool = true) async {
+        await loadMyRecruitmentPostsInternal(reset: reset, isSnapshotInvalidRetry: false)
+    }
+
+    public func loadMoreMyRecruitmentPosts() async {
+        guard !myRecruitmentPostsLoading,
+              !myRecruitmentPostsLoadingMore,
+              myRecruitmentPostsHasMore,
+              !recruitmentPostsAccessDenied,
+              !recruitmentPostsFeatureUnavailable else {
+            return
+        }
+        let cursor = myRecruitmentPostsNextCursor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let snapshot = myRecruitmentPostsSnapshotToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !cursor.isEmpty, !snapshot.isEmpty else { return }
+        await loadMyRecruitmentPostsInternal(reset: false, isSnapshotInvalidRetry: false)
+    }
+
+    private func loadMyRecruitmentPostsInternal(
+        reset: Bool,
+        isSnapshotInvalidRetry: Bool
+    ) async {
+        guard currentUser?.isPartner != true, let token = captureSessionToken() else {
+            resetRecruitmentPostsState()
+            return
+        }
+        if !reset && (myRecruitmentPostsLoading || myRecruitmentPostsLoadingMore) {
+            return
+        }
+
+        let expectedCursor: String? = reset
+            ? nil
+            : myRecruitmentPostsNextCursor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedSnapshot: String? = reset
+            ? nil
+            : myRecruitmentPostsSnapshotToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !reset && ((expectedCursor?.isEmpty ?? true) || (expectedSnapshot?.isEmpty ?? true)) {
+            return
+        }
+
+        if reset {
+            myRecruitmentPostsFetchGeneration &+= 1
+            myRecruitmentPostsLoading = true
+            myRecruitmentPostsLoadingMore = false
+            myRecruitmentPostsError = nil
+            myRecruitmentPostsNextCursor = nil
+            myRecruitmentPostsSnapshotToken = nil
+            myRecruitmentPostsHasMore = false
+        } else {
+            myRecruitmentPostsFetchGeneration &+= 1
+            myRecruitmentPostsLoadingMore = true
+            myRecruitmentPostsError = nil
+        }
+
+        let expectedGen = myRecruitmentPostsFetchGeneration
+        let res = await recruitmentPostService.listMyRecruitmentPosts(
+            pageSize: RecruitmentPostContract.defaultPageSize,
+            cursor: expectedCursor,
+            snapshotToken: expectedSnapshot
+        )
+        guard !Task.isCancelled,
+              isSessionValid(token),
+              myRecruitmentPostsFetchGeneration == expectedGen else {
+            if myRecruitmentPostsFetchGeneration == expectedGen {
+                myRecruitmentPostsLoading = false
+                myRecruitmentPostsLoadingMore = false
+            }
+            return
+        }
+
+        switch res {
+        case .success(let page, _):
+            if !reset {
+                guard myRecruitmentPostsNextCursor == expectedCursor,
+                      myRecruitmentPostsSnapshotToken == expectedSnapshot else {
+                    myRecruitmentPostsLoading = false
+                    myRecruitmentPostsLoadingMore = false
+                    return
+                }
+                myRecruitmentPosts = RecruitmentPostContract.mergeUniqueItems(
+                    current: myRecruitmentPosts,
+                    incoming: page.items
+                )
+                myRecruitmentPostsSnapshotToken = expectedSnapshot
+            } else {
+                myRecruitmentPosts = RecruitmentPostContract.mergeUniqueItems(
+                    current: [],
+                    incoming: page.items
+                )
+                myRecruitmentPostsSnapshotToken = page.snapshotToken
+            }
+            myRecruitmentPostsHasMore = page.hasMore
+            myRecruitmentPostsNextCursor = page.nextCursor
+            myRecruitmentPostsError = nil
+            myRecruitmentPostsLoading = false
+            myRecruitmentPostsLoadingMore = false
+
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if res.isCancelledRequest {
+                myRecruitmentPostsLoading = false
+                myRecruitmentPostsLoadingMore = false
+                return
+            }
+            let code = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if httpStatus == 401 || code == "UNAUTHENTICATED" || code == "AUTH_UNAUTHENTICATED" {
+                expireSessionAndReturnToLogin()
+                return
+            }
+            if httpStatus == 403 || code == "ACTOR_NOT_AVAILABLE" || code == "RECRUITMENT_POST_ACCESS_DENIED" {
+                myRecruitmentPosts = []
+                myRecruitmentPostsHasMore = false
+                myRecruitmentPostsNextCursor = nil
+                myRecruitmentPostsSnapshotToken = nil
+                myRecruitmentPostsLoading = false
+                myRecruitmentPostsLoadingMore = false
+                myRecruitmentPostsError = RecruitmentPostContract.errorMessageForCode(code)
+                return
+            }
+            if code == "RECRUITMENT_POST_SNAPSHOT_INVALID" || code == "SNAPSHOT_EXPIRED" || code == "INVALID_CURSOR" {
+                if !isSnapshotInvalidRetry {
+                    myRecruitmentPostsLoading = false
+                    myRecruitmentPostsLoadingMore = false
+                    await loadMyRecruitmentPostsInternal(reset: true, isSnapshotInvalidRetry: true)
+                    return
+                }
+                myRecruitmentPostsLoading = false
+                myRecruitmentPostsLoadingMore = false
+                myRecruitmentPostsError = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_UNAVAILABLE")
+                return
+            }
+            myRecruitmentPostsLoading = false
+            myRecruitmentPostsLoadingMore = false
+            myRecruitmentPostsError = message.isEmpty
+                ? RecruitmentPostContract.errorMessageForCode(code)
+                : message
+        }
+    }
+
+    public func openCreateRecruitmentPostEditor() {
+        guard canCreateRecruitmentPost, let ctx = recruitmentPostContext else {
+            showBanner("Tài khoản chưa được cấp quyền đăng tin tuyển dụng.", isError: true)
+            return
+        }
+        recruitmentPostMutationIdempotencyKeys.removeValue(forKey: "create")
+        recruitmentPostEditorMode = .create
+        recruitmentPostEditorProjectId = ctx.managedProjects.first?.projectId ?? ""
+        let activeParks = ctx.industrialParks.filter(\.active)
+        let preferredPark = activeParks.first ?? ctx.industrialParks.first
+        let activeProvinces = ctx.provinces.filter(\.active)
+        let preferredProvinceId = preferredPark?.provinceId
+            ?? activeProvinces.first?.provinceId
+            ?? ctx.provinces.first?.provinceId
+            ?? ""
+        recruitmentPostEditorProvinceId = preferredProvinceId
+        recruitmentPostEditorIndustrialParkId = preferredPark?.industrialParkId ?? ""
+        let defaultLaborKey = ctx.laborTypes.first(where: \.active)?.laborTypeKey
+            ?? ctx.laborTypes.first?.laborTypeKey
+        recruitmentPostEditorDraft = RecruitmentPostContentDraft.empty(
+            defaultManagerName: currentUser?.fullName ?? "",
+            defaultLaborTypeKey: defaultLaborKey
+        )
+        recruitmentPostEditorError = nil
+        recruitmentPostEditorLoading = false
+        recruitmentPostEditorSubmitting = false
+        isRecruitmentPostEditorPresented = true
+    }
+
+    public func openEditRecruitmentPostEditor(briefId: String) async {
+        guard currentUser?.isPartner != true, let token = captureSessionToken() else { return }
+        let cleanBriefId = briefId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBriefId.isEmpty else { return }
+
+        recruitmentPostMutationIdempotencyKeys.removeValue(forKey: "edit:\(cleanBriefId)")
+        recruitmentPostEditorError = nil
+        recruitmentPostEditorLoading = true
+
+        let res = await recruitmentPostService.getRecruitmentPostDetail(briefId: cleanBriefId)
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        recruitmentPostEditorLoading = false
+
+        switch res {
+        case .success(let item, _):
+            syncRecruitmentPostItemInLists(item)
+            guard item.status == "PUBLISHED" && item.allowedActions.canEdit else {
+                showBanner("Tin này hiện không còn quyền chỉnh sửa.", isError: true)
+                return
+            }
+            recruitmentPostEditorMode = .edit(
+                briefId: item.briefId,
+                expectedVersion: item.version,
+                projectName: item.project.displayName,
+                industrialParkName: "\(item.industrialPark.displayName) · \(item.province.displayName)"
+            )
+            recruitmentPostEditorProjectId = item.project.projectId
+            recruitmentPostEditorProvinceId = item.province.provinceId
+            recruitmentPostEditorIndustrialParkId = item.industrialPark.industrialParkId
+            recruitmentPostEditorDraft = RecruitmentPostContentDraft.fromItem(item)
+            recruitmentPostEditorSubmitting = false
+            closeRecruitmentPostDetail()
+            isRecruitmentPostEditorPresented = true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            let code = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if httpStatus == 401 || code == "UNAUTHENTICATED" || code == "AUTH_UNAUTHENTICATED" {
+                expireSessionAndReturnToLogin()
+                return
+            }
+            if httpStatus == 403 || code == "RECRUITMENT_POST_ACCESS_DENIED" {
+                await loadRecruitmentPostContext(force: true)
+            }
+            closeRecruitmentPostDetail()
+            showBanner(message.isEmpty ? RecruitmentPostContract.errorMessageForCode(code) : message, isError: true)
+        }
+    }
+
+    public func openRepostRecruitmentPostEditor(from item: RecruitmentPostItem) async {
+        guard canRepostRecruitmentPost(item) else {
+            showBanner("Không thể đăng lại tin thuộc dự án không còn quản lý.", isError: true)
+            return
+        }
+        guard let token = captureSessionToken() else { return }
+        recruitmentPostMutationIdempotencyKeys.removeValue(forKey: "create")
+        recruitmentPostEditorLoading = true
+        let detailRes = await recruitmentPostService.getRecruitmentPostDetail(briefId: item.briefId)
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        recruitmentPostEditorLoading = false
+
+        let sourceItem: RecruitmentPostItem
+        switch detailRes {
+        case .success(let fresh, _):
+            syncRecruitmentPostItemInLists(fresh)
+            guard canRepostRecruitmentPost(fresh) else {
+                showBanner("Tin này hiện không đủ điều kiện đăng lại.", isError: true)
+                return
+            }
+            sourceItem = fresh
+        case .failure(_, let httpStatus, let errorCode, _):
+            let code = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if httpStatus == 401 || code == "UNAUTHENTICATED" || code == "AUTH_UNAUTHENTICATED" {
+                expireSessionAndReturnToLogin()
+                return
+            }
+            if httpStatus == 403 || code == "RECRUITMENT_POST_ACCESS_DENIED" {
+                await loadRecruitmentPostContext(force: true)
+                closeRecruitmentPostDetail()
+                showBanner(RecruitmentPostContract.errorMessageForCode(code), isError: true)
+                return
+            }
+            sourceItem = item
+        }
+
+        recruitmentPostEditorMode = .repost(sourceBriefId: sourceItem.briefId)
+        recruitmentPostEditorProjectId = sourceItem.project.projectId
+        recruitmentPostEditorProvinceId = sourceItem.province.provinceId
+        recruitmentPostEditorIndustrialParkId = sourceItem.industrialPark.industrialParkId
+        recruitmentPostEditorDraft = RecruitmentPostContentDraft.fromItem(sourceItem)
+        recruitmentPostEditorError = nil
+        recruitmentPostEditorSubmitting = false
+        closeRecruitmentPostDetail()
+        isRecruitmentPostEditorPresented = true
+    }
+
+    public func closeRecruitmentPostEditor() {
+        isRecruitmentPostEditorPresented = false
+        recruitmentPostEditorError = nil
+        recruitmentPostEditorLoading = false
+        recruitmentPostEditorSubmitting = false
+        recruitmentPostMutationIdempotencyKeys.removeValue(forKey: "create")
+        if case .edit(let briefId, _, _, _) = recruitmentPostEditorMode {
+            recruitmentPostMutationIdempotencyKeys.removeValue(forKey: "edit:\(briefId)")
+        }
+    }
+
+    @discardableResult
+    public func submitRecruitmentPostEditor() async -> Bool {
+        guard !recruitmentPostEditorSubmitting, let token = captureSessionToken() else {
+            return false
+        }
+        recruitmentPostEditorError = nil
+        if let validationError = recruitmentPostEditorDraft.validateLocal() {
+            recruitmentPostEditorError = validationError
+            return false
+        }
+
+        recruitmentPostEditorSubmitting = true
+        defer { recruitmentPostEditorSubmitting = false }
+
+        switch recruitmentPostEditorMode {
+        case .create, .repost:
+            let cleanProjectId = recruitmentPostEditorProjectId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanParkId = recruitmentPostEditorIndustrialParkId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanProjectId.isEmpty, !cleanParkId.isEmpty else {
+                recruitmentPostEditorError = "Vui lòng chọn dự án và khu công nghiệp."
+                return false
+            }
+            let payloadBody = RecruitmentPostContract.buildCreateBody(
+                projectId: cleanProjectId,
+                industrialParkId: cleanParkId,
+                content: recruitmentPostEditorDraft
+            )
+            let idempotencyKey = resolveRecruitmentMutationIdempotencyKey(
+                operation: "create",
+                payloadObject: payloadBody
+            )
+            let res = await recruitmentPostService.createRecruitmentPost(
+                projectId: cleanProjectId,
+                industrialParkId: cleanParkId,
+                content: recruitmentPostEditorDraft,
+                idempotencyKey: idempotencyKey
+            )
+            guard !Task.isCancelled, isSessionValid(token) else { return false }
+
+            switch res {
+            case .success(let result, _):
+                recruitmentPostMutationIdempotencyKeys.removeValue(forKey: "create")
+                syncRecruitmentPostItemInLists(result.post)
+                closeRecruitmentPostEditor()
+                selectedRecruitmentPostsTab = .mine
+                await loadMyRecruitmentPosts(reset: true)
+                await loadRecruitmentPosts(reset: true)
+                showBanner("Đã đăng tin tuyển dụng mới.")
+                return true
+
+            case .failure(let message, let httpStatus, let errorCode, _):
+                let code = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if httpStatus == 401 || code == "UNAUTHENTICATED" || code == "AUTH_UNAUTHENTICATED" {
+                    expireSessionAndReturnToLogin()
+                    return false
+                }
+                if httpStatus == 403 || code == "RECRUITMENT_POST_ACCESS_DENIED" || code == "ACTOR_NOT_AVAILABLE" {
+                    recruitmentPostMutationIdempotencyKeys.removeValue(forKey: "create")
+                    await loadRecruitmentPostContext(force: true)
+                    recruitmentPostEditorError = RecruitmentPostContract.errorMessageForCode(code)
+                    return false
+                }
+                if httpStatus == 400 || httpStatus == 422 {
+                    recruitmentPostMutationIdempotencyKeys.removeValue(forKey: "create")
+                }
+                recruitmentPostEditorError = message.isEmpty
+                    ? RecruitmentPostContract.errorMessageForCode(code)
+                    : message
+                return false
+            }
+
+        case .edit(let briefId, let expectedVersion, _, _):
+            let opKey = "edit:\(briefId)"
+            let payloadBody = RecruitmentPostContract.buildUpdateBody(
+                expectedVersion: expectedVersion,
+                content: recruitmentPostEditorDraft
+            )
+            let idempotencyKey = resolveRecruitmentMutationIdempotencyKey(
+                operation: opKey,
+                payloadObject: payloadBody
+            )
+            let res = await recruitmentPostService.updateRecruitmentPost(
+                briefId: briefId,
+                expectedVersion: expectedVersion,
+                content: recruitmentPostEditorDraft,
+                idempotencyKey: idempotencyKey
+            )
+            guard !Task.isCancelled, isSessionValid(token) else { return false }
+
+            switch res {
+            case .success(let result, _):
+                recruitmentPostMutationIdempotencyKeys.removeValue(forKey: opKey)
+                syncRecruitmentPostItemInLists(result.post)
+                closeRecruitmentPostEditor()
+                await loadMyRecruitmentPosts(reset: true)
+                await loadRecruitmentPosts(reset: true)
+                showBanner(result.changed ? "Đã cập nhật tin tuyển dụng." : "Không có thay đổi mới trên tin tuyển dụng.")
+                return true
+
+            case .failure(let message, let httpStatus, let errorCode, _):
+                let code = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if httpStatus == 401 || code == "UNAUTHENTICATED" || code == "AUTH_UNAUTHENTICATED" {
+                    expireSessionAndReturnToLogin()
+                    return false
+                }
+                if code == "RECRUITMENT_POST_STALE" {
+                    recruitmentPostMutationIdempotencyKeys.removeValue(forKey: opKey)
+                    let reloadRes = await recruitmentPostService.getRecruitmentPostDetail(briefId: briefId)
+                    guard !Task.isCancelled, isSessionValid(token) else { return false }
+                    if case .success(let latest, _) = reloadRes {
+                        syncRecruitmentPostItemInLists(latest)
+                        if latest.status == "WITHDRAWN" {
+                            closeRecruitmentPostEditor()
+                            showBanner(RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ALREADY_WITHDRAWN"), isError: true)
+                            return false
+                        }
+                        recruitmentPostEditorMode = .edit(
+                            briefId: latest.briefId,
+                            expectedVersion: latest.version,
+                            projectName: latest.project.displayName,
+                            industrialParkName: "\(latest.industrialPark.displayName) · \(latest.province.displayName)"
+                        )
+                        recruitmentPostEditorDraft = RecruitmentPostContentDraft.fromItem(latest)
+                        recruitmentPostEditorError = "Tin đã được cập nhật ở phiên bản v\(latest.version). Đã tải lại nội dung mới nhất — vui lòng kiểm tra trước khi lưu lại."
+                    } else {
+                        recruitmentPostEditorError = RecruitmentPostContract.errorMessageForCode(code)
+                    }
+                    return false
+                }
+                if code == "RECRUITMENT_POST_ALREADY_WITHDRAWN" {
+                    recruitmentPostMutationIdempotencyKeys.removeValue(forKey: opKey)
+                    let reloadRes = await recruitmentPostService.getRecruitmentPostDetail(briefId: briefId)
+                    if case .success(let latest, _) = reloadRes {
+                        syncRecruitmentPostItemInLists(latest)
+                    } else {
+                        recruitmentPosts.removeAll(where: { $0.briefId == briefId })
+                    }
+                    closeRecruitmentPostEditor()
+                    showBanner(RecruitmentPostContract.errorMessageForCode(code), isError: true)
+                    return false
+                }
+                if httpStatus == 403 || code == "RECRUITMENT_POST_ACCESS_DENIED" || code == "ACTOR_NOT_AVAILABLE" {
+                    recruitmentPostMutationIdempotencyKeys.removeValue(forKey: opKey)
+                    await loadRecruitmentPostContext(force: true)
+                    recruitmentPostEditorError = RecruitmentPostContract.errorMessageForCode(code)
+                    return false
+                }
+                if httpStatus == 400 || httpStatus == 422 {
+                    recruitmentPostMutationIdempotencyKeys.removeValue(forKey: opKey)
+                }
+                recruitmentPostEditorError = message.isEmpty
+                    ? RecruitmentPostContract.errorMessageForCode(code)
+                    : message
+                return false
+            }
+        }
+    }
+
+    @discardableResult
+    public func withdrawRecruitmentPost(_ item: RecruitmentPostItem) async -> Bool {
+        guard item.status == "PUBLISHED",
+              item.allowedActions.canWithdraw,
+              recruitmentPostWithdrawingBriefId == nil,
+              let token = captureSessionToken() else {
+            return false
+        }
+
+        let opKey = "withdraw:\(item.briefId)"
+        let idempotencyKey = resolveRecruitmentMutationIdempotencyKey(
+            operation: opKey,
+            payloadObject: RecruitmentPostContract.buildWithdrawBody(expectedVersion: item.version)
+        )
+        recruitmentPostWithdrawingBriefId = item.briefId
+        defer {
+            if recruitmentPostWithdrawingBriefId == item.briefId {
+                recruitmentPostWithdrawingBriefId = nil
+            }
+        }
+
+        let res = await recruitmentPostService.withdrawRecruitmentPost(
+            briefId: item.briefId,
+            expectedVersion: item.version,
+            idempotencyKey: idempotencyKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+
+        switch res {
+        case .success(let result, _):
+            recruitmentPostMutationIdempotencyKeys.removeValue(forKey: opKey)
+            syncRecruitmentPostItemInLists(result.post)
+            await loadRecruitmentPosts(reset: true)
+            showBanner("Đã rút tin tuyển dụng.")
+            return true
+
+        case .failure(let message, let httpStatus, let errorCode, _):
+            let code = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if httpStatus == 401 || code == "UNAUTHENTICATED" || code == "AUTH_UNAUTHENTICATED" {
+                expireSessionAndReturnToLogin()
+                return false
+            }
+            if code == "RECRUITMENT_POST_STALE" {
+                recruitmentPostMutationIdempotencyKeys.removeValue(forKey: opKey)
+                let reloadRes = await recruitmentPostService.getRecruitmentPostDetail(briefId: item.briefId)
+                if case .success(let latest, _) = reloadRes {
+                    syncRecruitmentPostItemInLists(latest)
+                }
+                showBanner("Tin đã được cập nhật phiên bản mới, vừa tải lại dữ liệu mới nhất.", isError: true)
+                return false
+            }
+            if code == "RECRUITMENT_POST_ALREADY_WITHDRAWN" {
+                recruitmentPostMutationIdempotencyKeys.removeValue(forKey: opKey)
+                let reloadRes = await recruitmentPostService.getRecruitmentPostDetail(briefId: item.briefId)
+                if case .success(let latest, _) = reloadRes {
+                    syncRecruitmentPostItemInLists(latest)
+                } else {
+                    recruitmentPosts.removeAll(where: { $0.briefId == item.briefId })
+                }
+                showBanner(RecruitmentPostContract.errorMessageForCode(code), isError: true)
+                return false
+            }
+            if httpStatus == 403 || code == "RECRUITMENT_POST_ACCESS_DENIED" || code == "ACTOR_NOT_AVAILABLE" {
+                recruitmentPostMutationIdempotencyKeys.removeValue(forKey: opKey)
+                await loadRecruitmentPostContext(force: true)
+                showBanner(RecruitmentPostContract.errorMessageForCode(code), isError: true)
+                return false
+            }
+            showBanner(message.isEmpty ? RecruitmentPostContract.errorMessageForCode(code) : message, isError: true)
+            return false
+        }
     }
 
     // MARK: - Public Jobs Portal & Quick Apply (`https://vieclammienbac.com.vn` — PR #63)
@@ -7481,7 +8139,90 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
+    public static func validateChangePasswordInputs(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String
+    ) -> String? {
+        if currentPassword.isEmpty {
+            return "Vui lòng nhập mật khẩu hiện tại."
+        }
+        if newPassword.count < 8 {
+            return "Mật khẩu mới phải có ít nhất 8 ký tự."
+        }
+        if newPassword == currentPassword {
+            return "Mật khẩu mới phải khác mật khẩu hiện tại."
+        }
+        if newPassword != confirmPassword {
+            return "Xác nhận mật khẩu mới không khớp."
+        }
+        return nil
+    }
+
+    @MainActor
+    public func submitChangePassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String
+    ) async -> ChangePasswordOutcome {
+        guard !isChangingPassword else {
+            return .failure("Đang xử lý đổi mật khẩu.", code: "IN_FLIGHT")
+        }
+        if let validationMsg = Self.validateChangePasswordInputs(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            confirmPassword: confirmPassword
+        ) {
+            return .validationError(validationMsg)
+        }
+
+        isChangingPassword = true
+        defer { isChangingPassword = false }
+
+        let body: [String: Any] = [
+            "currentPassword": currentPassword,
+            "newPassword": newPassword,
+            "confirmPassword": confirmPassword
+        ]
+        let response = await repository.httpClient.request(
+            method: "POST",
+            path: "/api/auth/change-password",
+            jsonBody: body
+        )
+
+        if response.isSuccess {
+            let refreshed = await repository.fetchCurrentUser()
+            if case .success(let updatedUser, _) = refreshed {
+                currentUser = updatedUser
+            }
+            return .success
+        }
+
+        let code = response.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if response.statusCode == 401 {
+            if code == "AUTH_INVALID_CURRENT_PASSWORD" {
+                return .invalidCurrentPassword("Mật khẩu hiện tại không đúng.")
+            }
+            expireSessionAndReturnToLogin()
+            return .sessionExpired
+        }
+
+        switch code {
+        case "AUTH_PASSWORD_TOO_WEAK":
+            return .failure("Mật khẩu mới chưa đủ mạnh hoặc không được phép sử dụng.", code: code)
+        case "CSRF_REJECTED":
+            return .failure("Yêu cầu không hợp lệ từ nguồn hiện tại.", code: code)
+        default:
+            let msg = (response.errorMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(msg.isEmpty ? "Đổi mật khẩu thất bại. Vui lòng thử lại." : msg, code: code)
+        }
+    }
+
     private func handlePartnerFinanceUnauthorized() {
+        expireSessionAndReturnToLogin()
+    }
+
+    private func expireSessionAndReturnToLogin() {
         sessionGeneration &+= 1
         cancelAllSessionTasks()
         resetPartnerFinanceState()
@@ -7496,6 +8237,7 @@ public final class MiniBiViewModel: ObservableObject {
         selectedPartnerTab = .recruitment
         selectedPartnerAccountSubSection = nil
         selectedPartnerPublicJobId = nil
+        isHrpChangePasswordSheetPresented = false
         loginErrorMessage = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
         resetSessionScopedState(clearDraftRows: false)
         syncBulletinAppBadge()

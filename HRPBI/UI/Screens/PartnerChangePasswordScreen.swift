@@ -1,8 +1,10 @@
 import SwiftUI
 
-// MARK: - Partner Change Password Screen
-// POST /api/auth/change-password  → body: {currentPassword, newPassword, confirmPassword}
-// On success: call fetchCurrentUser() to refresh session cookie
+// MARK: - Shared Change Password Screen (HRP + Vendor/CTV)
+// POST /api/auth/change-password -> body: {currentPassword, newPassword, confirmPassword}
+// On success: refreshes session cookie via fetchCurrentUser() and clears sensitive state.
+
+typealias ChangePasswordScreen = PartnerChangePasswordScreen
 
 struct PartnerChangePasswordScreen: View {
     @ObservedObject var viewModel: MiniBiViewModel
@@ -12,15 +14,13 @@ struct PartnerChangePasswordScreen: View {
     @State private var currentPassword = ""
     @State private var newPassword = ""
     @State private var confirmPassword = ""
-    @State private var isLoading = false
     @State private var errorMessage: String? = nil
     @State private var showSuccess = false
 
-    private var validationError: String? {
-        if currentPassword.isEmpty { return "Vui lòng nhập mật khẩu hiện tại" }
-        if newPassword.count < 8 { return "Mật khẩu mới phải có ít nhất 8 ký tự" }
-        if newPassword != confirmPassword { return "Xác nhận mật khẩu không khớp" }
-        return nil
+    private func clearPasswordsInMemory() {
+        currentPassword = ""
+        newPassword = ""
+        confirmPassword = ""
     }
 
     var body: some View {
@@ -92,19 +92,24 @@ struct PartnerChangePasswordScreen: View {
                     } label: {
                         HStack {
                             Spacer()
-                            if isLoading { ProgressView().padding(.trailing, 6) }
+                            if viewModel.isChangingPassword { ProgressView().padding(.trailing, 6) }
                             Text("Đổi mật khẩu").bold()
                             Spacer()
                         }
                     }
                     .foregroundColor(theme.primary)
-                    .disabled(isLoading)
+                    .disabled(viewModel.isChangingPassword)
+                    .accessibilityIdentifier("change_password_submit_button")
                 }
             }
         }
         .navigationBarHidden(true)
+        .onDisappear {
+            clearPasswordsInMemory()
+        }
         .alert("Đổi mật khẩu thành công", isPresented: $showSuccess) {
             Button("OK") {
+                clearPasswordsInMemory()
                 if let onBack {
                     onBack()
                 } else {
@@ -118,28 +123,26 @@ struct PartnerChangePasswordScreen: View {
 
     private func changePassword() async {
         errorMessage = nil
-        if let validErr = validationError {
-            errorMessage = validErr
-            return
-        }
-        isLoading = true
-        let body: [String: Any] = [
-            "currentPassword": currentPassword,
-            "newPassword": newPassword,
-            "confirmPassword": confirmPassword
-        ]
-        let response = await viewModel.repository.httpClient.request(
-            method: "POST",
-            path: "/api/auth/change-password",
-            jsonBody: body
+        let outcome = await viewModel.submitChangePassword(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            confirmPassword: confirmPassword
         )
-        isLoading = false
-        guard response.isSuccess else {
-            errorMessage = response.errorMessage ?? "Đổi mật khẩu thất bại"
-            return
+        switch outcome {
+        case .success:
+            clearPasswordsInMemory()
+            showSuccess = true
+        case .validationError(let message),
+             .invalidCurrentPassword(let message),
+             .failure(let message, _):
+            errorMessage = message
+        case .sessionExpired:
+            clearPasswordsInMemory()
+            if let onBack {
+                onBack()
+            } else {
+                dismiss()
+            }
         }
-        // Refresh session to pick up new cookie
-        _ = await viewModel.repository.fetchCurrentUser()
-        showSuccess = true
     }
 }

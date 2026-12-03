@@ -181,6 +181,15 @@ public struct MainContainerView: View {
                                 }
                             }
                             Divider()
+                            if viewModel.currentUser?.isPartner != true {
+                                Button {
+                                    HapticsManager.selection()
+                                    viewModel.isHrpChangePasswordSheetPresented = true
+                                } label: {
+                                    Label("Đổi mật khẩu", systemImage: "key.fill")
+                                }
+                                .accessibilityIdentifier("topbar_change_password_button")
+                            }
                             Button(role: .destructive) {
                                 HapticsManager.warning()
                                 Task { await viewModel.performLogout() }
@@ -382,6 +391,12 @@ public struct MainContainerView: View {
         .sheet(isPresented: hrpOnlySheetBinding($viewModel.isNotificationSheetPresented)) {
             NotificationDrawerSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
+        }
+        .sheet(isPresented: hrpOnlySheetBinding($viewModel.isHrpChangePasswordSheetPresented)) {
+            ChangePasswordScreen(viewModel: viewModel, onBack: {
+                viewModel.isHrpChangePasswordSheetPresented = false
+            })
+            .hrpSheetPresentation(detents: [.medium, .large])
         }
     }
 

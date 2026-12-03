@@ -10801,8 +10801,8 @@ final class HRPBTests: XCTestCase {
                 "DEFAULT_SERVER_HOST": "bi.hrpartner.vn",
                 "APP_DISPLAY_NAME": "HRP BI",
                 "BRAND_BADGE_LABEL": "BI",
-                "CFBundleShortVersionString": "1.1.3",
-                "CFBundleVersion": "184"
+                "CFBundleShortVersionString": "1.1.4",
+                "CFBundleVersion": "188"
             ],
             bundleIdentifier: "com.aistudio.minibi.hrpbia",
             compiledStaging: false,
@@ -10810,5 +10810,718 @@ final class HRPBTests: XCTestCase {
         )
         XCTAssertEqual(prodEnv.defaultBaseUrl, "https://bi.hrpartner.vn")
         XCTAssertEqual(prodEnv.variant, .release)
+
+        let greenUatEnv = AppEnvironmentConfig.fromInfoDictionary(
+            [
+                "DEFAULT_SERVER_HOST": "bi.x-ai.click",
+                "APP_DISPLAY_NAME": "HRP BI UAT",
+                "BRAND_BADGE_LABEL": "UAT",
+                "CFBundleShortVersionString": "1.1.4",
+                "CFBundleVersion": "188"
+            ],
+            bundleIdentifier: "com.aistudio.minibi.hrpbia",
+            compiledStaging: false,
+            uatDiagnosticsCompiled: true
+        )
+        XCTAssertEqual(greenUatEnv.defaultBaseUrl, "https://bi.x-ai.click")
+        XCTAssertEqual(greenUatEnv.appBrandBadgeText, "UAT")
+        XCTAssertTrue(greenUatEnv.enforceHttps)
+    }
+
+    // MARK: - Shared Change Password (HRP & Vendor/CTV) Tests
+
+    @MainActor
+    func testChangePasswordHrpAndPartnerValidationError401SemanticsAndSessionRefresh() async throws {
+        var changePasswordMode = "success"
+        var capturedBodies: [[String: Any]] = []
+        var capturedCookieHeaders: [String] = []
+        var capturedOrigins: [String] = []
+        var refreshedUserRole = "USER"
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let path = url.path
+            if path == "/api/auth/change-password" {
+                capturedCookieHeaders.append(req.allHTTPHeaderFields?["Cookie"] ?? "")
+                capturedOrigins.append(req.allHTTPHeaderFields?["Origin"] ?? "")
+                if let bodyData = req.httpBody,
+                   let bodyObj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
+                    capturedBodies.append(bodyObj)
+                }
+                switch changePasswordMode {
+                case "invalid_current":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 401,
+                        json: #"{"ok":false,"code":"AUTH_INVALID_CURRENT_PASSWORD"}"#
+                    )
+                case "unauthenticated":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 401,
+                        json: #"{"ok":false,"code":"UNAUTHENTICATED"}"#
+                    )
+                case "auth_unauthenticated":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 401,
+                        json: #"{"ok":false,"code":"AUTH_UNAUTHENTICATED"}"#
+                    )
+                default:
+                    let resp = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "application/json",
+                            "Set-Cookie": "sb-access-token=rotated-token-v2; Path=/; HttpOnly"
+                        ]
+                    )!
+                    return (resp, Data(#"{"ok":true}"#.utf8))
+                }
+            }
+            if path == "/api/auth/me" {
+                capturedCookieHeaders.append(req.allHTTPHeaderFields?["Cookie"] ?? "")
+                let json: String
+                if refreshedUserRole == "PARTNER" {
+                    json = #"{"ok":true,"actor":{"app_user_id":"partner-1","username":"VND001","display_name":"Vendor 01","partner_account":{"partner_kind":"VENDOR","partner_code":"VND001","account_state":"ACTIVE","must_change_password":false}}}"#
+                } else {
+                    json = #"{"ok":true,"actor":{"app_user_id":"hrp-1","username":"hrp.staff01","display_name":"Nhân viên HRP","role":"USER","role_label":"Nhân sự","permissions":["entry_read","recruitment_posts_read"],"allowed_worker_tabs":["managed"]}}"#
+                }
+                return Self.makeJsonResponse(req, statusCode: 200, json: json)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+        }
+        defer { MockURLProtocol.resetRecordedUrls() }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "change.password.shared")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+
+        let hrpUser = MiniBiUser(
+            id: "hrp-1",
+            username: "hrp.staff01",
+            fullName: "Nhân viên HRP",
+            permissions: ["entry_read", "recruitment_posts_read"],
+            allowedWorkerTabs: ["managed"]
+        )
+        vm.currentUser = hrpUser
+        vm.isAuthenticated = true
+        let initialCookieUrl = URL(string: "\(vm.repository.httpClient.baseUrl)/api/auth/login")!
+        vm.repository.httpClient.cookieStore.saveFromResponseHeaders(
+            ["Set-Cookie": "sb-access-token=initial-token-v1; Path=/; HttpOnly"],
+            for: initialCookieUrl
+        )
+
+        // Verify entry-point visibility rules: HRP uses top-bar menu, Partner uses PartnerAccountTabView (.changePassword)
+        XCTAssertTrue(vm.shouldShowTopBarBulletinAndReminder)
+        vm.isHrpChangePasswordSheetPresented = true
+        XCTAssertTrue(vm.isHrpChangePasswordSheetPresented)
+        let partnerUser = MiniBiUser(
+            id: "partner-1",
+            username: "VND001",
+            fullName: "Vendor 01",
+            partnerAccount: PartnerAccountInfo(
+                partnerKind: "VENDOR",
+                partnerCode: "VND001",
+                accountState: "ACTIVE",
+                mustChangePassword: false
+            )
+        )
+        vm.currentUser = partnerUser
+        vm.selectPartnerTab(.account)
+        vm.openPartnerAccountSubSection(.changePassword)
+        XCTAssertEqual(vm.selectedPartnerAccountSubSection, .changePassword)
+        XCTAssertFalse(vm.shouldShowTopBarBulletinAndReminder)
+
+        // Switch back to HRP user for validation + 401 + success flows
+        vm.currentUser = hrpUser
+
+        // 1. Client validation rejects short password, identical password, and mismatch with zero HTTP calls
+        let shortRes = await vm.submitChangePassword(currentPassword: "oldPass123", newPassword: "123", confirmPassword: "123")
+        XCTAssertEqual(shortRes, .validationError("Mật khẩu mới phải có ít nhất 8 ký tự."))
+        let sameRes = await vm.submitChangePassword(currentPassword: "samePass123", newPassword: "samePass123", confirmPassword: "samePass123")
+        XCTAssertEqual(sameRes, .validationError("Mật khẩu mới phải khác mật khẩu hiện tại."))
+        let mismatchRes = await vm.submitChangePassword(currentPassword: "oldPass123", newPassword: "newPass1234", confirmPassword: "diffPass1234")
+        XCTAssertEqual(mismatchRes, .validationError("Xác nhận mật khẩu mới không khớp."))
+        XCTAssertTrue(capturedBodies.isEmpty)
+
+        // 2. 401 AUTH_INVALID_CURRENT_PASSWORD displays form error and KEEPS active session & cookies
+        changePasswordMode = "invalid_current"
+        let invalidCurrRes = await vm.submitChangePassword(
+            currentPassword: "wrongPass123",
+            newPassword: "newPass1234",
+            confirmPassword: "newPass1234"
+        )
+        XCTAssertEqual(invalidCurrRes, .invalidCurrentPassword("Mật khẩu hiện tại không đúng."))
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertNotNil(vm.currentUser)
+        XCTAssertNotNil(vm.repository.httpClient.cookieStore.cookieHeader(for: initialCookieUrl))
+        XCTAssertEqual(capturedBodies.count, 1)
+        XCTAssertEqual(capturedBodies[0]["currentPassword"] as? String, "wrongPass123")
+        XCTAssertEqual(capturedBodies[0]["newPassword"] as? String, "newPass1234")
+        XCTAssertEqual(capturedBodies[0]["confirmPassword"] as? String, "newPass1234")
+        XCTAssertFalse(capturedOrigins[0].isEmpty)
+
+        // 3. Success rotates cookie via Set-Cookie and refreshes actor via /api/auth/me (HRP + Partner)
+        changePasswordMode = "success"
+        capturedCookieHeaders.removeAll()
+        refreshedUserRole = "USER"
+        let okHrpRes = await vm.submitChangePassword(
+            currentPassword: "oldPass123",
+            newPassword: "newPass1234",
+            confirmPassword: "newPass1234"
+        )
+        XCTAssertEqual(okHrpRes, .success)
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertEqual(vm.currentUser?.id, "hrp-1")
+        XCTAssertTrue(
+            capturedCookieHeaders.last?.contains("sb-access-token=rotated-token-v2") == true,
+            "fetchCurrentUser must send newly rotated Set-Cookie after password change"
+        )
+
+        refreshedUserRole = "PARTNER"
+        let okPartnerRes = await vm.submitChangePassword(
+            currentPassword: "newPass1234",
+            newPassword: "partnerPass99",
+            confirmPassword: "partnerPass99"
+        )
+        XCTAssertEqual(okPartnerRes, .success)
+        XCTAssertTrue(vm.currentUser?.isVendorPartner == true)
+
+        // 4. 401 UNAUTHENTICATED and 401 AUTH_UNAUTHENTICATED clear session and return to Login
+        changePasswordMode = "unauthenticated"
+        let unauthRes = await vm.submitChangePassword(
+            currentPassword: "oldPass123",
+            newPassword: "newPass1234",
+            confirmPassword: "newPass1234"
+        )
+        XCTAssertEqual(unauthRes, .sessionExpired)
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertNil(vm.repository.httpClient.cookieStore.cookieHeader(for: initialCookieUrl))
+
+        vm.currentUser = hrpUser
+        vm.isAuthenticated = true
+        vm.repository.httpClient.cookieStore.saveFromResponseHeaders(
+            ["Set-Cookie": "sb-access-token=token-v3; Path=/; HttpOnly"],
+            for: initialCookieUrl
+        )
+        changePasswordMode = "auth_unauthenticated"
+        let authUnauthRes = await vm.submitChangePassword(
+            currentPassword: "oldPass123",
+            newPassword: "newPass1234",
+            confirmPassword: "newPass1234"
+        )
+        XCTAssertEqual(authUnauthRes, .sessionExpired)
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertNil(vm.repository.httpClient.cookieStore.cookieHeader(for: initialCookieUrl))
+    }
+
+    // MARK: - My Recruitment Posts ("Tin của tôi") Tests (BI contract.ts)
+
+    @MainActor
+    func testMyRecruitmentPostsContextMinePaginationStrictMutationsIdempotencyAndConflicts() async throws {
+        let projectId = "PRJ_FOXCONN_BG"
+        let otherProjectId = "PRJ_LUXSHARE_NA"
+        let provinceId = "11111111-1111-4111-8111-111111111111"
+        let parkId = "22222222-2222-4222-8222-222222222222"
+        let briefPublishedId = "33333333-3333-4333-8333-333333333333"
+        let briefWithdrawnManagedId = "44444444-4444-4444-8444-444444444444"
+        let briefWithdrawnUnmanagedId = "55555555-5555-4555-8555-555555555555"
+        let briefCreatedId = "66666666-6666-4666-8666-666666666666"
+        let snapshotToken = "S1.1700000000000.0123456789abcdef0123456789abcdef"
+        let cursorPage2 = "C1.1700000000000.0123456789abcdef0123456789abcdef.1.33333333-3333-4333-8333-333333333333"
+
+        func makePostJson(
+            briefId: String,
+            projectId: String,
+            projectName: String,
+            version: Int,
+            status: String,
+            customerName: String,
+            canEdit: Bool,
+            canWithdraw: Bool
+        ) -> String {
+            let withdrawnAt = status == "WITHDRAWN" ? #""2026-12-02T09:00:00.000000Z""# : "null"
+            let withdrawnBy = status == "WITHDRAWN" ? #""Quản lý A""# : "null"
+            return """
+            {
+              "brief_id": "\(briefId)",
+              "version": \(version),
+              "status": "\(status)",
+              "project": {"project_id": "\(projectId)", "display_name": "\(projectName)"},
+              "industrial_park": {"industrial_park_id": "\(parkId)", "industrial_park_code": "KCN_QS", "display_name": "KCN Quang Châu", "active": true},
+              "province": {"province_id": "\(provinceId)", "province_code": "BG", "display_name": "Bắc Giang"},
+              "published_at": "2026-12-01T08:00:00.000000Z",
+              "updated_at": "2026-12-01T10:00:00.000000Z",
+              "withdrawn_at": \(withdrawnAt),
+              "created_by_display_name": "Quản lý A",
+              "updated_by_display_name": "Quản lý A",
+              "withdrawn_by_display_name": \(withdrawnBy),
+              "general": {
+                "customer_name": "\(customerName)",
+                "investment_origin": "Đài Loan",
+                "manufacturing_industry": "Linh kiện",
+                "job_description": "Lắp ráp linh kiện",
+                "environment_types": ["CLEAN_ROOM"],
+                "work_postures": ["SITTING"],
+                "shift_pattern": "TWO_SHIFTS",
+                "shift_details": null,
+                "manager_name": "Quản lý A",
+                "manager_phone": "0988111222",
+                "labor_types": [{"labor_type_key": "THOI_VU", "display_name": "Thời vụ"}],
+                "supply_schedule_text": null,
+                "expected_headcount": 100
+              },
+              "candidate": {
+                "age_min": 18,
+                "age_max": 40,
+                "gender_requirement": "ANY",
+                "education_requirement": "NONE",
+                "experience_required": false,
+                "experience_details": null,
+                "accept_former_customer_workers": true,
+                "entry_assessment_text": null,
+                "other_requirements_text": null
+              },
+              "compensation": {
+                "base_salary_vnd": "5500000",
+                "base_salary_conditions": null,
+                "attendance_bonus_vnd": null,
+                "attendance_bonus_conditions": null,
+                "living_allowance_vnd": null,
+                "living_allowance_conditions": null,
+                "seniority_allowance_vnd": null,
+                "seniority_allowance_conditions": null,
+                "eyesight_allowance_vnd": null,
+                "eyesight_allowance_conditions": null,
+                "other_allowance_text": null,
+                "average_income_min_vnd": "8000000",
+                "average_income_max_vnd": "11000000",
+                "salary_payment_schedule": null,
+                "salary_advance_available": false,
+                "salary_advance_amount_vnd": null,
+                "salary_advance_schedule": null,
+                "weekly_salary_available": false,
+                "weekly_salary_payment_schedule": null,
+                "day_shift_8h_vnd": null,
+                "day_shift_11h_vnd": null,
+                "night_shift_8h_vnd": null,
+                "night_shift_11h_vnd": null,
+                "sunday_day_11h_vnd": null,
+                "sunday_night_11h_vnd": null,
+                "holiday_day_11h_vnd": null,
+                "holiday_night_11h_vnd": null,
+                "ppe_provided": false,
+                "ppe_details": null,
+                "other_benefits": null
+              },
+              "documents": {
+                "require_original_cccd_and_copy": true,
+                "require_certified_resume": false,
+                "require_health_certificate_within_6_months": false,
+                "require_photo_3x4": false,
+                "require_degree_or_certificate": false,
+                "require_social_insurance_book": false,
+                "require_other_documents": false,
+                "other_documents_text": null
+              },
+              "allowed_actions": {"can_edit": \(canEdit ? "true" : "false"), "can_withdraw": \(canWithdraw ? "true" : "false")}
+            }
+            """
+        }
+
+        var contextCallCount = 0
+        var contextCanCreate = true
+        var nextCreateStatus = "success" // "fail_once", "success", "forbidden"
+        var nextEditStatus = "success"   // "stale", "already_withdrawn", "success"
+        var detailVersion = 1
+        var detailCustomerName = "Foxconn V1"
+        var capturedCreateHeaders: [String] = []
+        var capturedCreateBodies: [[String: Any]] = []
+        var capturedPatchHeaders: [String] = []
+        var capturedPatchBodies: [[String: Any]] = []
+        var capturedWithdrawBodies: [[String: Any]] = []
+        var detailCallCountForPublished = 0
+        var isPublishedWithdrawn = false
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let path = url.path
+            let method = req.httpMethod ?? "GET"
+            let query = url.query ?? ""
+
+            if path == "/api/recruitment-posts/context" {
+                contextCallCount += 1
+                let managedJson = contextCanCreate
+                    ? #"[{"project_id":"\#(projectId)","display_name":"Foxconn Bắc Giang"}]"#
+                    : "[]"
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "can_create": \(contextCanCreate ? "true" : "false"),
+                        "managed_projects": \(managedJson),
+                        "filter_projects": [{"project_id":"\(projectId)","display_name":"Foxconn Bắc Giang"}],
+                        "provinces": [{"province_id":"\(provinceId)","province_code":"BG","display_name":"Bắc Giang","active":true}],
+                        "industrial_parks": [{"industrial_park_id":"\(parkId)","industrial_park_code":"KCN_QS","province_id":"\(provinceId)","display_name":"KCN Quang Châu","active":true}],
+                        "labor_types": [{"labor_type_key":"THOI_VU","display_name":"Thời vụ","active":true}]
+                      }
+                    }
+                    """
+                )
+            }
+
+            if path == "/api/recruitment-posts/mine" {
+                if query.contains("cursor=") {
+                    XCTAssertTrue(query.contains("snapshot_token=\(snapshotToken)"))
+                    let item2 = makePostJson(
+                        briefId: briefWithdrawnManagedId,
+                        projectId: projectId,
+                        projectName: "Foxconn Bắc Giang",
+                        version: 2,
+                        status: "WITHDRAWN",
+                        customerName: "Foxconn Đã Rút",
+                        canEdit: false,
+                        canWithdraw: false
+                    )
+                    let item3 = makePostJson(
+                        briefId: briefWithdrawnUnmanagedId,
+                        projectId: otherProjectId,
+                        projectName: "Luxshare Nghệ An",
+                        version: 1,
+                        status: "WITHDRAWN",
+                        customerName: "Luxshare Old",
+                        canEdit: false,
+                        canWithdraw: false
+                    )
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: #"{"ok":true,"data":{"items":[\#(item2),\#(item3)],"page_size":10,"has_more":false,"next_cursor":null,"snapshot_token":"\#(snapshotToken)"}}"#
+                    )
+                } else {
+                    let item1 = makePostJson(
+                        briefId: briefPublishedId,
+                        projectId: projectId,
+                        projectName: "Foxconn Bắc Giang",
+                        version: detailVersion,
+                        status: isPublishedWithdrawn ? "WITHDRAWN" : "PUBLISHED",
+                        customerName: detailCustomerName,
+                        canEdit: !isPublishedWithdrawn,
+                        canWithdraw: !isPublishedWithdrawn
+                    )
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: #"{"ok":true,"data":{"items":[\#(item1)],"page_size":10,"has_more":true,"next_cursor":"\#(cursorPage2)","snapshot_token":"\#(snapshotToken)"}}"#
+                    )
+                }
+            }
+
+            if path == "/api/recruitment-posts" && method == "POST" {
+                let idempKey = req.allHTTPHeaderFields?.first(where: { $0.key.lowercased() == "idempotency-key" })?.value ?? ""
+                capturedCreateHeaders.append(idempKey)
+                if let bodyData = req.httpBody,
+                   let bodyObj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
+                    capturedCreateBodies.append(bodyObj)
+                }
+                if nextCreateStatus == "fail_once" {
+                    nextCreateStatus = "success"
+                    return Self.makeJsonResponse(req, statusCode: 503, json: #"{"ok":false,"code":"RECRUITMENT_POST_UNAVAILABLE"}"#)
+                }
+                if nextCreateStatus == "forbidden" {
+                    contextCanCreate = false
+                    return Self.makeJsonResponse(req, statusCode: 403, json: #"{"ok":false,"code":"RECRUITMENT_POST_ACCESS_DENIED"}"#)
+                }
+                let createdItem = makePostJson(
+                    briefId: briefCreatedId,
+                    projectId: projectId,
+                    projectName: "Foxconn Bắc Giang",
+                    version: 1,
+                    status: "PUBLISHED",
+                    customerName: "Foxconn Mới",
+                    canEdit: true,
+                    canWithdraw: true
+                )
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"post":\#(createdItem),"changed":true,"replayed":false}}"#
+                )
+            }
+
+            if path == "/api/recruitment-posts/\(briefPublishedId)" && method == "GET" {
+                detailCallCountForPublished += 1
+                let postJson = makePostJson(
+                    briefId: briefPublishedId,
+                    projectId: projectId,
+                    projectName: "Foxconn Bắc Giang",
+                    version: detailVersion,
+                    status: "PUBLISHED",
+                    customerName: detailCustomerName,
+                    canEdit: true,
+                    canWithdraw: true
+                )
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"post":\#(postJson)}}"#)
+            }
+
+            if path == "/api/recruitment-posts/\(briefPublishedId)" && method == "PATCH" {
+                let idempKey = req.allHTTPHeaderFields?.first(where: { $0.key.lowercased() == "idempotency-key" })?.value ?? ""
+                capturedPatchHeaders.append(idempKey)
+                if let bodyData = req.httpBody,
+                   let bodyObj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
+                    capturedPatchBodies.append(bodyObj)
+                }
+                if nextEditStatus == "stale" {
+                    nextEditStatus = "success"
+                    detailVersion = 3
+                    detailCustomerName = "Foxconn Server v3"
+                    return Self.makeJsonResponse(req, statusCode: 409, json: #"{"ok":false,"code":"RECRUITMENT_POST_STALE"}"#)
+                }
+                if nextEditStatus == "already_withdrawn" {
+                    return Self.makeJsonResponse(req, statusCode: 409, json: #"{"ok":false,"code":"RECRUITMENT_POST_ALREADY_WITHDRAWN"}"#)
+                }
+                let updatedJson = makePostJson(
+                    briefId: briefPublishedId,
+                    projectId: projectId,
+                    projectName: "Foxconn Bắc Giang",
+                    version: detailVersion + 1,
+                    status: "PUBLISHED",
+                    customerName: "Foxconn Đã Sửa",
+                    canEdit: true,
+                    canWithdraw: true
+                )
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"post":\#(updatedJson),"changed":true,"replayed":false}}"#
+                )
+            }
+
+            if path == "/api/recruitment-posts/\(briefPublishedId)/withdraw" && method == "POST" {
+                isPublishedWithdrawn = true
+                if let bodyData = req.httpBody,
+                   let bodyObj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
+                    capturedWithdrawBodies.append(bodyObj)
+                }
+                let withdrawnJson = makePostJson(
+                    briefId: briefPublishedId,
+                    projectId: projectId,
+                    projectName: "Foxconn Bắc Giang",
+                    version: detailVersion + 1,
+                    status: "WITHDRAWN",
+                    customerName: "Foxconn Đã Sửa",
+                    canEdit: false,
+                    canWithdraw: false
+                )
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"post":\#(withdrawnJson),"changed":true,"replayed":false}}"#
+                )
+            }
+
+            if path == "/api/recruitment-posts" && method == "GET" {
+                if isPublishedWithdrawn {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: #"{"ok":true,"data":{"items":[],"page_size":10,"has_more":false,"next_cursor":null,"snapshot_token":"\#(snapshotToken)","total_count":0,"industrial_parks":[],"labor_types":[]}}"#
+                    )
+                }
+                let pubItem = makePostJson(
+                    briefId: briefPublishedId,
+                    projectId: projectId,
+                    projectName: "Foxconn Bắc Giang",
+                    version: detailVersion,
+                    status: "PUBLISHED",
+                    customerName: detailCustomerName,
+                    canEdit: true,
+                    canWithdraw: true
+                )
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"items":[\#(pubItem)],"page_size":10,"has_more":false,"next_cursor":null,"snapshot_token":"\#(snapshotToken)","total_count":1,"industrial_parks":[],"labor_types":[]}}"#
+                )
+            }
+
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+        }
+        defer { MockURLProtocol.resetRecordedUrls() }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "my.recruitment.posts")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "hrp-recruiter-1",
+            username: "recruiter.1",
+            fullName: "Quản lý A",
+            permissions: ["recruitment_posts_read"],
+            allowedWorkerTabs: ["managed"]
+        )
+        vm.isAuthenticated = true
+
+        // 1. Load context & published list
+        await vm.loadRecruitmentPostContext(force: true)
+        await vm.loadRecruitmentPosts(reset: true)
+        XCTAssertTrue(vm.canCreateRecruitmentPost)
+        XCTAssertEqual(vm.recruitmentPostContext?.managedProjects.map(\.projectId), [projectId])
+
+        // 2. Load "Tin của tôi" page 1 + page 2 via next_cursor & snapshot_token; check Repost permission boundary
+        await vm.loadMyRecruitmentPosts(reset: true)
+        XCTAssertEqual(vm.myRecruitmentPosts.count, 1)
+        XCTAssertEqual(vm.myRecruitmentPosts[0].status, "PUBLISHED")
+        XCTAssertTrue(vm.myRecruitmentPostsHasMore)
+        await vm.loadMoreMyRecruitmentPosts()
+        XCTAssertEqual(vm.myRecruitmentPosts.count, 3)
+        XCTAssertEqual(vm.myRecruitmentPosts.map(\.status), ["PUBLISHED", "WITHDRAWN", "WITHDRAWN"])
+        let managedWithdrawn = vm.myRecruitmentPosts[1]
+        let unmanagedWithdrawn = vm.myRecruitmentPosts[2]
+        XCTAssertTrue(vm.canRepostRecruitmentPost(managedWithdrawn), "WITHDRAWN in managed_projects allows repost")
+        XCTAssertFalse(vm.canRepostRecruitmentPost(unmanagedWithdrawn), "WITHDRAWN outside managed_projects must NOT allow repost")
+
+        // 3. Create post: strict 3-key body, 60 content keys (labor_type_keys, NSNull optionals), Idempotency-Key header ONLY + reused on retry
+        vm.openCreateRecruitmentPostEditor()
+        vm.recruitmentPostEditorDraft.customerName = "Foxconn Mới"
+        vm.recruitmentPostEditorDraft.jobDescription = "Lắp ráp linh kiện điện tử"
+        vm.recruitmentPostEditorDraft.managerPhone = "0988123456"
+        vm.recruitmentPostEditorDraft.laborTypeKeys = ["THOI_VU"]
+
+        nextCreateStatus = "fail_once"
+        let firstTryOk = await vm.submitRecruitmentPostEditor()
+        XCTAssertFalse(firstTryOk)
+        XCTAssertTrue(vm.isRecruitmentPostEditorPresented)
+
+        let retryOk = await vm.submitRecruitmentPostEditor()
+        XCTAssertTrue(retryOk)
+        XCTAssertFalse(vm.isRecruitmentPostEditorPresented)
+        XCTAssertEqual(vm.selectedRecruitmentPostsTab, .mine)
+        XCTAssertEqual(capturedCreateHeaders.count, 2)
+        XCTAssertEqual(capturedCreateHeaders[0], capturedCreateHeaders[1], "Retry after 503 MUST reuse exact same Idempotency-Key")
+        XCTAssertFalse(capturedCreateHeaders[0].isEmpty)
+
+        let createBody = try XCTUnwrap(capturedCreateBodies.first)
+        XCTAssertEqual(Set(createBody.keys), ["project_id", "industrial_park_id", "content"])
+        XCTAssertNil(createBody["idempotency_key"])
+        let createContent = try XCTUnwrap(createBody["content"] as? [String: Any])
+        XCTAssertEqual(Set(createContent.keys), ["general", "candidate", "compensation", "documents"])
+        let createGeneral = try XCTUnwrap(createContent["general"] as? [String: Any])
+        XCTAssertEqual(createGeneral["labor_type_keys"] as? [String], ["THOI_VU"])
+        XCTAssertNil(createGeneral["labor_types"])
+        XCTAssertTrue(createGeneral["shift_details"] is NSNull)
+        let createCandidate = try XCTUnwrap(createContent["candidate"] as? [String: Any])
+        XCTAssertEqual(createCandidate.count, 9)
+        let createComp = try XCTUnwrap(createContent["compensation"] as? [String: Any])
+        XCTAssertEqual(createComp.count, 30)
+        let createDocs = try XCTUnwrap(createContent["documents"] as? [String: Any])
+        XCTAssertEqual(createDocs.count, 8)
+
+        // 4. Edit post: maps labor_types -> labor_type_keys, handles 409 STALE by reloading detail & updating version, then PATCH succeeds with strict 2-key body
+        let detailCountBeforeEdit = detailCallCountForPublished
+        await vm.openEditRecruitmentPostEditor(briefId: briefPublishedId)
+        XCTAssertTrue(vm.isRecruitmentPostEditorPresented)
+        XCTAssertEqual(vm.recruitmentPostEditorDraft.laborTypeKeys, ["THOI_VU"])
+        vm.recruitmentPostEditorDraft.customerName = "Foxconn Đã Sửa"
+
+        nextEditStatus = "stale"
+        let staleEditOk = await vm.submitRecruitmentPostEditor()
+        XCTAssertFalse(staleEditOk)
+        XCTAssertGreaterThan(detailCallCountForPublished, detailCountBeforeEdit + 1, "409 STALE must reload detail via GET /api/recruitment-posts/{briefId}")
+        if case .edit(_, let refreshedVersion, _, _) = vm.recruitmentPostEditorMode {
+            XCTAssertEqual(refreshedVersion, 3)
+        } else {
+            XCTFail("Expected edit mode with refreshed version 3 after 409 STALE")
+        }
+
+        nextEditStatus = "success"
+        vm.recruitmentPostEditorDraft.customerName = "Foxconn Đã Sửa"
+        let editOk = await vm.submitRecruitmentPostEditor()
+        XCTAssertTrue(editOk)
+        XCTAssertNotEqual(capturedPatchHeaders[0], capturedPatchHeaders[1], "Resubmit after 409 STALE uses fresh Idempotency-Key")
+        let patchBody = try XCTUnwrap(capturedPatchBodies.last)
+        XCTAssertEqual(Set(patchBody.keys), ["expected_version", "content"])
+        XCTAssertEqual(patchBody["expected_version"] as? Int, 3)
+
+        // 5. Withdraw: strict 1-key body { expected_version }, sets status WITHDRAWN in myRecruitmentPosts & removes from recruitmentPosts
+        detailVersion = 4
+        let postToWithdraw = try XCTUnwrap(vm.myRecruitmentPosts.first(where: { $0.briefId == briefPublishedId }))
+        let withdrew = await vm.withdrawRecruitmentPost(
+            RecruitmentPostItem(
+                briefId: postToWithdraw.briefId,
+                version: 4,
+                status: postToWithdraw.status,
+                project: postToWithdraw.project,
+                industrialPark: postToWithdraw.industrialPark,
+                province: postToWithdraw.province,
+                publishedAt: postToWithdraw.publishedAt,
+                updatedAt: postToWithdraw.updatedAt,
+                withdrawnAt: postToWithdraw.withdrawnAt,
+                createdByDisplayName: postToWithdraw.createdByDisplayName,
+                updatedByDisplayName: postToWithdraw.updatedByDisplayName,
+                withdrawnByDisplayName: postToWithdraw.withdrawnByDisplayName,
+                general: postToWithdraw.general,
+                candidate: postToWithdraw.candidate,
+                compensation: postToWithdraw.compensation,
+                documents: postToWithdraw.documents,
+                allowedActions: postToWithdraw.allowedActions
+            )
+        )
+        XCTAssertTrue(withdrew)
+        XCTAssertEqual(vm.myRecruitmentPosts.first(where: { $0.briefId == briefPublishedId })?.status, "WITHDRAWN")
+        XCTAssertFalse(vm.recruitmentPosts.contains(where: { $0.briefId == briefPublishedId }))
+        let withdrawBody = try XCTUnwrap(capturedWithdrawBodies.first)
+        XCTAssertEqual(Set(withdrawBody.keys), ["expected_version"])
+        XCTAssertEqual(withdrawBody["expected_version"] as? Int, 4)
+
+        // Verify idempotency key rotates when draft content changes
+        var draftA = RecruitmentPostContentDraft.empty(defaultManagerName: "Quản lý A", defaultLaborTypeKey: "THOI_VU")
+        draftA.customerName = "Khách A"
+        draftA.jobDescription = "Mô tả A"
+        draftA.managerPhone = "0988111222"
+        let keyA1 = vm.resolveRecruitmentMutationIdempotencyKey(
+            operation: "test_rot",
+            payloadObject: RecruitmentPostContract.buildCreateBody(projectId: projectId, industrialParkId: parkId, content: draftA)
+        )
+        let keyA2 = vm.resolveRecruitmentMutationIdempotencyKey(
+            operation: "test_rot",
+            payloadObject: RecruitmentPostContract.buildCreateBody(projectId: projectId, industrialParkId: parkId, content: draftA)
+        )
+        draftA.customerName = "Khách B"
+        let keyB = vm.resolveRecruitmentMutationIdempotencyKey(
+            operation: "test_rot",
+            payloadObject: RecruitmentPostContract.buildCreateBody(projectId: projectId, industrialParkId: parkId, content: draftA)
+        )
+        XCTAssertEqual(keyA1, keyA2)
+        XCTAssertNotEqual(keyA1, keyB)
+
+        // 6. Repost from WITHDRAWN creates new post while keeping original WITHDRAWN untouched
+        let countBeforeRepostCreate = capturedCreateBodies.count
+        await vm.openRepostRecruitmentPostEditor(from: managedWithdrawn)
+        XCTAssertTrue(vm.isRecruitmentPostEditorPresented)
+        let repostOk = await vm.submitRecruitmentPostEditor()
+        XCTAssertTrue(repostOk)
+        XCTAssertEqual(capturedCreateBodies.count, countBeforeRepostCreate + 1)
+
+        // 7. 403 RECRUITMENT_POST_ACCESS_DENIED stops write & refreshes /context immediately
+        let contextCountBefore403 = contextCallCount
+        vm.openCreateRecruitmentPostEditor()
+        vm.recruitmentPostEditorDraft.customerName = "Foxconn Blocked"
+        vm.recruitmentPostEditorDraft.jobDescription = "Blocked job"
+        vm.recruitmentPostEditorDraft.managerPhone = "0988123456"
+        vm.recruitmentPostEditorDraft.laborTypeKeys = ["THOI_VU"]
+        nextCreateStatus = "forbidden"
+        let deniedOk = await vm.submitRecruitmentPostEditor()
+        XCTAssertFalse(deniedOk)
+        XCTAssertEqual(contextCallCount, contextCountBefore403 + 1, "403 must immediately refresh GET /api/recruitment-posts/context")
+        XCTAssertFalse(vm.canCreateRecruitmentPost)
     }
 }
