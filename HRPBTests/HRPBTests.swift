@@ -5584,8 +5584,10 @@ final class HRPBTests: XCTestCase {
         XCTAssertNil(ovTrang?.onCount, "onCount must be nil when Server JSON does not include on_count")
         XCTAssertNil(ovTrang?.offCount, "offCount must be nil when Server JSON does not include off_count")
 
+        vm.selectDashboardSubTab(.teamReport)
+        await vm.ensureSelectedTeamReportLoaded()
         guard let team1 = vm.selectedTeamReport else {
-            XCTFail("selectedTeamReport must be auto-loaded for default team")
+            XCTFail("selectedTeamReport must be lazy-loaded when opening .teamReport tab")
             return
         }
         XCTAssertEqual(team1.bucketKey, "team:team_1")
@@ -6465,6 +6467,8 @@ final class HRPBTests: XCTestCase {
             scopes: [ActorScopeGrant(kind: "all", reference: nil)]
         )
         await vm.loadDashboardData(force: true)
+        vm.selectDashboardSubTab(.teamReport)
+        await vm.ensureSelectedTeamReportLoaded()
         XCTAssertTrue(
             MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/admin/catalog/teams") }),
             "New team_master_manage capability must trigger /api/admin/catalog/teams"
