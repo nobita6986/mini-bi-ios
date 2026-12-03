@@ -10922,7 +10922,7 @@ final class HRPBTests: XCTestCase {
             id: "partner-1",
             username: "VND001",
             fullName: "Vendor 01",
-            partnerAccount: PartnerAccountInfo(
+            partnerAccount: PartnerAccount(
                 partnerKind: "VENDOR",
                 partnerCode: "VND001",
                 accountState: "ACTIVE",
