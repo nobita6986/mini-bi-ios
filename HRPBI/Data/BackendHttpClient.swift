@@ -16,6 +16,15 @@ public struct BackendHttpResponse: @unchecked Sendable {
         (200...299).contains(statusCode)
     }
 
+    /// True when HTTP 404 indicates an unimplemented or disabled endpoint
+    /// (including `text/html` 404 where `jsonObject == nil`), distinct from domain 404s like `WORKER_PROFILE_NOT_FOUND`.
+    public var isNotFoundEndpoint: Bool {
+        guard statusCode == 404 else { return false }
+        if jsonObject == nil { return true }
+        let normalized = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return normalized == nil || normalized == "NOT_FOUND"
+    }
+
     public init(
         statusCode: Int,
         headers: [AnyHashable: Any] = [:],
@@ -100,7 +109,7 @@ public final class BackendHttpClient: @unchecked Sendable {
         "GPS_COORDINATES_INVALID": "Tín hiệu vị trí GPS chưa ổn định. Vui lòng bấm làm mới GPS rồi chấm công thử lại.",
         "GPS_ACCURACY_INVALID": "Độ chính xác GPS chưa đạt yêu cầu. Vui lòng bấm làm mới GPS ở nơi thoáng sóng rồi thử lại.",
         "IDEMPOTENCY_KEY_INVALID": "Mã định danh phiên gửi không hợp lệ. Vui lòng thử lại.",
-        "IDEMPOTENCY_CONFLICT": "Phiên gửi bị trùng mã cũ. Vui lòng bấm Chấm công để chụp mới và thử lại.",
+        "IDEMPOTENCY_CONFLICT": "Phiên gửi bị trùng mã định danh với dữ liệu khác. Vui lòng thử lại.",
         "CONTENT_TYPE_INVALID": "Dữ liệu ảnh gửi lên bị gián đoạn. Vui lòng chụp lại ảnh và bấm chấm công thử lại.",
         "ATTENDANCE_REQUEST_INVALID": "Dữ liệu chấm công gửi lên chưa đầy đủ. Vui lòng chụp lại ảnh, kiểm tra GPS và thử lại.",
         "ATTENDANCE_CONFIG_REQUIRED": "Hệ thống chấm công trên máy chủ đang bảo trì cấu hình. Vui lòng thử lại sau ít phút.",
@@ -172,7 +181,30 @@ public final class BackendHttpClient: @unchecked Sendable {
         "ATTENDANCE_EXPLANATION_VERSION_CONFLICT": "Giải trình đã được cập nhật bởi phiên làm việc khác. Dữ liệu đã được tải lại.",
         "ATTENDANCE_EXPLANATION_STATE_INVALID": "Giải trình đã được xử lý trước đó và không còn ở trạng thái chờ duyệt.",
         "ATTENDANCE_EXPLANATION_ALREADY_DECIDED": "Giải trình đã được xử lý trước đó và không còn ở trạng thái chờ duyệt.",
-        "ATTENDANCE_REPORT_UNAVAILABLE": "Dịch vụ giải trình chấm công tạm thời gián đoạn. Vui lòng thử lại sau."
+        "ATTENDANCE_REPORT_UNAVAILABLE": "Dịch vụ giải trình chấm công tạm thời gián đoạn. Vui lòng thử lại sau.",
+        "WORKER_NATIONAL_ID_INVALID": "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ).",
+        "WORKER_PROFILE_ACCESS_DENIED": "Bạn không có quyền truy cập hồ sơ gốc người lao động này.",
+        "WORKER_IDENTITY_ACCESS_DENIED": "Tài khoản không có quyền tra cứu định danh người lao động.",
+        "WORKER_IDENTITY_INTAKE_DENIED": "Tài khoản không có quyền tạo hoặc cập nhật hồ sơ gốc trong luồng cấp mới.",
+        "WORKER_IDENTITY_REVIEW_REQUIRED": "Hồ sơ CCCD này đang cần rà soát/đối soát trước khi tiếp tục.",
+        "WORKER_DUPLICATE_EPISODE": "Người lao động đã có đợt làm việc trùng dự án và ngày bắt đầu này.",
+        "WORKER_CCCD_IMMUTABLE_IN_INTAKE": "Không thể sửa số CCCD trong luồng cấp mới. Vui lòng dùng quyền chỉnh sửa đặc quyền.",
+        "WORKER_CCCD_LOCKED_BY_ACCOUNT": "Số CCCD đã gắn với tài khoản người lao động và đang bị khóa chỉnh sửa.",
+        "WORKER_PROFILE_MULTI_EPISODE_EDIT_DENIED": "Hồ sơ gốc đã có nhiều đợt làm việc; bạn không có quyền sửa trực tiếp thông tin định danh.",
+        "WORKER_IDENTITY_DUPLICATE_CCCD": "Số CCCD này đã thuộc về một hồ sơ gốc người lao động khác.",
+        "WORKER_PRIVILEGED_EDIT_DENIED": "Bạn không có quyền chỉnh sửa đặc quyền hồ sơ gốc người lao động.",
+        "WORKER_EDIT_REASON_REQUIRED": "Vui lòng nhập lý do chỉnh sửa hồ sơ gốc.",
+        "WORKER_PROFILE_NOT_FOUND": "Không tìm thấy hồ sơ gốc người lao động tương ứng.",
+        "ATTACH_PAYLOAD_INVALID": "Dữ liệu gắn dự án không hợp lệ. Vui lòng kiểm tra lại các trường bắt buộc.",
+        "PROJECT_SCOPE_DENIED": "Bạn không có phạm vi thao tác trên dự án đã chọn.",
+        "CLIENT_AUTHORITY_FIELD_FORBIDDEN": "Yêu cầu chứa trường phân quyền không hợp lệ từ ứng dụng.",
+        "COLLABORATOR_REQUIRED": "Nguồn tuyển CTV bắt buộc phải chọn Cộng tác viên.",
+        "PAYMENT_DETAILS_INVALID": "Thông tin tài khoản ngân hàng không hợp lệ.",
+        "WORKER_PROFILE_PAYLOAD_INVALID": "Dữ liệu hồ sơ gốc người lao động không hợp lệ.",
+        "WORKER_SEARCH_QUERY_INVALID": "Từ khóa tìm kiếm người lao động không hợp lệ.",
+        "WORKER_IDENTITY_SERVICE_UNAVAILABLE": "Dịch vụ định danh người lao động tạm thời gián đoạn. Vui lòng thử lại sau.",
+        "WORKER_NOTIFICATION_QUERY_INVALID": "Tham số truy vấn thông báo điều chuyển không hợp lệ.",
+        "WORKER_NOTIFICATION_PAYLOAD_INVALID": "Dữ liệu đánh dấu thông báo điều chuyển không hợp lệ."
     ]
 
     public init(

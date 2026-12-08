@@ -92,78 +92,14 @@ public final class NotificationService {
         return .success(true, statusCode: response.statusCode)
     }
 
-    // MARK: - SSE Stream (`GET /api/notifications/stream`)
+    // MARK: - SSE Stream (`GET /api/notifications/stream` disabled — Phase 4 uses transfer notifications polling)
 
     public func startSseStream(
         onEvent: @escaping @Sendable (AppNotificationItem?) -> Void
     ) {
+        // `/api/notifications/stream` is not deployed on BI; no-op avoids 404 noise while keeping callers compiling.
+        _ = onEvent
         stopSseStream()
-        streamTask = Task { [weak self] in
-            guard let self else { return }
-            var retryDelayNs: UInt64 = 3_000_000_000
-            while !Task.isCancelled {
-                do {
-                    guard let request = try? self.httpClient.makeSseRequest(path: "/api/notifications/stream") else {
-                        break
-                    }
-                    let (bytes, response) = try await self.httpClient.sseSession.bytes(for: request)
-                    guard let httpResponse = response as? HTTPURLResponse else {
-                        break
-                    }
-                    if httpResponse.statusCode == 404 || httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
-                        // Endpoint not enabled or unauthenticated; stop polling SSE
-                        break
-                    }
-                    guard (200...299).contains(httpResponse.statusCode) else {
-                        try? await Task.sleep(nanoseconds: retryDelayNs)
-                        retryDelayNs = min(retryDelayNs * 2, 30_000_000_000)
-                        continue
-                    }
-
-                    retryDelayNs = 3_000_000_000
-                    var currentDataLines: [String] = []
-
-                    for try await line in bytes.lines {
-                        if Task.isCancelled { break }
-                        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.isEmpty {
-                            if !currentDataLines.isEmpty {
-                                let payloadText = currentDataLines.joined(separator: "\n")
-                                currentDataLines.removeAll()
-                                if let data = payloadText.data(using: .utf8),
-                                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                                    let notifObj = (json["notification"] as? [String: Any])
-                                        ?? (json["item"] as? [String: Any])
-                                        ?? json
-                                    if notifObj["id"] != nil || notifObj["notification_id"] != nil || notifObj["title"] != nil || notifObj["message"] != nil {
-                                        let parsed = Self.parseNotificationItem(notifObj, fallbackIndex: 0)
-                                        onEvent(parsed)
-                                    } else {
-                                        onEvent(nil)
-                                    }
-                                } else {
-                                    onEvent(nil)
-                                }
-                            }
-                            continue
-                        }
-
-                        if trimmed.hasPrefix("data:") {
-                            let value = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-                            if value != "[DONE]" && value != "ping" && value != "heartbeat" {
-                                currentDataLines.append(value)
-                            }
-                        }
-                    }
-                    if Task.isCancelled { break }
-                    try? await Task.sleep(nanoseconds: retryDelayNs)
-                } catch {
-                    if Task.isCancelled { break }
-                    try? await Task.sleep(nanoseconds: retryDelayNs)
-                    retryDelayNs = min(retryDelayNs * 2, 30_000_000_000)
-                }
-            }
-        }
     }
 
     public func stopSseStream() {
@@ -580,6 +516,7 @@ public final class MiniBiRepository {
             var copy = user
             copy.allowedWorkerTabs = []
             copy.effectiveReportReviewScopes = []
+            copy.canManageWorkerReviewHolds = false
             return copy
         }
         let response = await httpClient.request(method: "GET", path: "/api/direct-entry/session")
@@ -588,6 +525,7 @@ public final class MiniBiRepository {
             copy.allowedWorkerTabs = []
             copy.scopes = []
             copy.effectiveReportReviewScopes = []
+            copy.canManageWorkerReviewHolds = false
             return copy
         }
         let resolvedTabs = Self.parseDirectEntrySessionAllowedWorkerTabs(
@@ -596,9 +534,11 @@ public final class MiniBiRepository {
         )
         var copy = user
         copy.allowedWorkerTabs = resolvedTabs
+        copy.canManageWorkerReviewHolds = false
         if let actorObj = root["actor"] as? [String: Any] {
             let sessionUserId = actorObj.optString("app_user_id").trimmingCharacters(in: .whitespacesAndNewlines)
             if sessionUserId.caseInsensitiveCompare(cleanUserId) == .orderedSame {
+                copy.canManageWorkerReviewHolds = actorObj.optBool("can_manage_worker_review_holds", defaultValue: false)
                 if actorObj["scopes"] != nil {
                     copy.scopes = Self.parseActorScopes(actorObj["scopes"])
                 } else if resolvedTabs.isEmpty {
@@ -796,7 +736,11 @@ public final class MiniBiRepository {
         recruiter: String = "",
         cursor: String? = nil,
         page: Int = 1,
-        pageSize: Int = 15
+        pageSize: Int = 15,
+        projectId: String? = nil,
+        workerId: String? = nil,
+        entryId: String? = nil,
+        intakeConfirmationStatus: String? = nil
     ) async -> MiniBiApiResult<(items: [WorkerItem], total: Int, hasMore: Bool, nextCursor: String?)> {
         let normalizedScope = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard MiniBiUser.canonicalWorkerDirectoryScopes.contains(normalizedScope) else {
@@ -819,7 +763,8 @@ public final class MiniBiRepository {
         if !cleanSearch.isEmpty {
             queryItems.append(URLQueryItem(name: "search", value: cleanSearch))
         }
-        let cleanProject = project.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanProject = (projectId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            .ifEmpty(project.trimmingCharacters(in: .whitespacesAndNewlines))
         if !cleanProject.isEmpty {
             queryItems.append(URLQueryItem(name: "project_id", value: cleanProject))
         }
@@ -830,6 +775,18 @@ public final class MiniBiRepository {
         let cleanProviderType = providerType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ["hrp_direct", "hrp_ctv", "vendor"].contains(cleanProviderType) {
             queryItems.append(URLQueryItem(name: "provider_type", value: cleanProviderType))
+        }
+        let cleanWorkerId = (workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanWorkerId.isEmpty {
+            queryItems.append(URLQueryItem(name: "worker_id", value: cleanWorkerId))
+        }
+        let cleanEntryId = (entryId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanEntryId.isEmpty {
+            queryItems.append(URLQueryItem(name: "entry_id", value: cleanEntryId))
+        }
+        let cleanConfirmation = (intakeConfirmationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if ["PENDING", "CONFIRMED"].contains(cleanConfirmation) {
+            queryItems.append(URLQueryItem(name: "intake_confirmation_status", value: cleanConfirmation))
         }
 
         let response = await httpClient.request(
@@ -1151,7 +1108,11 @@ public final class MiniBiRepository {
             selfRecruiterSuggestion: selfRecruiterSuggestion,
             scopes: parsedScopes,
             effectiveReportReviewScopes: effectiveReportReviewScopes,
-            partnerAccount: Self.parsePartnerAccount(obj["partner_account"] ?? fallbackRoot?["partner_account"])
+            partnerAccount: Self.parsePartnerAccount(obj["partner_account"] ?? fallbackRoot?["partner_account"]),
+            canManageWorkerReviewHolds: obj.optBool(
+                "can_manage_worker_review_holds",
+                defaultValue: fallbackRoot?.optBool("can_manage_worker_review_holds", defaultValue: false) ?? false
+            )
         )
     }
 
@@ -1263,7 +1224,7 @@ public final class MiniBiRepository {
             switch employmentStatusRaw {
             case "ON": return "Đang làm việc"
             case "OFF": return "Nghỉ việc"
-            case "UNCONFIRMED": return "Chưa xác nhận"
+            case "UNCONFIRMED": return "Đang chờ việc"
             default:
                 let raw = obj.optString("trang_thai", "status")
                 return raw.isEmpty ? "Đang làm việc" : raw
@@ -1454,7 +1415,14 @@ public final class MiniBiRepository {
             teamId: teamId,
             providerType: providerType,
             collaboratorId: collaboratorId,
-            collaboratorDisplayName: collaboratorDisplayName
+            collaboratorDisplayName: collaboratorDisplayName,
+            workerId: obj.optNullableString("worker_id"),
+            workerCode: obj.optNullableString("worker_code"),
+            workerProfileVersion: obj.optNullableInt("worker_profile_version"),
+            intakeConfirmationStatus: obj.optNullableString("intake_confirmation_status"),
+            intakeConfirmedAt: obj.optNullableString("intake_confirmed_at"),
+            transferSourceEntryId: obj.optNullableString("transfer_source_entry_id"),
+            inheritedFromEntryId: obj.optNullableString("inherited_from_entry_id")
         )
     }
 }

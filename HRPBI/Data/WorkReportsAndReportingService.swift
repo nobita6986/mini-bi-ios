@@ -3832,6 +3832,7 @@ public final class WorkReportsAndReportingService {
             "total_profiles", "totalProfiles", "total_workers", "total"
         )
         let hiredInPeriodCount = kpiObj.optNullableInt("hired_in_period_count", "hiredInPeriodCount")
+            ?? paceObj.optNullableInt("total_hired", "totalHired")
         let workingCount = kpiObj.optInt("working_count", "workingCount", "on_count", "onCount")
         let waitingCount = kpiObj.optInt("waiting_count", "waitingCount", "unconfirmed_count", "unconfirmedCount")
         let leftCount = kpiObj.optInt("left_count", "leftCount", "off_count", "offCount")
@@ -4026,7 +4027,7 @@ public final class WorkReportsAndReportingService {
         let legacyModels = buildLegacyOverviewAndTeamReport(
             from: snapshot,
             teamOptions: byTeam,
-            newCount: newEpisodes ?? 0,
+            newCount: hiredInPeriodCount ?? newEpisodes ?? 0,
             offInflow: offInflow ?? 0
         )
 

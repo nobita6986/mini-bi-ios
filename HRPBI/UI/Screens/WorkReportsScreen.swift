@@ -999,7 +999,17 @@ public struct WorkReportEditorSheet: View {
                                         }
 
                                     case "date":
-                                        TextField(field.placeholder ?? "YYYY-MM-DD hoặc DD/MM/YYYY", text: binding)
+                                        let dateDisplayBinding = Binding<String>(
+                                            get: {
+                                                let raw = viewModel.editorFieldValues[field.id] ?? ""
+                                                return HrpDateFormatting.isoToDisplay(raw, placeholder: "")
+                                            },
+                                            set: { newVal in
+                                                guard !isReadOnly else { return }
+                                                viewModel.editorFieldValues[field.id] = HrpDateFormatting.displayToIso(newVal)
+                                            }
+                                        )
+                                        TextField(field.placeholder ?? "dd/MM/yyyy", text: dateDisplayBinding)
                                             .submitLabel(.done)
                                             .disabled(isReadOnly)
                                             .foregroundColor(SemanticColors.textPrimary)
@@ -1141,6 +1151,9 @@ struct WorkReportReviewDetailSheet: View {
                                     if f.isBooleanType {
                                         let lower = rawVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                                         return ["true", "1", "yes", "có"].contains(lower) ? "Có / Đạt" : "Không"
+                                    }
+                                    if f.type.lowercased() == "date" {
+                                        return HrpDateFormatting.isoToDisplay(rawVal, placeholder: "—")
                                     }
                                     return rawVal.isEmpty ? "—" : rawVal
                                 }()

@@ -1467,8 +1467,9 @@ public struct AttendanceScreen: View {
                                         Text("Ngày nghỉ #\(index + 1) (Chạm chọn lịch)")
                                             .font(.caption2)
                                             .foregroundColor(SemanticColors.textMuted)
-                                        Text("\(LeaveContract.formatIsoDateVi(day.leaveDate)) (\(day.leaveDate))")
+                                        Text(HrpDateFormatting.isoToDisplay(day.leaveDate, placeholder: "Chưa đặt"))
                                             .font(.caption.weight(.bold))
+                                            .monospacedDigit()
                                             .foregroundColor(SemanticColors.textPrimary)
                                     }
                                     Spacer(minLength: 4)
@@ -2514,6 +2515,7 @@ public struct AttendanceScreen: View {
                         )
                         .datePickerStyle(.graphical)
                         .environment(\.locale, Locale(identifier: "vi_VN"))
+                        .environment(\.calendar, HrpDateNavigatorBar.vietnamCalendar)
 
                         Button {
                             viewModel.updateLeaveDraftDayDate(
@@ -2621,6 +2623,7 @@ public struct AttendanceScreen: View {
                     )
                     .labelsHidden()
                     .environment(\.locale, Locale(identifier: "vi_VN"))
+                    .environment(\.calendar, HrpDateNavigatorBar.vietnamCalendar)
                 }
                 .padding(12)
                 .background(Color(hex: 0xF8FAFC))
@@ -2649,6 +2652,7 @@ public struct AttendanceScreen: View {
                     )
                     .labelsHidden()
                     .environment(\.locale, Locale(identifier: "vi_VN"))
+                    .environment(\.calendar, HrpDateNavigatorBar.vietnamCalendar)
                 }
                 .padding(12)
                 .background(Color(hex: 0xF8FAFC))
@@ -2746,11 +2750,21 @@ public struct AttendanceScreen: View {
     }
 
     private func formatDateIso(_ date: Date) -> String {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh") ?? .current
-        df.dateFormat = "yyyy-MM-dd"
-        return df.string(from: date)
+        HrpDateFormatting.dateToIso(date)
+    }
+
+    private func formatExplanationTimestampVi(local: String, iso: String) -> String {
+        let trimmedLocal = local.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedLocal.isEmpty {
+            let parts = trimmedLocal.split(separator: " ", maxSplits: 1)
+            if parts.count == 2, parts[0].count == 10, parts[0].contains("-") {
+                let dateVi = HrpDateFormatting.isoToDisplay(String(parts[0]))
+                let timePart = String(parts[1].prefix(5))
+                return "\(timePart) \(dateVi)"
+            }
+            return trimmedLocal
+        }
+        return HrpDateFormatting.isoToDisplayDateTime(iso, placeholder: "—")
     }
 
     // MARK: - Tab 2: Attendance Explanation ("Giải trình") Content
@@ -3203,12 +3217,12 @@ public struct AttendanceScreen: View {
             if isExpanded {
                 VStack(alignment: .leading, spacing: 4) {
                     Divider()
-                    let subTime = item.submittedAtLocal.isEmpty ? item.submittedAt : item.submittedAtLocal
+                    let subTime = formatExplanationTimestampVi(local: item.submittedAtLocal, iso: item.submittedAt)
                     Text("Gửi lúc: \(subTime)")
                         .font(.caption2.monospacedDigit())
                         .foregroundColor(SemanticColors.textSecondary)
                     ForEach(item.events) { ev in
-                        let evTime = ev.createdAtLocal.isEmpty ? ev.createdAt : ev.createdAtLocal
+                        let evTime = formatExplanationTimestampVi(local: ev.createdAtLocal, iso: ev.createdAt)
                         let actorName = ev.actorDisplayName ?? "Hệ thống"
                         let cleanEvNote = ev.note.trimmingCharacters(in: .whitespacesAndNewlines)
                         let evNoteSuffix = cleanEvNote.isEmpty ? "" : ": \(cleanEvNote)"
@@ -3572,13 +3586,13 @@ public struct AttendanceScreen: View {
                                 if isExpanded {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Divider()
-                                        let subTime = item.submittedAtLocal.isEmpty ? item.submittedAt : item.submittedAtLocal
+                                        let subTime = formatExplanationTimestampVi(local: item.submittedAtLocal, iso: item.submittedAt)
                                         Text("Gửi lúc: \(subTime)")
                                             .font(.caption2.monospacedDigit())
                                             .foregroundColor(SemanticColors.textSecondary)
                                         if !item.events.isEmpty {
                                             ForEach(item.events) { ev in
-                                                let evTime = ev.createdAtLocal.isEmpty ? ev.createdAt : ev.createdAtLocal
+                                                let evTime = formatExplanationTimestampVi(local: ev.createdAtLocal, iso: ev.createdAt)
                                                 let actorName = ev.actorDisplayName ?? "Hệ thống"
                                                 let cleanEvNote = ev.note.trimmingCharacters(in: .whitespacesAndNewlines)
                                                 let evNoteSuffix = cleanEvNote.isEmpty ? "" : ": \(cleanEvNote)"
@@ -4096,8 +4110,9 @@ public struct AttendanceScreen: View {
 
     private func parseIsoDate(_ iso: String) -> Date? {
         let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
         df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh") ?? .current
+        df.timeZone = HrpDateFormatting.vietnamTimeZone
         df.dateFormat = "yyyy-MM-dd"
         return df.date(from: iso.trimmingCharacters(in: .whitespacesAndNewlines))
     }

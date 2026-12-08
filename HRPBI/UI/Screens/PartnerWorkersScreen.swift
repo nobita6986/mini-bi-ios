@@ -16,20 +16,8 @@ private struct PartnerWorkerItem: Identifiable {
         fullName.isEmpty ? employeeCode : fullName
     }
 
-    var statusLabel: String {
-        switch employmentStatus {
-        case "ON": return "Đang làm"
-        case "OFF": return "Đã nghỉ"
-        default: return "Chưa xác nhận"
-        }
-    }
-
-    var statusColor: Color {
-        switch employmentStatus {
-        case "ON": return .green
-        case "OFF": return SemanticColors.dangerText
-        default: return .orange
-        }
+    var statusStyle: HrpStatusBadgeStyle {
+        HrpWorkerStatusStyle.employment(employmentStatus)
     }
 }
 
@@ -149,13 +137,18 @@ struct PartnerWorkersScreen: View {
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundColor(SemanticColors.textPrimary)
                                         Spacer()
-                                        Text(worker.statusLabel)
+                                        let badge = worker.statusStyle
+                                        Text(badge.label)
                                             .font(.caption.weight(.semibold))
-                                            .foregroundColor(worker.statusColor)
+                                            .foregroundColor(badge.textColor)
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 2)
-                                            .background(worker.statusColor.opacity(0.12))
+                                            .background(badge.backgroundColor)
                                             .clipShape(Capsule())
+                                            .overlay(
+                                                Capsule()
+                                                    .stroke(badge.borderColor, lineWidth: 0.75)
+                                            )
                                     }
                                     HStack(spacing: 8) {
                                         if !worker.employeeCode.isEmpty {
@@ -167,8 +160,10 @@ struct PartnerWorkersScreen: View {
                                         }
                                     }
                                     if !worker.firstWorkDate.isEmpty {
-                                        Text("Vào làm: \(worker.firstWorkDate)")
-                                            .font(.caption2).foregroundColor(SemanticColors.textMuted)
+                                        Text("Vào làm: \(HrpDateFormatting.isoToDisplay(worker.firstWorkDate, placeholder: "—"))")
+                                            .font(.caption2)
+                                            .monospacedDigit()
+                                            .foregroundColor(SemanticColors.textMuted)
                                     }
                                 }
                                 .padding(.vertical, 2)

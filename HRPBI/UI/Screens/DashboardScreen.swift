@@ -309,7 +309,8 @@ public struct DashboardScreen: View {
             projectCount: max(viewModel.generalOverview.projectsTotal, viewModel.generalOverview.projects.count),
             recruiterCount: viewModel.generalOverview.recruiters.count,
             periodFromDate: isPeriodFiltered ? viewModel.filterStartDate : nil,
-            periodToDate: isPeriodFiltered ? viewModel.filterEndDate : nil
+            periodToDate: isPeriodFiltered ? viewModel.filterEndDate : nil,
+            hiredInPeriodCount: isPeriodFiltered ? kpis.newCount : nil
         )
     }
 
@@ -412,14 +413,7 @@ public struct DashboardScreen: View {
 
 private enum DashboardFormatters {
     static func formatDateVi(_ raw: String?) -> String {
-        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "—" }
-        let prefix10 = String(trimmed.prefix(10))
-        let parts = prefix10.split(separator: "-")
-        if parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2 {
-            return "\(parts[2])/\(parts[1])/\(parts[0])"
-        }
-        return prefix10
+        HrpDateFormatting.isoToDisplay(raw, placeholder: "—")
     }
 
     static func formatPct(_ pct: Double?) -> String {
@@ -498,7 +492,7 @@ private struct GeneralOverviewSection: View {
                     if snapshot.isPeriodFiltered && snapshot.audienceKind == "all" {
                         overviewMetricTile(
                             label: "TUYỂN MỚI TRONG KỲ",
-                            countValue: snapshot.totalProfiles,
+                            countValue: snapshot.resolvedHiredInPeriodCount,
                             subtitle: "\(snapshot.projectCount) dự án · \(snapshot.recruiterCount) người tuyển",
                             accentColor: theme.primary
                         )

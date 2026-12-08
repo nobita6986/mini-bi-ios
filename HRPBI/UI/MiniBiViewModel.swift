@@ -45,6 +45,68 @@ public enum RecruitmentPostEditorMode: Equatable, Sendable {
     }
 }
 
+public struct WorkerProfilePersonalEditInput: Equatable, Sendable {
+    public var displayName: String
+    public var dateOfBirth: String
+    public var gender: String
+    public var phone: String
+    public var address: String
+    public var nationalIdIssuedAt: String
+    public var nationalIdIssuedPlace: String
+
+    public init(
+        displayName: String = "",
+        dateOfBirth: String = "",
+        gender: String = "",
+        phone: String = "",
+        address: String = "",
+        nationalIdIssuedAt: String = "",
+        nationalIdIssuedPlace: String = ""
+    ) {
+        self.displayName = displayName
+        self.dateOfBirth = dateOfBirth
+        self.gender = gender
+        self.phone = phone
+        self.address = address
+        self.nationalIdIssuedAt = nationalIdIssuedAt
+        self.nationalIdIssuedPlace = nationalIdIssuedPlace
+    }
+}
+
+public struct WorkerProfilePrivilegedEditInput: Equatable, Sendable {
+    public var displayName: String
+    public var nationalId: String
+    public var dateOfBirth: String
+    public var gender: String
+    public var phone: String
+    public var address: String
+    public var nationalIdIssuedAt: String
+    public var nationalIdIssuedPlace: String
+    public var reason: String
+
+    public init(
+        displayName: String = "",
+        nationalId: String = "",
+        dateOfBirth: String = "",
+        gender: String = "",
+        phone: String = "",
+        address: String = "",
+        nationalIdIssuedAt: String = "",
+        nationalIdIssuedPlace: String = "",
+        reason: String = ""
+    ) {
+        self.displayName = displayName
+        self.nationalId = nationalId
+        self.dateOfBirth = dateOfBirth
+        self.gender = gender
+        self.phone = phone
+        self.address = address
+        self.nationalIdIssuedAt = nationalIdIssuedAt
+        self.nationalIdIssuedPlace = nationalIdIssuedPlace
+        self.reason = reason
+    }
+}
+
 @MainActor
 public final class MiniBiViewModel: ObservableObject {
     // MARK: - Dependencies
@@ -109,10 +171,29 @@ public final class MiniBiViewModel: ObservableObject {
     public private(set) var nextAllowedOutboxFlushElapsedMs: Int64 = 0
     public var backoffJitterProvider: () -> Double = { Double.random(in: 0.0...1.0) }
 
-    // MARK: - Notifications (SSE + List), Local Task Reminders & HRPartner Bulletin
+    // MARK: - Notifications (Transfer Polling + List), Local Task Reminders & HRPartner Bulletin
     @Published public var notifications: [AppNotificationItem] = []
     @Published public var unreadNotificationCount: Int = 0
+    @Published public var transferNotifications: [WorkerTransferNotificationItem] = []
+    @Published public var unreadTransferNotificationCount: Int = 0
+    @Published public var isLoadingTransferNotifications: Bool = false
+    @Published public var activeTransferDeepLinkEntryId: String? = nil
+    @Published public var activeTransferDeepLinkProjectId: String? = nil
+    @Published public var transferDeepLinkErrorBanner: String? = nil
     @Published public var isNotificationSheetPresented: Bool = false
+
+    public var totalNotificationBellBadgeCount: Int {
+        max(0, unreadTransferNotificationCount) + max(0, unreadNotificationCount)
+    }
+
+    public var shouldShowTransferNotificationBell: Bool {
+        shouldShowTopBarBulletinAndReminder && (
+            !isWorkerIdentityLegacyFallback
+                || unreadTransferNotificationCount > 0
+                || !transferNotifications.isEmpty
+                || !notifications.isEmpty
+        )
+    }
     @Published public var isTaskReminderSheetPresented: Bool = false
     @Published public var taskReminders: [TaskReminderItem] = []
     @Published public var isBulletinSheetPresented: Bool = false
@@ -198,6 +279,18 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var isSubmittingNewWorkers: Bool = false
     @Published public var pendingDuplicateConfirmCandidates: [DirectEntryDuplicateCandidate] = []
     @Published public var showDuplicateConfirmDialog: Bool = false
+    @Published public var isWorkerIdentityLegacyFallback: Bool = false
+    @Published public var directEntryRowErrors: [String: String] = [:]
+    @Published public var intakeProfileEditRowId: String? = nil
+    @Published public var intakeProfileEditSaving: Bool = false
+    @Published public var intakeProfileEditError: String? = nil
+    @Published public var intakeProfileEditConflictBanner: String? = nil
+    private var directEntryLookupTasks: [String: Task<Void, Never>] = [:]
+    private var directEntryLookupGenerationByRow: [String: Int64] = [:]
+    private var directEntryLastLookedUpCccdByRow: [String: String] = [:]
+    private var directEntryCreatePayloadFingerprintByRow: [String: String] = [:]
+    private var directEntryPatchPayloadFingerprintByRow: [String: String] = [:]
+    private var directEntryAttachPayloadFingerprintByRow: [String: String] = [:]
 
     // MARK: - Workers Management & Uploader Submissions State
     @Published public var selectedWorkerScope: String = ""
@@ -213,12 +306,21 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var workersNextCursor: String? = nil
     @Published public var isLoadingWorkers: Bool = false
     @Published public var selectedWorkerDetail: WorkerItem?
+    @Published public var selectedWorkerProfileDetail: WorkerProfileDetail? = nil
+    @Published public var isLoadingWorkerProfileDetail: Bool = false
+    @Published public var workerProfileDetailError: String? = nil
+    @Published public var privilegedProfileEditSaving: Bool = false
+    @Published public var privilegedProfileEditError: String? = nil
+    @Published public var privilegedProfileEditConflictBanner: String? = nil
     @Published public var isUploadingWorkerContract: Bool = false
     @Published public var ownSubmissions: [DirectEntryBatchHistoryItem] = []
     @Published public var ownSubmissionsNextCursor: String?
     @Published public var ownSubmissionsHasMore: Bool = false
     @Published public var isLoadingOwnSubmissions: Bool = false
     @Published public var ownSubmissionsErrorMessage: String?
+    private var activeWorkerSearchWorkerId: String? = nil
+    private var workerProfileDetailGeneration: Int64 = 0
+    private var privilegedProfileEditIdempotencyByWorker: [String: (fingerprint: String, key: String)] = [:]
 
     public private(set) var sessionGeneration: Int64 = 0
     private var inFlightTasks: [String: Task<Void, Never>] = [:]
@@ -257,6 +359,10 @@ public final class MiniBiViewModel: ObservableObject {
         salaryAdvanceListSearchTask?.cancel()
         salaryAdvanceListSearchTask = nil
         cancelAllPartnerFinanceTasks()
+        for (_, task) in directEntryLookupTasks {
+            task.cancel()
+        }
+        directEntryLookupTasks.removeAll()
         for (_, task) in inFlightTasks {
             task.cancel()
         }
@@ -1228,6 +1334,7 @@ public final class MiniBiViewModel: ObservableObject {
         repository.setSelectedEnvironmentVariant(variant)
         repository.httpClient.setBaseUrl(nextEnv.defaultBaseUrl)
         repository.httpClient.cookieStore.clearAll()
+        isWorkerIdentityLegacyFallback = directEntryService.isWorkerIdentityUnavailable
         loginErrorMessage = nil
     }
 
@@ -1261,6 +1368,11 @@ public final class MiniBiViewModel: ObservableObject {
         }
         hasExplicitDestinationOverride = true
         currentDestination = destination
+        if isAuthenticated && currentUser?.isPartner != true {
+            Task { [weak self] in
+                await self?.refreshTransferNotifications()
+            }
+        }
         if destination == .attendance {
             activeAttendanceTab = .checkIn
             if isAuthenticated {
@@ -1451,6 +1563,15 @@ public final class MiniBiViewModel: ObservableObject {
         isLoadingWorkers = false
         isLoadingMoreWorkers = false
         selectedWorkerDetail = nil
+        selectedWorkerProfileDetail = nil
+        isLoadingWorkerProfileDetail = false
+        workerProfileDetailError = nil
+        privilegedProfileEditSaving = false
+        privilegedProfileEditError = nil
+        privilegedProfileEditConflictBanner = nil
+        activeWorkerSearchWorkerId = nil
+        workerProfileDetailGeneration &+= 1
+        privilegedProfileEditIdempotencyByWorker.removeAll()
         isUploadingWorkerContract = false
         ownSubmissions = []
         ownSubmissionsNextCursor = nil
@@ -1462,6 +1583,23 @@ public final class MiniBiViewModel: ObservableObject {
         isSubmittingNewWorkers = false
         pendingDuplicateConfirmCandidates = []
         showDuplicateConfirmDialog = false
+        directEntryRowErrors.removeAll()
+        intakeProfileEditRowId = nil
+        intakeProfileEditSaving = false
+        intakeProfileEditError = nil
+        intakeProfileEditConflictBanner = nil
+        directEntryLookupGenerationByRow.removeAll()
+        directEntryLastLookedUpCccdByRow.removeAll()
+        directEntryCreatePayloadFingerprintByRow.removeAll()
+        directEntryPatchPayloadFingerprintByRow.removeAll()
+        directEntryAttachPayloadFingerprintByRow.removeAll()
+        transferNotifications = []
+        unreadTransferNotificationCount = 0
+        isLoadingTransferNotifications = false
+        activeTransferDeepLinkEntryId = nil
+        activeTransferDeepLinkProjectId = nil
+        transferDeepLinkErrorBanner = nil
+        isWorkerIdentityLegacyFallback = directEntryService.isWorkerIdentityUnavailable
         directEntryService.clearCatalogCache()
         closeDirectEdit()
         salaryAdvanceContext = nil
@@ -1649,31 +1787,7 @@ public final class MiniBiViewModel: ObservableObject {
             }
         )
 
-        notificationService.startSseStream { [weak self] incomingItem in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let incomingItem {
-                    let isNew = !self.notifications.contains(where: { $0.id == incomingItem.id })
-                        && !self.announcedNotificationIds.contains(incomingItem.id)
-                    self.announcedNotificationIds.insert(incomingItem.id)
-                    if isNew {
-                        self.notifications.insert(incomingItem, at: 0)
-                        self.unreadNotificationCount = self.notifications.filter { !$0.isRead }.count
-                        let typeUpper = incomingItem.type.uppercased()
-                        let routeLower = (incomingItem.targetRoute ?? "").lowercased()
-                        if typeUpper.contains("BULLETIN") || routeLower.contains("bulletin") {
-                            Task { [weak self] in
-                                await self?.loadBulletins(reset: true, notifyNewItems: true)
-                            }
-                        } else if !incomingItem.isRead {
-                            self.showBanner("Thông báo mới: \(incomingItem.title)", isError: false)
-                        }
-                    }
-                } else {
-                    await self.refreshNotifications()
-                }
-            }
-        }
+        isWorkerIdentityLegacyFallback = directEntryService.isWorkerIdentityUnavailable
 
         // Never eagerly load `/api/direct-entry/catalog`, `/api/salary-advance/context`, `/api/work-reports/*`, or Dashboard data when opening into `Chấm công`.
         let token = captureSessionToken()
@@ -1681,6 +1795,8 @@ public final class MiniBiViewModel: ObservableObject {
         Task { [weak self] in
             guard let self, self.isSessionValid(token) else { return }
             await self.refreshNotifications()
+            guard self.isSessionValid(token) else { return }
+            await self.refreshTransferNotifications()
             guard self.isSessionValid(token) else { return }
             if HrpBulletinContract.REMOTE_API_ENABLED {
                 await self.loadBulletins(category: .all, reset: true, notifyNewItems: true)
@@ -1748,6 +1864,12 @@ public final class MiniBiViewModel: ObservableObject {
         editorFieldValues = [:]
         notifications = []
         unreadNotificationCount = 0
+        transferNotifications = []
+        unreadTransferNotificationCount = 0
+        isLoadingTransferNotifications = false
+        activeTransferDeepLinkEntryId = nil
+        activeTransferDeepLinkProjectId = nil
+        transferDeepLinkErrorBanner = nil
         announcedNotificationIds = []
         activeAttendanceTab = .checkIn
         leaveYear = LeaveContract.currentVietnamLeaveYear()
@@ -1783,6 +1905,224 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     // MARK: - Notifications & Deep-Linking
+
+    public func handleAppForegrounded() async {
+        guard isAuthenticated, currentUser?.isPartner != true else { return }
+        await refreshTransferNotifications()
+    }
+
+    public func refreshTransferNotifications(includeResolved: Bool = false, limit: Int = 30) async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else {
+            transferNotifications = []
+            unreadTransferNotificationCount = 0
+            isLoadingTransferNotifications = false
+            return
+        }
+        if directEntryService.isWorkerIdentityUnavailable {
+            isWorkerIdentityLegacyFallback = true
+            transferNotifications = []
+            unreadTransferNotificationCount = 0
+            isLoadingTransferNotifications = false
+            return
+        }
+
+        await runDeduplicatedSessionTask(key: "transfer_notifications:\(includeResolved):\(limit)") { [weak self] innerToken in
+            guard let self, self.isSessionValid(innerToken) else { return }
+            self.isLoadingTransferNotifications = true
+            defer {
+                if self.isSessionValid(innerToken) {
+                    self.isLoadingTransferNotifications = false
+                }
+            }
+            let res = await self.directEntryService.fetchTransferNotifications(
+                includeResolved: includeResolved,
+                limit: limit
+            )
+            guard !Task.isCancelled, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            switch res {
+            case .success(let payload, _):
+                self.isWorkerIdentityLegacyFallback = false
+                self.transferNotifications = payload.items
+                self.unreadTransferNotificationCount = max(0, payload.unreadCount)
+            case .failure(_, let httpStatus, let errorCode, _):
+                if self.directEntryService.isWorkerIdentityUnavailable
+                    || (httpStatus == 404 && (errorCode == nil || errorCode == "NOT_FOUND")) {
+                    self.isWorkerIdentityLegacyFallback = true
+                    self.transferNotifications = []
+                    self.unreadTransferNotificationCount = 0
+                }
+            }
+        }
+    }
+
+    public func markTransferNotificationRead(notificationId: String) async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else { return }
+        let cleanId = notificationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+        let res = await directEntryService.markTransferNotificationRead(notificationId: cleanId)
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        if case .success = res {
+            let nowIso = ISO8601DateFormatter().string(from: Date())
+            transferNotifications = transferNotifications.map { item in
+                guard item.notificationId == cleanId, !item.isRead else { return item }
+                return WorkerTransferNotificationItem(
+                    notificationId: item.notificationId,
+                    eventKey: item.eventKey,
+                    workerId: item.workerId,
+                    workerDisplayName: item.workerDisplayName,
+                    sourceEntryId: item.sourceEntryId,
+                    sourceProjectId: item.sourceProjectId,
+                    sourceProjectName: item.sourceProjectName,
+                    targetEntryId: item.targetEntryId,
+                    targetProjectId: item.targetProjectId,
+                    actionSummary: item.actionSummary,
+                    deepLinkPath: item.deepLinkPath,
+                    channelState: item.channelState,
+                    readAt: nowIso,
+                    resolvedAt: item.resolvedAt,
+                    resolutionReason: item.resolutionReason,
+                    createdAt: item.createdAt
+                )
+            }
+            unreadTransferNotificationCount = transferNotifications.filter { !$0.isRead }.count
+        }
+    }
+
+    public func markAllTransferNotificationsRead() async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else { return }
+        if !directEntryService.isWorkerIdentityUnavailable {
+            let res = await directEntryService.markAllTransferNotificationsRead()
+            guard !Task.isCancelled, isSessionValid(token) else { return }
+            if case .success = res {
+                let nowIso = ISO8601DateFormatter().string(from: Date())
+                transferNotifications = transferNotifications.map { item in
+                    guard !item.isRead else { return item }
+                    return WorkerTransferNotificationItem(
+                        notificationId: item.notificationId,
+                        eventKey: item.eventKey,
+                        workerId: item.workerId,
+                        workerDisplayName: item.workerDisplayName,
+                        sourceEntryId: item.sourceEntryId,
+                        sourceProjectId: item.sourceProjectId,
+                        sourceProjectName: item.sourceProjectName,
+                        targetEntryId: item.targetEntryId,
+                        targetProjectId: item.targetProjectId,
+                        actionSummary: item.actionSummary,
+                        deepLinkPath: item.deepLinkPath,
+                        channelState: item.channelState,
+                        readAt: nowIso,
+                        resolvedAt: item.resolvedAt,
+                        resolutionReason: item.resolutionReason,
+                        createdAt: item.createdAt
+                    )
+                }
+                unreadTransferNotificationCount = 0
+            }
+        }
+    }
+
+    public func handleTransferNotificationTap(_ item: WorkerTransferNotificationItem) async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else { return }
+        if !item.isRead {
+            await markTransferNotificationRead(notificationId: item.notificationId)
+            guard !Task.isCancelled, isSessionValid(token) else { return }
+        }
+        isNotificationSheetPresented = false
+        transferDeepLinkErrorBanner = nil
+
+        let allowedKeys = visibleWorkerTabs.map(\.key)
+        guard !allowedKeys.isEmpty else {
+            let deniedMsg = "Bạn không có quyền truy cập danh mục nhân sự cho dự án nguồn này."
+            transferDeepLinkErrorBanner = deniedMsg
+            showBanner(deniedMsg, isError: true)
+            return
+        }
+
+        let targetScope = allowedKeys.contains("managed") ? "managed" : allowedKeys[0]
+        hasExplicitDestinationOverride = true
+        currentDestination = .workers
+        selectedWorkerScope = targetScope
+        workerSearchQuery = ""
+        workerProjectFilter = ""
+        workerStatusFilter = ""
+        workerSourceFilter = .all
+        activeWorkerSearchWorkerId = nil
+        activeTransferDeepLinkEntryId = item.sourceEntryId
+        activeTransferDeepLinkProjectId = item.sourceProjectId
+
+        isLoadingWorkers = true
+        let workersRes = await repository.fetchWorkers(
+            scope: targetScope,
+            search: "",
+            project: "",
+            status: "",
+            providerType: "",
+            cursor: nil,
+            pageSize: Self.leaveInboxPageSize,
+            projectId: item.sourceProjectId.isEmpty ? nil : item.sourceProjectId,
+            entryId: item.sourceEntryId.isEmpty ? nil : item.sourceEntryId
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        isLoadingWorkers = false
+
+        if case .failure(let message, let httpStatus, _, _) = workersRes {
+            if httpStatus == 403 {
+                selectedWorkerDetail = nil
+                activeTransferDeepLinkEntryId = nil
+                activeTransferDeepLinkProjectId = nil
+                let deniedMsg = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "Bạn không có quyền xem hoặc thao tác trên hồ sơ thuộc dự án nguồn này."
+                    : message
+                transferDeepLinkErrorBanner = deniedMsg
+                showBanner(deniedMsg, isError: true)
+                return
+            }
+            if !workersRes.isCancelledRequest {
+                showBanner(message, isError: true)
+            }
+        } else if case .success(let data, _) = workersRes {
+            workers = data.items
+            workersTotalCount = data.total
+            workersNextCursor = nil
+            workersHasMore = false
+            workersPage = 1
+            workersTotalPages = 1
+        }
+
+        let sourceEntryId = item.sourceEntryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sourceEntryId.isEmpty else { return }
+
+        let detailRes = await repository.fetchWorkerDetail(maNld: sourceEntryId)
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        switch detailRes {
+        case .success(let detail, _):
+            selectedWorkerDetail = detail
+        case .failure(let message, let httpStatus, _, _):
+            if httpStatus == 403 {
+                selectedWorkerDetail = nil
+                activeTransferDeepLinkEntryId = nil
+                activeTransferDeepLinkProjectId = nil
+                let deniedMsg = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "Bạn không có quyền xem hoặc thao tác trên hồ sơ thuộc dự án nguồn này."
+                    : message
+                transferDeepLinkErrorBanner = deniedMsg
+                showBanner(deniedMsg, isError: true)
+            } else if let matched = workers.first(where: {
+                $0.entryId == sourceEntryId || $0.maNld == sourceEntryId
+            }) {
+                selectedWorkerDetail = matched
+            } else if !detailRes.isCancelledRequest {
+                showBanner(message, isError: true)
+            }
+        }
+    }
+
+    public func clearTransferDeepLinkFilter() async {
+        activeTransferDeepLinkEntryId = nil
+        activeTransferDeepLinkProjectId = nil
+        transferDeepLinkErrorBanner = nil
+        await loadWorkers(resetPage: true, force: true)
+    }
 
     public func refreshNotifications() async {
         guard currentUser?.isPartner != true else {
@@ -2749,6 +3089,16 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func removeNewWorkerDraftRow(rowId: String) {
+        directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
+        directEntryLookupGenerationByRow.removeValue(forKey: rowId)
+        directEntryLastLookedUpCccdByRow.removeValue(forKey: rowId)
+        directEntryRowErrors.removeValue(forKey: rowId)
+        directEntryCreatePayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryPatchPayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryAttachPayloadFingerprintByRow.removeValue(forKey: rowId)
+        if intakeProfileEditRowId == rowId {
+            closeIntakeProfileEdit()
+        }
         newWorkerDraftRows.removeAll(where: { $0.rowId == rowId })
         if newWorkerDraftRows.isEmpty {
             newWorkerDraftRows = [NewWorkerEntryDraft()]
@@ -2759,9 +3109,492 @@ public final class MiniBiViewModel: ObservableObject {
     public func updateNewWorkerDraftRow(rowId: String, mutate: (inout NewWorkerEntryDraft) -> Void) {
         guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
         var copy = newWorkerDraftRows[idx]
+        let prevCccd = copy.soCccd
         mutate(&copy)
         newWorkerDraftRows[idx] = copy
+        directEntryRowErrors.removeValue(forKey: rowId)
         persistDraftRowsIfAuthenticated()
+        if copy.soCccd != prevCccd {
+            handleDraftCccdChanged(rowId: rowId, previousRaw: prevCccd, currentRaw: copy.soCccd)
+        }
+    }
+
+    public static func workerIdentityGenderToUi(_ raw: String?) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return ""
+        }
+        switch trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN")).uppercased() {
+        case "MALE", "NAM", "M":
+            return "Nam"
+        case "FEMALE", "NU", "F":
+            return "Nữ"
+        case "OTHER", "KHAC":
+            return "Khác"
+        default:
+            return trimmed
+        }
+    }
+
+    public func workerReviewHoldGuidanceMessage(detail: String? = nil) -> String {
+        let actionHint = (currentUser?.canManageWorkerReviewHolds == true)
+            ? "Bạn có quyền xử lý hồ sơ chờ đối chiếu trên Web BI."
+            : "Liên hệ Admin/Quản lý đối chiếu hồ sơ này."
+        let cleanDetail = (detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanDetail.isEmpty {
+            return "Hồ sơ CCCD này đang chờ đối chiếu định danh. \(actionHint)"
+        }
+        return "Hồ sơ CCCD này đang chờ đối chiếu định danh (\(cleanDetail)). \(actionHint)"
+    }
+
+    public func updateNewWorkerDraftCccd(rowId: String, rawCccd: String) {
+        let digitsOnly = String(rawCccd.filter { $0.isASCII && $0.isNumber }.prefix(12))
+        guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
+        let prevCccd = newWorkerDraftRows[idx].soCccd
+        if prevCccd == digitsOnly { return }
+        var copy = newWorkerDraftRows[idx]
+        copy.soCccd = digitsOnly
+        newWorkerDraftRows[idx] = copy
+        directEntryRowErrors.removeValue(forKey: rowId)
+        handleDraftCccdChanged(rowId: rowId, previousRaw: prevCccd, currentRaw: digitsOnly)
+    }
+
+    private func handleDraftCccdChanged(rowId: String, previousRaw: String, currentRaw: String) {
+        let prevDigits = previousRaw.filter { $0.isASCII && $0.isNumber }
+        let currDigits = currentRaw.filter { $0.isASCII && $0.isNumber }
+        guard prevDigits != currDigits else { return }
+
+        directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
+        directEntryLookupGenerationByRow[rowId] = (directEntryLookupGenerationByRow[rowId] ?? 0) &+ 1
+        directEntryLastLookedUpCccdByRow.removeValue(forKey: rowId)
+        directEntryCreatePayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryPatchPayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryAttachPayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryRowErrors.removeValue(forKey: rowId)
+
+        if let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) {
+            var copy = newWorkerDraftRows[idx]
+            copy.workerId = nil
+            copy.workerCode = nil
+            copy.profileVersion = nil
+            copy.lookupProfile = nil
+            copy.reconciliationMessage = nil
+            copy.createIdempotencyKey = nil
+            copy.patchIdempotencyKey = nil
+            copy.attachIdempotencyKey = nil
+            copy.lookupStatus = .idle
+            if currDigits.count == 12 && !DirectEntryContract.isValidCccd12(currDigits) {
+                copy.lookupErrorMessage = BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                    ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ)."
+            } else {
+                copy.lookupErrorMessage = nil
+            }
+            newWorkerDraftRows[idx] = copy
+            persistDraftRowsIfAuthenticated()
+        }
+
+        if DirectEntryContract.isValidCccd12(currDigits) {
+            scheduleDirectEntryCccdLookup(rowId: rowId, force: false)
+        }
+    }
+
+    public func scheduleDirectEntryCccdLookup(rowId: String, force: Bool = false) {
+        directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
+        let task = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.performDirectEntryCccdLookup(rowId: rowId, force: force)
+        }
+        directEntryLookupTasks[rowId] = task
+    }
+
+    public func lookupDirectEntryDraftCccd(rowId: String, force: Bool = false) async {
+        directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
+        await performDirectEntryCccdLookup(rowId: rowId, force: force)
+    }
+
+    private func performDirectEntryCccdLookup(rowId: String, force: Bool) async {
+        guard !Task.isCancelled else { return }
+        guard let initialIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
+
+        directEntryLookupGenerationByRow[rowId] = (directEntryLookupGenerationByRow[rowId] ?? 0) &+ 1
+        let expectedGen = directEntryLookupGenerationByRow[rowId] ?? 1
+        let expectedSessionGen = sessionGeneration
+
+        let rawCccd = newWorkerDraftRows[initialIdx].soCccd
+        guard let cccd = DirectEntryContract.normalizeCccd12(rawCccd) else {
+            var copy = newWorkerDraftRows[initialIdx]
+            copy.lookupStatus = .idle
+            copy.workerId = nil
+            copy.workerCode = nil
+            copy.profileVersion = nil
+            copy.lookupProfile = nil
+            copy.reconciliationMessage = nil
+            let digitsCount = rawCccd.filter { $0.isASCII && $0.isNumber }.count
+            copy.lookupErrorMessage = digitsCount == 12
+                ? (BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                    ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ).")
+                : nil
+            newWorkerDraftRows[initialIdx] = copy
+            persistDraftRowsIfAuthenticated()
+            return
+        }
+
+        if directEntryService.isWorkerIdentityUnavailable {
+            isWorkerIdentityLegacyFallback = true
+            var copy = newWorkerDraftRows[initialIdx]
+            copy.lookupStatus = .idle
+            copy.lookupErrorMessage = nil
+            copy.reconciliationMessage = nil
+            newWorkerDraftRows[initialIdx] = copy
+            persistDraftRowsIfAuthenticated()
+            return
+        }
+
+        if !force,
+           directEntryLastLookedUpCccdByRow[rowId] == cccd,
+           (newWorkerDraftRows[initialIdx].lookupStatus == .existing
+                || newWorkerDraftRows[initialIdx].lookupStatus == .notFound
+                || newWorkerDraftRows[initialIdx].lookupStatus == .needsReconciliation) {
+            return
+        }
+
+        var loadingCopy = newWorkerDraftRows[initialIdx]
+        loadingCopy.lookupStatus = .loading
+        loadingCopy.lookupErrorMessage = nil
+        loadingCopy.reconciliationMessage = nil
+        newWorkerDraftRows[initialIdx] = loadingCopy
+
+        let res = await directEntryService.lookupWorkerProfile(nationalId: cccd)
+
+        guard !Task.isCancelled,
+              sessionGeneration == expectedSessionGen,
+              directEntryLookupGenerationByRow[rowId] == expectedGen,
+              let currentIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }),
+              DirectEntryContract.normalizeCccd12(newWorkerDraftRows[currentIdx].soCccd) == cccd else {
+            return
+        }
+
+        var updated = newWorkerDraftRows[currentIdx]
+        switch res {
+        case .success(let lookupResult, _):
+            isWorkerIdentityLegacyFallback = false
+            directEntryLastLookedUpCccdByRow[rowId] = cccd
+            switch lookupResult.status {
+            case .existing:
+                updated.lookupStatus = .existing
+                updated.lookupProfile = lookupResult.profile
+                updated.workerId = lookupResult.profile?.workerId
+                updated.workerCode = lookupResult.profile?.workerCode
+                updated.profileVersion = lookupResult.profile?.version
+                updated.lookupErrorMessage = nil
+                updated.reconciliationMessage = nil
+                if let profile = lookupResult.profile {
+                    if !profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        updated.hoTen = profile.displayName
+                    }
+                    let dobDisplay = HrpDateFormatting.isoToDisplay(profile.dateOfBirth)
+                    if !dobDisplay.isEmpty { updated.ngaySinh = dobDisplay }
+                    let genderUi = Self.workerIdentityGenderToUi(profile.gender)
+                    if !genderUi.isEmpty { updated.gioiTinh = genderUi }
+                    if let phone = profile.phone, !phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        updated.sdt = phone
+                    }
+                    if let addr = profile.address, !addr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        updated.queQuan = addr
+                    }
+                    let issuedDisplay = HrpDateFormatting.isoToDisplay(profile.nationalIdIssuedAt)
+                    if !issuedDisplay.isEmpty { updated.ngayCap = issuedDisplay }
+                    if let place = profile.nationalIdIssuedPlace, !place.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        updated.noiCapCccd = place
+                    }
+                }
+                if updated.attachIdempotencyKey == nil {
+                    updated.attachIdempotencyKey = UUID().uuidString.lowercased()
+                }
+            case .notFound:
+                updated.lookupStatus = .notFound
+                updated.lookupProfile = nil
+                updated.workerId = nil
+                updated.workerCode = nil
+                updated.profileVersion = nil
+                updated.lookupErrorMessage = nil
+                updated.reconciliationMessage = nil
+                if updated.createIdempotencyKey == nil {
+                    updated.createIdempotencyKey = UUID().uuidString.lowercased()
+                }
+                if updated.attachIdempotencyKey == nil {
+                    updated.attachIdempotencyKey = UUID().uuidString.lowercased()
+                }
+            case .needsReconciliation:
+                updated.lookupStatus = .needsReconciliation
+                updated.lookupProfile = lookupResult.profile
+                updated.workerId = lookupResult.profile?.workerId
+                updated.workerCode = lookupResult.profile?.workerCode
+                updated.profileVersion = lookupResult.profile?.version
+                updated.lookupErrorMessage = nil
+                let detailReason = lookupResult.reconciliation?.holdReason ?? lookupResult.reconciliation?.reason
+                updated.reconciliationMessage = workerReviewHoldGuidanceMessage(detail: detailReason)
+            case .idle, .loading, .networkError:
+                updated.lookupStatus = .networkError
+                updated.lookupErrorMessage = "Trạng thái tra cứu CCCD không xác định. Vui lòng thử lại."
+            }
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if res.isCancelledRequest {
+                return
+            }
+            if directEntryService.isWorkerIdentityUnavailable
+                || (httpStatus == 404 && (errorCode == nil || errorCode == "NOT_FOUND")) {
+                isWorkerIdentityLegacyFallback = true
+                updated.lookupStatus = .idle
+                updated.lookupErrorMessage = nil
+                updated.reconciliationMessage = nil
+            } else {
+                // NEVER coerce network / 5xx / 401 / 403 errors into .notFound!
+                updated.lookupStatus = .networkError
+                updated.lookupErrorMessage = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "Không thể kết nối máy chủ tra cứu CCCD. Vui lòng thử lại."
+                    : message
+                updated.reconciliationMessage = nil
+            }
+        }
+        newWorkerDraftRows[currentIdx] = updated
+        persistDraftRowsIfAuthenticated()
+    }
+
+    public func openIntakeProfileEdit(rowId: String) {
+        intakeProfileEditRowId = rowId
+        intakeProfileEditError = nil
+        intakeProfileEditConflictBanner = nil
+        intakeProfileEditSaving = false
+    }
+
+    public func closeIntakeProfileEdit() {
+        intakeProfileEditRowId = nil
+        intakeProfileEditError = nil
+        intakeProfileEditConflictBanner = nil
+        intakeProfileEditSaving = false
+    }
+
+    private func ensureStickyCreateIdempotencyKey(forRowId rowId: String, fingerprint: String) -> String {
+        guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else {
+            return UUID().uuidString.lowercased()
+        }
+        var copy = newWorkerDraftRows[idx]
+        let prevFingerprint = directEntryCreatePayloadFingerprintByRow[rowId]
+        if let existing = copy.createIdempotencyKey, !existing.isEmpty,
+           (prevFingerprint == nil || prevFingerprint == fingerprint) {
+            directEntryCreatePayloadFingerprintByRow[rowId] = fingerprint
+            return existing
+        }
+        let fresh = UUID().uuidString.lowercased()
+        copy.createIdempotencyKey = fresh
+        directEntryCreatePayloadFingerprintByRow[rowId] = fingerprint
+        newWorkerDraftRows[idx] = copy
+        persistDraftRowsIfAuthenticated()
+        return fresh
+    }
+
+    private func ensureStickyPatchIdempotencyKey(forRowId rowId: String, fingerprint: String) -> String {
+        guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else {
+            return UUID().uuidString.lowercased()
+        }
+        var copy = newWorkerDraftRows[idx]
+        let prevFingerprint = directEntryPatchPayloadFingerprintByRow[rowId]
+        if let existing = copy.patchIdempotencyKey, !existing.isEmpty,
+           (prevFingerprint == nil || prevFingerprint == fingerprint) {
+            directEntryPatchPayloadFingerprintByRow[rowId] = fingerprint
+            return existing
+        }
+        let fresh = UUID().uuidString.lowercased()
+        copy.patchIdempotencyKey = fresh
+        directEntryPatchPayloadFingerprintByRow[rowId] = fingerprint
+        newWorkerDraftRows[idx] = copy
+        persistDraftRowsIfAuthenticated()
+        return fresh
+    }
+
+    private func ensureStickyAttachIdempotencyKey(forRowId rowId: String, fingerprint: String) -> String {
+        guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else {
+            return UUID().uuidString.lowercased()
+        }
+        var copy = newWorkerDraftRows[idx]
+        let prevFingerprint = directEntryAttachPayloadFingerprintByRow[rowId]
+        if let existing = copy.attachIdempotencyKey, !existing.isEmpty,
+           (prevFingerprint == nil || prevFingerprint == fingerprint) {
+            directEntryAttachPayloadFingerprintByRow[rowId] = fingerprint
+            return existing
+        }
+        let fresh = UUID().uuidString.lowercased()
+        copy.attachIdempotencyKey = fresh
+        directEntryAttachPayloadFingerprintByRow[rowId] = fingerprint
+        newWorkerDraftRows[idx] = copy
+        persistDraftRowsIfAuthenticated()
+        return fresh
+    }
+
+    public func patchIntakeWorkerProfile(
+        rowId: String,
+        input: WorkerProfilePersonalEditInput
+    ) async -> Bool {
+        guard !intakeProfileEditSaving else { return false }
+        guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return false }
+        let row = newWorkerDraftRows[idx]
+        guard let workerId = row.workerId?.trimmingCharacters(in: .whitespacesAndNewlines), !workerId.isEmpty else {
+            intakeProfileEditError = "Không tìm thấy mã hồ sơ gốc để cập nhật."
+            return false
+        }
+        let baseline = row.lookupProfile
+        let expectedVersion = max(1, row.profileVersion ?? baseline?.version ?? 1)
+        let cleanName = input.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            intakeProfileEditError = "Họ và tên không được để trống."
+            return false
+        }
+
+        // Build diff patch strictly omitting `national_id`
+        var patch: [String: Any] = [:]
+        var fingerprintParts: [String] = ["v:\(expectedVersion)"]
+        if cleanName != (baseline?.displayName ?? row.hoTen).trimmingCharacters(in: .whitespacesAndNewlines) {
+            patch["display_name"] = cleanName
+            fingerprintParts.append("name:\(cleanName)")
+        }
+        let dobIso = DirectEntryContract.normalizeIsoDate(input.dateOfBirth) ?? ""
+        let baseDobIso = DirectEntryContract.normalizeIsoDate(baseline?.dateOfBirth ?? row.ngaySinh) ?? ""
+        if dobIso != baseDobIso {
+            patch["date_of_birth"] = dobIso.isEmpty ? NSNull() : dobIso
+            fingerprintParts.append("dob:\(dobIso)")
+        }
+        let genderEnum = DirectEntryContract.normalizeWorkerIdentityGender(input.gender) ?? ""
+        let baseGenderEnum = DirectEntryContract.normalizeWorkerIdentityGender(baseline?.gender ?? row.gioiTinh) ?? ""
+        if genderEnum != baseGenderEnum {
+            patch["gender"] = genderEnum.isEmpty ? NSNull() : genderEnum
+            fingerprintParts.append("gender:\(genderEnum)")
+        }
+        let cleanPhone = input.phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let basePhone = (baseline?.phone ?? row.sdt).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanPhone != basePhone {
+            patch["phone"] = cleanPhone.isEmpty ? NSNull() : cleanPhone
+            fingerprintParts.append("phone:\(cleanPhone)")
+        }
+        let cleanAddr = input.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseAddr = (baseline?.address ?? row.queQuan).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanAddr != baseAddr {
+            patch["address"] = cleanAddr.isEmpty ? NSNull() : cleanAddr
+            fingerprintParts.append("addr:\(cleanAddr)")
+        }
+        let issuedIso = DirectEntryContract.normalizeIsoDate(input.nationalIdIssuedAt) ?? ""
+        let baseIssuedIso = DirectEntryContract.normalizeIsoDate(baseline?.nationalIdIssuedAt ?? row.ngayCap) ?? ""
+        if issuedIso != baseIssuedIso {
+            patch["national_id_issued_at"] = issuedIso.isEmpty ? NSNull() : issuedIso
+            fingerprintParts.append("issued_at:\(issuedIso)")
+        }
+        let cleanPlace = input.nationalIdIssuedPlace.trimmingCharacters(in: .whitespacesAndNewlines)
+        let basePlace = (baseline?.nationalIdIssuedPlace ?? row.noiCapCccd).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanPlace != basePlace {
+            patch["national_id_issued_place"] = cleanPlace.isEmpty ? NSNull() : cleanPlace
+            fingerprintParts.append("issued_place:\(cleanPlace)")
+        }
+
+        guard !patch.isEmpty else {
+            intakeProfileEditError = "Chưa có thay đổi thông tin cá nhân nào để lưu."
+            return false
+        }
+
+        let fingerprint = fingerprintParts.joined(separator: "|")
+        let idemKey = ensureStickyPatchIdempotencyKey(forRowId: rowId, fingerprint: fingerprint)
+        let expectedSessionGen = sessionGeneration
+
+        intakeProfileEditSaving = true
+        intakeProfileEditError = nil
+        intakeProfileEditConflictBanner = nil
+        defer {
+            if sessionGeneration == expectedSessionGen {
+                intakeProfileEditSaving = false
+            }
+        }
+
+        let res = await directEntryService.patchWorkerProfile(
+            workerId: workerId,
+            expectedVersion: expectedVersion,
+            patch: patch,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, sessionGeneration == expectedSessionGen else { return false }
+
+        switch res {
+        case .success(let patchRes, _):
+            if let curIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) {
+                var updated = newWorkerDraftRows[curIdx]
+                updated.lookupProfile = patchRes.profile
+                updated.profileVersion = patchRes.version
+                updated.workerCode = patchRes.profile.workerCode
+                updated.hoTen = patchRes.profile.displayName
+                updated.ngaySinh = HrpDateFormatting.isoToDisplay(patchRes.profile.dateOfBirth)
+                updated.gioiTinh = Self.workerIdentityGenderToUi(patchRes.profile.gender)
+                updated.sdt = patchRes.profile.phone ?? ""
+                updated.queQuan = patchRes.profile.address ?? ""
+                updated.ngayCap = HrpDateFormatting.isoToDisplay(patchRes.profile.nationalIdIssuedAt)
+                updated.noiCapCccd = patchRes.profile.nationalIdIssuedPlace ?? ""
+                updated.patchIdempotencyKey = nil
+                newWorkerDraftRows[curIdx] = updated
+                directEntryPatchPayloadFingerprintByRow.removeValue(forKey: rowId)
+                persistDraftRowsIfAuthenticated()
+            }
+            showBanner("Đã cập nhật thông tin cá nhân hồ sơ gốc (\(patchRes.profile.workerCode)).")
+            return true
+
+        case .failure(let message, let httpStatus, let errorCode, _):
+            let codeUpper = (errorCode ?? "").uppercased()
+            if httpStatus == 409 && (codeUpper == "VERSION_CONFLICT" || codeUpper.contains("CONFLICT")) {
+                // Refresh latest version without overwriting the user's unsaved edits in the sheet
+                let refreshRes = await directEntryService.fetchWorkerProfileDetail(workerId: workerId, includeRevisions: false)
+                guard !Task.isCancelled, sessionGeneration == expectedSessionGen else { return false }
+                var latestVer = expectedVersion + 1
+                if case .success(let refreshed, _) = refreshRes,
+                   let curIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) {
+                    latestVer = refreshed.version
+                    var updated = newWorkerDraftRows[curIdx]
+                    updated.profileVersion = refreshed.version
+                    updated.lookupProfile = WorkerProfileSummary(
+                        workerId: refreshed.workerId,
+                        workerCode: refreshed.workerCode,
+                        identityStatus: refreshed.identityStatus,
+                        displayName: refreshed.displayName,
+                        dateOfBirth: refreshed.dateOfBirth,
+                        gender: refreshed.gender,
+                        phone: refreshed.phone,
+                        address: refreshed.address,
+                        nationalIdKind: refreshed.nationalIdKind,
+                        nationalId: refreshed.nationalId,
+                        nationalIdMasked: refreshed.nationalIdMasked,
+                        cccdRef: refreshed.cccdRef,
+                        nationalIdIssuedAt: refreshed.nationalIdIssuedAt,
+                        nationalIdIssuedPlace: refreshed.nationalIdIssuedPlace,
+                        version: refreshed.version,
+                        cccdLocked: refreshed.cccdLocked,
+                        createdAt: refreshed.createdAt,
+                        updatedAt: refreshed.updatedAt,
+                        allowedActions: refreshed.allowedActions,
+                        episodeCount: refreshed.episodeCount,
+                        activeEpisodes: refreshed.episodes
+                    )
+                    updated.patchIdempotencyKey = nil
+                    newWorkerDraftRows[curIdx] = updated
+                    directEntryPatchPayloadFingerprintByRow.removeValue(forKey: rowId)
+                    persistDraftRowsIfAuthenticated()
+                }
+                intakeProfileEditConflictBanner = "Hồ sơ gốc đã cập nhật lên phiên bản v\(latestVer) trên máy chủ. Nội dung bạn vừa sửa vẫn được giữ nguyên — vui lòng kiểm tra và bấm Lưu lại."
+            } else if codeUpper == "IDEMPOTENCY_CONFLICT" {
+                if let curIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) {
+                    newWorkerDraftRows[curIdx].patchIdempotencyKey = nil
+                    directEntryPatchPayloadFingerprintByRow.removeValue(forKey: rowId)
+                    persistDraftRowsIfAuthenticated()
+                }
+                intakeProfileEditError = message
+            } else {
+                intakeProfileEditError = message
+            }
+            return false
+        }
     }
 
     @discardableResult
@@ -2784,6 +3617,9 @@ public final class MiniBiViewModel: ObservableObject {
         }
         newWorkerDraftRows[idx] = updated
         persistDraftRowsIfAuthenticated()
+        if updated.soCccd != before.soCccd {
+            handleDraftCccdChanged(rowId: rowId, previousRaw: before.soCccd, currentRaw: updated.soCccd)
+        }
         let summaryName = updated.hoTen.isEmpty ? data.soCccd : "\(data.soCccd) - \(updated.hoTen)"
         showBanner("Đã điền tự động CCCD: \(summaryName)")
         return true
@@ -2960,8 +3796,9 @@ public final class MiniBiViewModel: ObservableObject {
         await refreshOwnSubmissions(reset: true)
     }
 
-    /// Validates, checks duplicate CCCDs, submits valid rows in `newWorkerDraftRows`, uploads their documents
-    /// (automatically merging 2+ contract images into 1 PDF), and removes ONLY the rows that succeeded!
+    /// Submits valid rows in `newWorkerDraftRows`.
+    /// - Phase 4 (default when server supports `/worker-profiles/*`): runs sequential per-row Step 1 (if needed) -> Step 2 attach -> upload docs, NEVER calling `batch-commit`. Succeeded rows are removed; failed rows stay in draft with sticky idempotency keys & inline errors.
+    /// - Prod 404 legacy fallback (`directEntryService.isWorkerIdentityUnavailable == true`): falls back cleanly to `submitBatch` (`batches/full-profile` `worker-profile/1.2`).
     public func submitNewWorkerDraftBatch(confirmedDuplicates: Bool = false) async {
         guard !isSubmittingNewWorkers else { return }
         guard let token = captureSessionToken(),
@@ -2990,6 +3827,419 @@ public final class MiniBiViewModel: ObservableObject {
             }
         }
 
+        if directEntryService.isWorkerIdentityUnavailable {
+            isWorkerIdentityLegacyFallback = true
+            await submitLegacyFullProfileBatch(validRows: validRows, confirmedDuplicates: confirmedDuplicates, token: token)
+            return
+        }
+
+        // Phase 4 canonical sequential submission (NEVER calls `batch-commit`)
+        showDuplicateConfirmDialog = false
+        pendingDuplicateConfirmCandidates = []
+
+        var succeededRowIds: Set<String> = []
+        var failedMessages: [String] = []
+        let canUploadDocs = currentUser?.hasCapability("document_upload") == true
+
+        for snapshotRow in validRows {
+            guard !Task.isCancelled, isSessionValid(token) else { return }
+            let rowId = snapshotRow.rowId
+            guard let rowIndex = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { continue }
+            var row = newWorkerDraftRows[rowIndex]
+            directEntryRowErrors.removeValue(forKey: rowId)
+
+            if let contractErr = row.validateAndroidContractError() {
+                directEntryRowErrors[rowId] = contractErr
+                failedMessages.append(contractErr)
+                continue
+            }
+
+            guard let cccd = DirectEntryContract.normalizeCccd12(row.soCccd) else {
+                let err = BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                    ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ)."
+                directEntryRowErrors[rowId] = err
+                failedMessages.append(err)
+                continue
+            }
+
+            if row.lookupStatus == .needsReconciliation {
+                let err = row.reconciliationMessage ?? workerReviewHoldGuidanceMessage()
+                directEntryRowErrors[rowId] = err
+                failedMessages.append(err)
+                continue
+            }
+
+            if row.lookupStatus == .networkError {
+                let err = row.lookupErrorMessage ?? "Chưa thể tra cứu CCCD do lỗi mạng. Vui lòng bấm Thử lại tra cứu."
+                directEntryRowErrors[rowId] = err
+                failedMessages.append(err)
+                continue
+            }
+
+            // Ensure lookup ran if row is still `.idle` without `workerId`
+            if (row.workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && row.lookupStatus == .idle {
+                await lookupDirectEntryDraftCccd(rowId: rowId, force: false)
+                guard !Task.isCancelled, isSessionValid(token) else { return }
+                if directEntryService.isWorkerIdentityUnavailable {
+                    isWorkerIdentityLegacyFallback = true
+                    let remainingValid = validRows.filter { !succeededRowIds.contains($0.rowId) }
+                    await submitLegacyFullProfileBatch(validRows: remainingValid, confirmedDuplicates: confirmedDuplicates, token: token)
+                    return
+                }
+                guard let refreshedIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { continue }
+                row = newWorkerDraftRows[refreshedIdx]
+                if row.lookupStatus == .needsReconciliation {
+                    let err = row.reconciliationMessage ?? workerReviewHoldGuidanceMessage()
+                    directEntryRowErrors[rowId] = err
+                    failedMessages.append(err)
+                    continue
+                }
+                if row.lookupStatus == .networkError {
+                    let err = row.lookupErrorMessage ?? "Không thể tra cứu CCCD. Vui lòng thử lại."
+                    directEntryRowErrors[rowId] = err
+                    failedMessages.append(err)
+                    continue
+                }
+            }
+
+            // Step 1: Create canonical worker profile if not yet resolved
+            var resolvedWorkerId = (row.workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if resolvedWorkerId.isEmpty {
+                let cleanName = row.hoTen.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanName.isEmpty else {
+                    let err = "Vui lòng nhập họ và tên người lao động để tạo hồ sơ gốc."
+                    directEntryRowErrors[rowId] = err
+                    failedMessages.append(err)
+                    continue
+                }
+                let createFingerprint = [
+                    cccd,
+                    cleanName,
+                    DirectEntryContract.normalizeIsoDate(row.ngaySinh) ?? "",
+                    DirectEntryContract.normalizeWorkerIdentityGender(row.gioiTinh) ?? "",
+                    row.sdt.trimmingCharacters(in: .whitespacesAndNewlines),
+                    row.queQuan.trimmingCharacters(in: .whitespacesAndNewlines),
+                    DirectEntryContract.normalizeIsoDate(row.ngayCap) ?? "",
+                    row.noiCapCccd.trimmingCharacters(in: .whitespacesAndNewlines)
+                ].joined(separator: "|")
+                let createKey = ensureStickyCreateIdempotencyKey(forRowId: rowId, fingerprint: createFingerprint)
+
+                let createRes = await directEntryService.createWorkerProfile(
+                    nationalId: cccd,
+                    displayName: cleanName,
+                    dateOfBirth: row.ngaySinh,
+                    gender: row.gioiTinh,
+                    phone: row.sdt,
+                    address: row.queQuan,
+                    nationalIdIssuedAt: row.ngayCap,
+                    nationalIdIssuedPlace: row.noiCapCccd,
+                    idempotencyKey: createKey
+                )
+                guard !Task.isCancelled, isSessionValid(token) else { return }
+
+                if directEntryService.isWorkerIdentityUnavailable {
+                    isWorkerIdentityLegacyFallback = true
+                    let remainingValid = validRows.filter { !succeededRowIds.contains($0.rowId) }
+                    await submitLegacyFullProfileBatch(validRows: remainingValid, confirmedDuplicates: confirmedDuplicates, token: token)
+                    return
+                }
+
+                switch createRes {
+                case .success(let created, _):
+                    resolvedWorkerId = created.profile.workerId
+                    if let curIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) {
+                        var updated = newWorkerDraftRows[curIdx]
+                        updated.workerId = created.profile.workerId
+                        updated.workerCode = created.profile.workerCode
+                        updated.profileVersion = created.profile.version
+                        updated.lookupProfile = created.profile
+                        updated.lookupStatus = .existing
+                        updated.lookupErrorMessage = nil
+                        updated.reconciliationMessage = nil
+                        newWorkerDraftRows[curIdx] = updated
+                        row = updated
+                        persistDraftRowsIfAuthenticated()
+                    }
+                case .failure(let message, _, let errorCode, _):
+                    let codeUpper = (errorCode ?? "").uppercased()
+                    if codeUpper == "WORKER_IDENTITY_REVIEW_REQUIRED" {
+                        let guidance = workerReviewHoldGuidanceMessage(detail: message)
+                        if let curIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) {
+                            newWorkerDraftRows[curIdx].lookupStatus = .needsReconciliation
+                            newWorkerDraftRows[curIdx].reconciliationMessage = guidance
+                            persistDraftRowsIfAuthenticated()
+                        }
+                        directEntryRowErrors[rowId] = guidance
+                        failedMessages.append(guidance)
+                    } else {
+                        if codeUpper == "IDEMPOTENCY_CONFLICT",
+                           let curIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) {
+                            newWorkerDraftRows[curIdx].createIdempotencyKey = nil
+                            directEntryCreatePayloadFingerprintByRow.removeValue(forKey: rowId)
+                            persistDraftRowsIfAuthenticated()
+                        }
+                        directEntryRowErrors[rowId] = message
+                        failedMessages.append(message)
+                    }
+                    continue
+                }
+            }
+
+            // Step 2: Attach worker profile to project
+            let resolvedProjectId = resolveAttachProjectId(for: row)
+            let resolvedRecruiterId = resolveAttachRecruiterId(for: row)
+            let resolvedLaborType = resolveAttachLaborType(for: row)
+            let resolvedFirstWorkIso = DirectEntryContract.normalizeIsoDate(row.ngayVaoLam) ?? ""
+            let resolvedProviderType: String = {
+                switch row.effectiveSourceMode {
+                case .hrpDirect: return "hrp"
+                case .vendor: return "vendor"
+                case .ctv: return "ctv"
+                }
+            }()
+            let resolvedCollaboratorId: String? = row.effectiveSourceMode == .ctv
+                ? row.collaboratorId.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            let resolvedEmploymentStatus: String = {
+                let st = row.trangThai.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if st == "unconfirmed" || st.contains("chờ việc") || st.contains("chưa xác nhận") {
+                    return "UNCONFIRMED"
+                }
+                if st == "off" || st.contains("nghỉ") {
+                    return "OFF"
+                }
+                return "ON"
+            }()
+            let resolvedPayment = buildAttachPaymentInput(for: row)
+
+            let attachFingerprint = [
+                resolvedWorkerId,
+                resolvedProjectId,
+                resolvedFirstWorkIso,
+                resolvedRecruiterId,
+                resolvedLaborType,
+                resolvedProviderType,
+                resolvedCollaboratorId ?? "",
+                resolvedEmploymentStatus,
+                row.ghiChu.trimmingCharacters(in: .whitespacesAndNewlines),
+                resolvedPayment.state,
+                resolvedPayment.accountNumber ?? "",
+                resolvedPayment.bankId ?? "",
+                resolvedPayment.bankName ?? "",
+                resolvedPayment.accountHolderName ?? ""
+            ].joined(separator: "|")
+            let attachKey = ensureStickyAttachIdempotencyKey(forRowId: rowId, fingerprint: attachFingerprint)
+
+            let attachRes = await directEntryService.attachWorkerProfileToProject(
+                workerId: resolvedWorkerId,
+                projectId: resolvedProjectId,
+                firstWorkDate: resolvedFirstWorkIso,
+                recruiterId: resolvedRecruiterId,
+                laborType: resolvedLaborType,
+                teamId: nil,
+                providerType: resolvedProviderType,
+                collaboratorId: resolvedCollaboratorId,
+                employmentStatus: resolvedEmploymentStatus,
+                leaveDate: nil,
+                leaveReasonText: nil,
+                generalNote: row.ghiChu,
+                payment: resolvedPayment,
+                submissionState: "SUBMITTED",
+                idempotencyKey: attachKey
+            )
+            guard !Task.isCancelled, isSessionValid(token) else { return }
+
+            switch attachRes {
+            case .success(let attachResult, _):
+                if canUploadDocs,
+                   let entryIdUuid = attachResult.entryId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !entryIdUuid.isEmpty {
+                    await uploadDraftRowDocuments(row: row, entryIdUuid: entryIdUuid, token: token)
+                    guard !Task.isCancelled, isSessionValid(token) else { return }
+                }
+                succeededRowIds.insert(rowId)
+                directEntryRowErrors.removeValue(forKey: rowId)
+                directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
+                directEntryCreatePayloadFingerprintByRow.removeValue(forKey: rowId)
+                directEntryPatchPayloadFingerprintByRow.removeValue(forKey: rowId)
+                directEntryAttachPayloadFingerprintByRow.removeValue(forKey: rowId)
+
+            case .failure(let message, _, let errorCode, _):
+                let codeUpper = (errorCode ?? "").uppercased()
+                if codeUpper == "WORKER_IDENTITY_REVIEW_REQUIRED" {
+                    let guidance = workerReviewHoldGuidanceMessage(detail: message)
+                    if let curIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) {
+                        newWorkerDraftRows[curIdx].lookupStatus = .needsReconciliation
+                        newWorkerDraftRows[curIdx].reconciliationMessage = guidance
+                        persistDraftRowsIfAuthenticated()
+                    }
+                    directEntryRowErrors[rowId] = guidance
+                    failedMessages.append(guidance)
+                } else {
+                    if codeUpper == "IDEMPOTENCY_CONFLICT",
+                       let curIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) {
+                        newWorkerDraftRows[curIdx].attachIdempotencyKey = nil
+                        directEntryAttachPayloadFingerprintByRow.removeValue(forKey: rowId)
+                        persistDraftRowsIfAuthenticated()
+                    }
+                    directEntryRowErrors[rowId] = message
+                    failedMessages.append(message)
+                }
+            }
+        }
+
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+
+        if !succeededRowIds.isEmpty {
+            let remainingRows = newWorkerDraftRows.filter { !succeededRowIds.contains($0.rowId) }
+            newWorkerDraftRows = remainingRows.isEmpty ? [NewWorkerEntryDraft()] : remainingRows
+            persistDraftRowsIfAuthenticated()
+        }
+
+        let succeededCount = succeededRowIds.count
+        let failedCount = failedMessages.count
+        if succeededCount > 0 && failedCount == 0 {
+            showBanner("Đã lưu thành công \(succeededCount) hồ sơ cấp mới.")
+            await loadDirectEntryBatchHistory()
+        } else if succeededCount > 0 && failedCount > 0 {
+            showBanner(
+                "Đã lưu thành công \(succeededCount) hồ sơ; còn \(failedCount) dòng lỗi cần kiểm tra lại.",
+                isError: true
+            )
+            await loadDirectEntryBatchHistory()
+        } else if let firstError = failedMessages.first {
+            showBanner(firstError, isError: true)
+        }
+    }
+
+    private func resolveAttachProjectId(for row: NewWorkerEntryDraft) -> String {
+        let explicit = row.projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty { return explicit }
+        let disp = row.duAn.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let matched = directEntryOptions.catalogProjects.first(where: {
+            $0.displayName.caseInsensitiveCompare(disp) == .orderedSame || $0.projectId == disp
+        }) {
+            return matched.projectId
+        }
+        return disp
+    }
+
+    private func resolveAttachRecruiterId(for row: NewWorkerEntryDraft) -> String {
+        let explicit = row.recruiterId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty { return explicit }
+        let disp = row.nguoiTuyen.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetProvider = row.effectiveSourceMode.apiProviderType
+        if let matched = directEntryOptions.catalogRecruiters.first(where: {
+            $0.providerType.lowercased() == targetProvider && (
+                $0.label.caseInsensitiveCompare(disp) == .orderedSame ||
+                $0.displayName.caseInsensitiveCompare(disp) == .orderedSame ||
+                $0.recruiterId == disp
+            )
+        }) {
+            return matched.recruiterId
+        }
+        return disp
+    }
+
+    private func resolveAttachLaborType(for row: NewWorkerEntryDraft) -> String {
+        let explicit = row.laborTypeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let disp = row.nganhNghe.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty, let matched = directEntryOptions.catalogLaborTypes.first(where: {
+            $0.laborTypeKey.caseInsensitiveCompare(explicit) == .orderedSame
+        }) {
+            return matched.laborTypeKey
+        }
+        if !disp.isEmpty, let matched = directEntryOptions.catalogLaborTypes.first(where: {
+            $0.displayName.caseInsensitiveCompare(disp) == .orderedSame
+        }) {
+            return matched.laborTypeKey
+        }
+        if !explicit.isEmpty && explicit != "SEASONAL" {
+            return explicit
+        }
+        if let defaultLabor = directEntryOptions.catalogLaborTypes.first(where: {
+            $0.displayName.lowercased().contains("thời vụ") ||
+            $0.laborTypeKey.uppercased() == "TEMPORARY" ||
+            $0.laborTypeKey.uppercased().contains("SEASONAL")
+        }) ?? directEntryOptions.catalogLaborTypes.first {
+            return defaultLabor.laborTypeKey
+        }
+        return explicit.isEmpty ? "TEMPORARY" : explicit
+    }
+
+    private func buildAttachPaymentInput(for row: NewWorkerEntryDraft) -> WorkerAttachPaymentInput {
+        let accNum = row.soTaiKhoan.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bankName = row.nganHang.trimmingCharacters(in: .whitespacesAndNewlines)
+        let holder = row.bankAccountHolder.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !accNum.isEmpty || !bankName.isEmpty || !holder.isEmpty else {
+            return WorkerAttachPaymentInput(state: "omitted")
+        }
+        let matchedBankId = directEntryOptions.catalogBanks.first(where: {
+            $0.displayName.caseInsensitiveCompare(bankName) == .orderedSame
+                || $0.bankId.caseInsensitiveCompare(bankName) == .orderedSame
+        })?.bankId
+        return WorkerAttachPaymentInput(
+            state: "provided",
+            accountNumber: accNum.isEmpty ? nil : accNum,
+            bankId: matchedBankId,
+            bankName: bankName.isEmpty ? nil : bankName,
+            accountHolderName: holder.isEmpty ? nil : holder
+        )
+    }
+
+    private func uploadDraftRowDocuments(
+        row: NewWorkerEntryDraft,
+        entryIdUuid: String,
+        token: SessionRequestToken
+    ) async {
+        var currentEntryVersion: Int = 1
+        if let portrait = row.portraitFile {
+            let up = await directEntryService.uploadEntryDocumentAttachmentsWithVersion(
+                entryIdUuid: entryIdUuid,
+                docType: DirectEntryContract.docTypeWorkerPortrait,
+                attachments: [portrait],
+                initialEntryVersion: currentEntryVersion
+            )
+            guard !Task.isCancelled, isSessionValid(token) else { return }
+            currentEntryVersion = up.nextEntryVersion
+        }
+        if let front = row.cccdFrontFile {
+            let up = await directEntryService.uploadEntryDocumentAttachmentsWithVersion(
+                entryIdUuid: entryIdUuid,
+                docType: DirectEntryContract.docTypeCccdFront,
+                attachments: [front],
+                initialEntryVersion: currentEntryVersion
+            )
+            guard !Task.isCancelled, isSessionValid(token) else { return }
+            currentEntryVersion = up.nextEntryVersion
+        }
+        if let back = row.cccdBackFile {
+            let up = await directEntryService.uploadEntryDocumentAttachmentsWithVersion(
+                entryIdUuid: entryIdUuid,
+                docType: DirectEntryContract.docTypeCccdBack,
+                attachments: [back],
+                initialEntryVersion: currentEntryVersion
+            )
+            guard !Task.isCancelled, isSessionValid(token) else { return }
+            currentEntryVersion = up.nextEntryVersion
+        }
+        if !row.contractFiles.isEmpty {
+            let up = await directEntryService.uploadEntryDocumentAttachmentsWithVersion(
+                entryIdUuid: entryIdUuid,
+                docType: DirectEntryContract.docTypeEmploymentContract,
+                attachments: row.contractFiles,
+                initialEntryVersion: currentEntryVersion
+            )
+            guard !Task.isCancelled, isSessionValid(token) else { return }
+            currentEntryVersion = up.nextEntryVersion
+        }
+    }
+
+    private func submitLegacyFullProfileBatch(
+        validRows: [NewWorkerEntryDraft],
+        confirmedDuplicates: Bool,
+        token: SessionRequestToken
+    ) async {
         if !confirmedDuplicates {
             let checkRes = await directEntryService.checkDuplicates(drafts: validRows)
             guard !Task.isCancelled, isSessionValid(token) else { return }
@@ -3012,60 +4262,19 @@ public final class MiniBiViewModel: ObservableObject {
         switch submitRes {
         case .success(let outcome, _):
             let canUploadDocs = currentUser?.hasCapability("document_upload") == true
-            // Upload staged documents (Portrait + CCCD front/back + multi-image merged PDF contract) for each created entry
             if canUploadDocs {
                 for row in validRows {
                     guard !Task.isCancelled, isSessionValid(token) else { return }
                     let entryIdUuid = outcome.entryIdUuidByRowId[row.rowId]
                         ?? outcome.entryIdByRowId[row.rowId].map { String($0) }
                     if let entryIdUuid, !entryIdUuid.isEmpty {
-                        var currentEntryVersion: Int = 1
-                        if let portrait = row.portraitFile {
-                            let up = await directEntryService.uploadEntryDocumentAttachmentsWithVersion(
-                                entryIdUuid: entryIdUuid,
-                                docType: DirectEntryContract.docTypeWorkerPortrait,
-                                attachments: [portrait],
-                                initialEntryVersion: currentEntryVersion
-                            )
-                            guard !Task.isCancelled, isSessionValid(token) else { return }
-                            currentEntryVersion = up.nextEntryVersion
-                        }
-                        if let front = row.cccdFrontFile {
-                            let up = await directEntryService.uploadEntryDocumentAttachmentsWithVersion(
-                                entryIdUuid: entryIdUuid,
-                                docType: DirectEntryContract.docTypeCccdFront,
-                                attachments: [front],
-                                initialEntryVersion: currentEntryVersion
-                            )
-                            guard !Task.isCancelled, isSessionValid(token) else { return }
-                            currentEntryVersion = up.nextEntryVersion
-                        }
-                        if let back = row.cccdBackFile {
-                            let up = await directEntryService.uploadEntryDocumentAttachmentsWithVersion(
-                                entryIdUuid: entryIdUuid,
-                                docType: DirectEntryContract.docTypeCccdBack,
-                                attachments: [back],
-                                initialEntryVersion: currentEntryVersion
-                            )
-                            guard !Task.isCancelled, isSessionValid(token) else { return }
-                            currentEntryVersion = up.nextEntryVersion
-                        }
-                        if !row.contractFiles.isEmpty {
-                            let up = await directEntryService.uploadEntryDocumentAttachmentsWithVersion(
-                                entryIdUuid: entryIdUuid,
-                                docType: DirectEntryContract.docTypeEmploymentContract,
-                                attachments: row.contractFiles,
-                                initialEntryVersion: currentEntryVersion
-                            )
-                            guard !Task.isCancelled, isSessionValid(token) else { return }
-                            currentEntryVersion = up.nextEntryVersion
-                        }
+                        await uploadDraftRowDocuments(row: row, entryIdUuid: entryIdUuid, token: token)
+                        guard !Task.isCancelled, isSessionValid(token) else { return }
                     }
                 }
             }
 
             guard !Task.isCancelled, isSessionValid(token) else { return }
-            // Preserve any unsaved/incomplete draft rows; only remove rows that were saved!
             let savedRowIdSet = Set(validRows.map { $0.rowId })
             let remainingRows = newWorkerDraftRows.filter { !savedRowIdSet.contains($0.rowId) }
             newWorkerDraftRows = remainingRows.isEmpty ? [NewWorkerEntryDraft()] : remainingRows
@@ -3081,18 +4290,36 @@ public final class MiniBiViewModel: ObservableObject {
 
     // MARK: - Workers Management Actions
 
+    /// Extracts 9 or 12 ASCII digits if the trimmed search query (ignoring spaces/dashes/dots) represents a CMND/CCCD.
+    public static func extractNationalIdSearchDigits(_ raw: String) -> String? {
+        let cleaned = raw
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: ".", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (cleaned.count == 9 || cleaned.count == 12),
+              cleaned.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }) else {
+            return nil
+        }
+        return cleaned
+    }
+
     public func selectWorkerScope(_ scope: String) {
         let allowedKeys = visibleWorkerTabs.map(\.key)
         let trimmed = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard allowedKeys.contains(trimmed) else { return }
         guard selectedWorkerScope != trimmed else { return }
         selectedWorkerScope = trimmed
+        activeTransferDeepLinkEntryId = nil
+        activeTransferDeepLinkProjectId = nil
         Task { await loadWorkers(resetPage: true) }
     }
 
     public func selectWorkerSourceFilter(_ filter: WorkerDirectorySourceFilter) {
         guard workerSourceFilter != filter else { return }
         workerSourceFilter = filter
+        activeTransferDeepLinkEntryId = nil
+        activeTransferDeepLinkProjectId = nil
         Task { await loadWorkers(resetPage: true) }
     }
 
@@ -3105,6 +4332,7 @@ public final class MiniBiViewModel: ObservableObject {
             workersTotalPages = 1
             workersHasMore = false
             workersNextCursor = nil
+            activeWorkerSearchWorkerId = nil
             isLoadingWorkers = false
             return
         }
@@ -3117,6 +4345,7 @@ public final class MiniBiViewModel: ObservableObject {
             workersTotalPages = 1
             workersHasMore = false
             workersNextCursor = nil
+            activeWorkerSearchWorkerId = nil
             isLoadingWorkers = false
             return
         }
@@ -3134,6 +4363,7 @@ public final class MiniBiViewModel: ObservableObject {
             workersTotalPages = 1
             workersHasMore = false
             workersNextCursor = nil
+            activeWorkerSearchWorkerId = nil
             isLoadingWorkers = false
             return
         }
@@ -3156,6 +4386,130 @@ public final class MiniBiViewModel: ObservableObject {
                     self.isLoadingWorkers = false
                 }
             }
+
+            // Smart search: 9 or 12 ASCII digits -> POST /worker-profiles/search (ZERO CCCD in URL query!)
+            if let cccdDigits = Self.extractNationalIdSearchDigits(targetSearch),
+               !self.directEntryService.isWorkerIdentityUnavailable {
+                let searchRes = await self.directEntryService.searchWorkerProfiles(
+                    query: cccdDigits,
+                    pageSize: 20,
+                    offset: 0
+                )
+                guard !Task.isCancelled,
+                      self.isSessionValid(token),
+                      self.selectedWorkerScope == resolvedScope,
+                      self.workerSearchQuery == targetSearch,
+                      self.workerProjectFilter == targetProject,
+                      self.workerStatusFilter == targetStatus,
+                      self.workerSourceFilter == targetSource else {
+                    return
+                }
+
+                switch searchRes {
+                case .success(let searchPage, _):
+                    self.isWorkerIdentityLegacyFallback = false
+                    if searchPage.items.isEmpty {
+                        self.workers = []
+                        self.workersTotalCount = 0
+                        self.workersNextCursor = nil
+                        self.workersHasMore = false
+                        self.workersPage = 1
+                        self.workersTotalPages = 1
+                        self.activeWorkerSearchWorkerId = nil
+                        return
+                    }
+                    if searchPage.items.count == 1, let firstHit = searchPage.items.first {
+                        self.activeWorkerSearchWorkerId = firstHit.workerId
+                        let workersRes = await self.repository.fetchWorkers(
+                            scope: resolvedScope,
+                            search: "",
+                            project: targetProject,
+                            status: targetStatus,
+                            providerType: targetSource.queryValue ?? "",
+                            cursor: nil,
+                            pageSize: Self.leaveInboxPageSize,
+                            workerId: firstHit.workerId
+                        )
+                        guard !Task.isCancelled,
+                              self.isSessionValid(token),
+                              self.selectedWorkerScope == resolvedScope,
+                              self.workerSearchQuery == targetSearch else {
+                            return
+                        }
+                        switch workersRes {
+                        case .success(let data, _):
+                            self.workers = data.items
+                            self.workersTotalCount = data.total
+                            self.workersNextCursor = data.nextCursor
+                            self.workersHasMore = data.hasMore && !(data.nextCursor ?? "").isEmpty
+                            self.workersPage = 1
+                            self.workersTotalPages = self.workersHasMore ? 2 : 1
+                        case .failure(let message, _, _, _):
+                            guard !workersRes.isCancelledRequest else { return }
+                            self.workers = []
+                            self.workersTotalCount = 0
+                            self.workersNextCursor = nil
+                            self.workersHasMore = false
+                            self.workersTotalPages = 1
+                            self.showBanner(message, isError: true)
+                        }
+                        return
+                    } else {
+                        self.activeWorkerSearchWorkerId = nil
+                        var merged: [WorkerItem] = []
+                        var seenKeys: Set<String> = []
+                        for hit in searchPage.items.prefix(5) {
+                            let hitRes = await self.repository.fetchWorkers(
+                                scope: resolvedScope,
+                                search: "",
+                                project: targetProject,
+                                status: targetStatus,
+                                providerType: targetSource.queryValue ?? "",
+                                cursor: nil,
+                                pageSize: Self.leaveInboxPageSize,
+                                workerId: hit.workerId
+                            )
+                            guard !Task.isCancelled,
+                                  self.isSessionValid(token),
+                                  self.selectedWorkerScope == resolvedScope,
+                                  self.workerSearchQuery == targetSearch else {
+                                return
+                            }
+                            if case .success(let data, _) = hitRes {
+                                for item in data.items where seenKeys.insert(item.canonicalDedupeKey).inserted {
+                                    merged.append(item)
+                                }
+                            }
+                        }
+                        self.workers = merged
+                        self.workersTotalCount = merged.count
+                        self.workersNextCursor = nil
+                        self.workersHasMore = false
+                        self.workersPage = 1
+                        self.workersTotalPages = 1
+                        return
+                    }
+
+                case .failure(let message, let httpStatus, let errorCode, _):
+                    if searchRes.isCancelledRequest { return }
+                    if self.directEntryService.isWorkerIdentityUnavailable
+                        || (httpStatus == 404 && (errorCode == nil || errorCode == "NOT_FOUND")) {
+                        // Prod 404 compatibility: fall through seamlessly to GET /workers?search=
+                        self.isWorkerIdentityLegacyFallback = true
+                    } else {
+                        self.workers = []
+                        self.workersTotalCount = 0
+                        self.workersNextCursor = nil
+                        self.workersHasMore = false
+                        self.workersTotalPages = 1
+                        self.activeWorkerSearchWorkerId = nil
+                        self.showBanner(message, isError: true)
+                        return
+                    }
+                }
+            }
+
+            self.activeWorkerSearchWorkerId = nil
             let res = await self.repository.fetchWorkers(
                 scope: resolvedScope,
                 search: targetSearch,
@@ -3210,6 +4564,7 @@ public final class MiniBiViewModel: ObservableObject {
         let targetProject = workerProjectFilter
         let targetStatus = workerStatusFilter
         let targetSource = workerSourceFilter
+        let resolvedWorkerId = activeWorkerSearchWorkerId
 
         isLoadingMoreWorkers = true
         defer {
@@ -3217,12 +4572,13 @@ public final class MiniBiViewModel: ObservableObject {
         }
         let res = await repository.fetchWorkers(
             scope: resolvedScope,
-            search: targetSearch,
+            search: resolvedWorkerId != nil ? "" : targetSearch,
             project: targetProject,
             status: targetStatus,
             providerType: targetSource.queryValue ?? "",
             cursor: cursor,
-            pageSize: Self.leaveInboxPageSize
+            pageSize: Self.leaveInboxPageSize,
+            workerId: resolvedWorkerId
         )
         guard !Task.isCancelled,
               isSessionValid(token),
@@ -3246,6 +4602,216 @@ public final class MiniBiViewModel: ObservableObject {
         case .failure(let message, _, _, _):
             guard !res.isCancelledRequest else { return }
             showBanner(message, isError: true)
+        }
+    }
+
+    // MARK: - Canonical Worker Profile Detail & Privileged Edit (Phase 4)
+
+    public func loadWorkerProfileDetail(workerId: String, includeRevisions: Bool = true) async {
+        let cleanId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else {
+            selectedWorkerProfileDetail = nil
+            workerProfileDetailError = nil
+            isLoadingWorkerProfileDetail = false
+            return
+        }
+        if directEntryService.isWorkerIdentityUnavailable {
+            isWorkerIdentityLegacyFallback = true
+            selectedWorkerProfileDetail = nil
+            workerProfileDetailError = nil
+            isLoadingWorkerProfileDetail = false
+            return
+        }
+        workerProfileDetailGeneration &+= 1
+        let expectedGen = workerProfileDetailGeneration
+        let expectedSessionGen = sessionGeneration
+
+        isLoadingWorkerProfileDetail = true
+        workerProfileDetailError = nil
+        defer {
+            if sessionGeneration == expectedSessionGen && workerProfileDetailGeneration == expectedGen {
+                isLoadingWorkerProfileDetail = false
+            }
+        }
+
+        let res = await directEntryService.fetchWorkerProfileDetail(
+            workerId: cleanId,
+            includeRevisions: includeRevisions
+        )
+        guard !Task.isCancelled,
+              sessionGeneration == expectedSessionGen,
+              workerProfileDetailGeneration == expectedGen else {
+            return
+        }
+        switch res {
+        case .success(let detail, _):
+            isWorkerIdentityLegacyFallback = false
+            selectedWorkerProfileDetail = detail
+            workerProfileDetailError = nil
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if res.isCancelledRequest { return }
+            if directEntryService.isWorkerIdentityUnavailable
+                || (httpStatus == 404 && (errorCode == nil || errorCode == "NOT_FOUND")) {
+                isWorkerIdentityLegacyFallback = true
+                selectedWorkerProfileDetail = nil
+                workerProfileDetailError = nil
+            } else {
+                workerProfileDetailError = message
+            }
+        }
+    }
+
+    public func clearSelectedWorkerProfileDetail() {
+        workerProfileDetailGeneration &+= 1
+        selectedWorkerProfileDetail = nil
+        isLoadingWorkerProfileDetail = false
+        workerProfileDetailError = nil
+        privilegedProfileEditSaving = false
+        privilegedProfileEditError = nil
+        privilegedProfileEditConflictBanner = nil
+    }
+
+    public func submitPrivilegedWorkerProfileEdit(
+        workerId: String,
+        expectedVersion: Int,
+        baseline: WorkerProfileDetail,
+        input: WorkerProfilePrivilegedEditInput
+    ) async -> Bool {
+        guard !privilegedProfileEditSaving else { return false }
+        let cleanWorkerId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanWorkerId.isEmpty else {
+            privilegedProfileEditError = "Thiếu mã định danh hồ sơ gốc."
+            return false
+        }
+        let cleanReason = input.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanReason.isEmpty else {
+            privilegedProfileEditError = BackendHttpClient.codeMessagesVi["WORKER_EDIT_REASON_REQUIRED"]
+                ?? "Vui lòng nhập lý do chỉnh sửa hồ sơ gốc."
+            return false
+        }
+        let cleanName = input.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            privilegedProfileEditError = "Họ và tên không được để trống."
+            return false
+        }
+
+        var patch: [String: Any] = [:]
+        var fpParts: [String] = ["v:\(expectedVersion)", "reason:\(cleanReason)"]
+
+        if cleanName != baseline.displayName.trimmingCharacters(in: .whitespacesAndNewlines) {
+            patch["display_name"] = cleanName
+            fpParts.append("name:\(cleanName)")
+        }
+
+        let allowCccdEdit = baseline.allowedActions.canPrivilegedEditCccd && !baseline.cccdLocked
+        if allowCccdEdit {
+            let inputCccd = input.nationalId.filter { $0.isASCII && $0.isNumber }
+            let baseCccd = (baseline.nationalId ?? "").filter { $0.isASCII && $0.isNumber }
+            if !inputCccd.isEmpty && inputCccd != baseCccd {
+                guard let validCccd = DirectEntryContract.normalizeCccd12(inputCccd) else {
+                    privilegedProfileEditError = BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                        ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ)."
+                    return false
+                }
+                patch["national_id"] = validCccd
+                fpParts.append("nid:\(validCccd)")
+            }
+        }
+
+        let dobIso = DirectEntryContract.normalizeIsoDate(input.dateOfBirth) ?? ""
+        let baseDobIso = DirectEntryContract.normalizeIsoDate(baseline.dateOfBirth) ?? ""
+        if dobIso != baseDobIso {
+            patch["date_of_birth"] = dobIso.isEmpty ? NSNull() : dobIso
+            fpParts.append("dob:\(dobIso)")
+        }
+        let genderEnum = DirectEntryContract.normalizeWorkerIdentityGender(input.gender) ?? ""
+        let baseGenderEnum = DirectEntryContract.normalizeWorkerIdentityGender(baseline.gender) ?? ""
+        if genderEnum != baseGenderEnum {
+            patch["gender"] = genderEnum.isEmpty ? NSNull() : genderEnum
+            fpParts.append("gender:\(genderEnum)")
+        }
+        let cleanPhone = input.phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let basePhone = (baseline.phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanPhone != basePhone {
+            patch["phone"] = cleanPhone.isEmpty ? NSNull() : cleanPhone
+            fpParts.append("phone:\(cleanPhone)")
+        }
+        let cleanAddr = input.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseAddr = (baseline.address ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanAddr != baseAddr {
+            patch["address"] = cleanAddr.isEmpty ? NSNull() : cleanAddr
+            fpParts.append("addr:\(cleanAddr)")
+        }
+        let issuedIso = DirectEntryContract.normalizeIsoDate(input.nationalIdIssuedAt) ?? ""
+        let baseIssuedIso = DirectEntryContract.normalizeIsoDate(baseline.nationalIdIssuedAt) ?? ""
+        if issuedIso != baseIssuedIso {
+            patch["national_id_issued_at"] = issuedIso.isEmpty ? NSNull() : issuedIso
+            fpParts.append("issued_at:\(issuedIso)")
+        }
+        let cleanPlace = input.nationalIdIssuedPlace.trimmingCharacters(in: .whitespacesAndNewlines)
+        let basePlace = (baseline.nationalIdIssuedPlace ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanPlace != basePlace {
+            patch["national_id_issued_place"] = cleanPlace.isEmpty ? NSNull() : cleanPlace
+            fpParts.append("issued_place:\(cleanPlace)")
+        }
+
+        guard !patch.isEmpty else {
+            privilegedProfileEditError = "Chưa có thay đổi thông tin hồ sơ gốc nào để lưu."
+            return false
+        }
+
+        let fingerprint = fpParts.joined(separator: "|")
+        let idemKey: String
+        if let existing = privilegedProfileEditIdempotencyByWorker[cleanWorkerId], existing.fingerprint == fingerprint {
+            idemKey = existing.key
+        } else {
+            let fresh = UUID().uuidString.lowercased()
+            privilegedProfileEditIdempotencyByWorker[cleanWorkerId] = (fingerprint: fingerprint, key: fresh)
+            idemKey = fresh
+        }
+
+        let expectedSessionGen = sessionGeneration
+        privilegedProfileEditSaving = true
+        privilegedProfileEditError = nil
+        privilegedProfileEditConflictBanner = nil
+        defer {
+            if sessionGeneration == expectedSessionGen {
+                privilegedProfileEditSaving = false
+            }
+        }
+
+        let res = await directEntryService.privilegedEditWorkerProfile(
+            workerId: cleanWorkerId,
+            expectedVersion: expectedVersion,
+            patch: patch,
+            reason: cleanReason,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, sessionGeneration == expectedSessionGen else { return false }
+
+        switch res {
+        case .success(let patchRes, _):
+            privilegedProfileEditIdempotencyByWorker.removeValue(forKey: cleanWorkerId)
+            await loadWorkerProfileDetail(workerId: cleanWorkerId, includeRevisions: true)
+            await loadWorkers(resetPage: false, force: true)
+            let syncedMsg = patchRes.syncedEntryCount.map { " (đồng bộ \($0) đợt)" } ?? ""
+            showBanner("Đã chỉnh sửa đặc quyền hồ sơ gốc \(patchRes.profile.workerCode) (v\(patchRes.version))\(syncedMsg).")
+            return true
+
+        case .failure(let message, let httpStatus, let errorCode, _):
+            let codeUpper = (errorCode ?? "").uppercased()
+            if httpStatus == 409 && (codeUpper == "VERSION_CONFLICT" || codeUpper.contains("CONFLICT")) {
+                privilegedProfileEditIdempotencyByWorker.removeValue(forKey: cleanWorkerId)
+                await loadWorkerProfileDetail(workerId: cleanWorkerId, includeRevisions: true)
+                let latestVer = selectedWorkerProfileDetail?.version ?? (expectedVersion + 1)
+                privilegedProfileEditConflictBanner = "Hồ sơ gốc vừa được cập nhật lên phiên bản v\(latestVer). Các trường bạn đã chỉnh sửa và lý do vẫn được giữ nguyên — vui lòng kiểm tra và bấm Lưu lại."
+            } else {
+                if codeUpper == "IDEMPOTENCY_CONFLICT" {
+                    privilegedProfileEditIdempotencyByWorker.removeValue(forKey: cleanWorkerId)
+                }
+                privilegedProfileEditError = message
+            }
+            return false
         }
     }
 
