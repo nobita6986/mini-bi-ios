@@ -3200,13 +3200,19 @@ public final class MiniBiViewModel: ObservableObject {
     public func scheduleDirectEntryCccdLookup(rowId: String, force: Bool = false) {
         directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
         let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.lookupDirectEntryDraftCccd(rowId: rowId, force: force)
+            guard let self, !Task.isCancelled else { return }
+            await self.performDirectEntryCccdLookup(rowId: rowId, force: force)
         }
         directEntryLookupTasks[rowId] = task
     }
 
     public func lookupDirectEntryDraftCccd(rowId: String, force: Bool = false) async {
+        directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
+        await performDirectEntryCccdLookup(rowId: rowId, force: force)
+    }
+
+    private func performDirectEntryCccdLookup(rowId: String, force: Bool) async {
+        guard !Task.isCancelled else { return }
         guard let initialIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
 
         directEntryLookupGenerationByRow[rowId] = (directEntryLookupGenerationByRow[rowId] ?? 0) &+ 1

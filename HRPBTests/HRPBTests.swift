@@ -12143,23 +12143,24 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(innerPatch["phone"] as? String, "0977666555")
 
         // ViewModel Step 1b: 403 & 409 VERSION_CONFLICT version refresh preserving unsaved edited fields
-        let editRowId = try XCTUnwrap(vm.newWorkerDraftRows.first?.rowId)
-        vm.updateNewWorkerDraftRow(rowId: editRowId) { row in
-            row.soCccd = "001234567890"
-            row.workerId = workerId1
-            row.workerCode = "NLD-2026-000101"
-            row.profileVersion = 2
-            row.lookupStatus = .existing
-            row.hoTen = "Nguyễn Văn Khác"
-            row.sdt = "0912345678"
-            row.lookupProfile = WorkerProfileSummary(
+        let editRow = NewWorkerEntryDraft(
+            hoTen: "Nguyễn Văn Khác",
+            soCccd: "001234567890",
+            sdt: "0912345678",
+            workerId: workerId1,
+            workerCode: "NLD-2026-000101",
+            profileVersion: 2,
+            lookupStatus: .existing,
+            lookupProfile: WorkerProfileSummary(
                 workerId: workerId1,
                 workerCode: "NLD-2026-000101",
                 displayName: "Nguyễn Văn Khác",
                 phone: "0912345678",
                 version: 2
             )
-        }
+        )
+        let editRowId = editRow.rowId
+        vm.newWorkerDraftRows = [editRow]
         let unsavedInput = WorkerProfilePersonalEditInput(
             displayName: "Nguyễn Văn Khác",
             phone: "0988777666"
@@ -13007,7 +13008,8 @@ final class HRPBTests: XCTestCase {
         // 2. Submit falls back to legacy `POST /api/direct-entry/batches/full-profile` (`worker-profile/1.2`)
         await prodVm.submitNewWorkerDraftBatch()
         let fullProfileReq = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.url.contains("/api/direct-entry/batches/full-profile") }))
-        XCTAssertTrue(fullProfileReq.bodyString.contains("worker-profile/1.2"))
+        let fullProfileBody = try XCTUnwrap(Self.parseJsonDictionary(fullProfileReq.bodyString))
+        XCTAssertEqual(fullProfileBody["contract_version"] as? String, "worker-profile/1.2")
 
         // 3. 12-digit search falls back cleanly to `GET /api/direct-entry/workers?search=001234567890`
         MockURLProtocol.resetRecordedUrls()
