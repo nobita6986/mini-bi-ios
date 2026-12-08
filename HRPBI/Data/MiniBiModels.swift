@@ -350,6 +350,7 @@ public struct MiniBiUser: Codable, Equatable, Identifiable, Sendable {
     public var effectiveReportReviewScopes: [String]
     /// Non-nil for Vendor / CTV partner accounts; nil for all HRP staff accounts.
     public var partnerAccount: PartnerAccount?
+    public var canManageWorkerReviewHolds: Bool
 
     public var isPartner: Bool { partnerAccount != nil }
     public var isVendorPartner: Bool { partnerAccount?.isVendor ?? false }
@@ -382,6 +383,7 @@ public struct MiniBiUser: Codable, Equatable, Identifiable, Sendable {
         case scopes
         case effectiveReportReviewScopes
         case partnerAccount
+        case canManageWorkerReviewHolds
     }
 
     public init(from decoder: Decoder) throws {
@@ -401,6 +403,7 @@ public struct MiniBiUser: Codable, Equatable, Identifiable, Sendable {
         self.scopes = try container.decodeIfPresent([ActorScopeGrant].self, forKey: .scopes) ?? []
         self.effectiveReportReviewScopes = try container.decodeIfPresent([String].self, forKey: .effectiveReportReviewScopes) ?? []
         self.partnerAccount = try container.decodeIfPresent(PartnerAccount.self, forKey: .partnerAccount)
+        self.canManageWorkerReviewHolds = try container.decodeIfPresent(Bool.self, forKey: .canManageWorkerReviewHolds) ?? false
     }
 
     public static func looksLikeLoginHandle(_ text: String, username: String = "") -> Bool {
@@ -546,7 +549,8 @@ public struct MiniBiUser: Codable, Equatable, Identifiable, Sendable {
         selfRecruiterSuggestion: String? = nil,
         scopes: [ActorScopeGrant] = [],
         effectiveReportReviewScopes: [String] = [],
-        partnerAccount: PartnerAccount? = nil
+        partnerAccount: PartnerAccount? = nil,
+        canManageWorkerReviewHolds: Bool = false
     ) {
         self.id = id
         self.username = username
@@ -563,6 +567,7 @@ public struct MiniBiUser: Codable, Equatable, Identifiable, Sendable {
         self.scopes = scopes
         self.effectiveReportReviewScopes = effectiveReportReviewScopes
         self.partnerAccount = partnerAccount
+        self.canManageWorkerReviewHolds = canManageWorkerReviewHolds
     }
 }
 
@@ -1152,6 +1157,11 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
     public let allScopeTotal: Int?
     public let providerFilter: String?
 
+    /// Authoritative hired-in-period count from `kpi.hired_in_period_count` (distinct from `eligible_episode_total` / `totalProfiles`).
+    public var resolvedHiredInPeriodCount: Int {
+        hiredInPeriodCount ?? totalProfiles
+    }
+
     public init(
         asOfDate: String = "",
         scopeDescription: String = "Toàn hệ thống",
@@ -1720,6 +1730,619 @@ public struct LocalAttachmentItem: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
+// MARK: - Worker Identity Phase 4 Models
+
+public enum WorkerLookupStatus: String, Codable, Equatable, Sendable {
+    case idle
+    case loading
+    case existing
+    case notFound
+    case needsReconciliation
+    case networkError
+}
+
+public struct WorkerIdentityAllowedActions: Codable, Equatable, Sendable {
+    public let canIntakeEdit: Bool
+    public let canPrivilegedEdit: Bool
+    public let canPrivilegedEditCccd: Bool
+    public let canAttachProject: Bool
+
+    public init(
+        canIntakeEdit: Bool = false,
+        canPrivilegedEdit: Bool = false,
+        canPrivilegedEditCccd: Bool = false,
+        canAttachProject: Bool = false
+    ) {
+        self.canIntakeEdit = canIntakeEdit
+        self.canPrivilegedEdit = canPrivilegedEdit
+        self.canPrivilegedEditCccd = canPrivilegedEditCccd
+        self.canAttachProject = canAttachProject
+    }
+}
+
+public struct WorkerProfileEpisodeSummary: Identifiable, Codable, Equatable, Sendable {
+    public var id: String { entryId }
+    public let entryId: String
+    public let employeeCode: String
+    public let projectId: String
+    public let projectName: String
+    public let firstWorkDate: String
+    public let submissionId: String
+    public let submissionState: String
+    public let employmentStatus: String
+    public let laborType: String
+    public let providerType: String
+    public let recruiterId: String
+    public let teamId: String?
+    public let version: Int
+    public let createdAt: String
+
+    public init(
+        entryId: String,
+        employeeCode: String = "",
+        projectId: String = "",
+        projectName: String = "",
+        firstWorkDate: String = "",
+        submissionId: String = "",
+        submissionState: String = "SUBMITTED",
+        employmentStatus: String = "ON",
+        laborType: String = "",
+        providerType: String = "hrp",
+        recruiterId: String = "",
+        teamId: String? = nil,
+        version: Int = 1,
+        createdAt: String = ""
+    ) {
+        self.entryId = entryId
+        self.employeeCode = employeeCode
+        self.projectId = projectId
+        self.projectName = projectName
+        self.firstWorkDate = firstWorkDate
+        self.submissionId = submissionId
+        self.submissionState = submissionState
+        self.employmentStatus = employmentStatus
+        self.laborType = laborType
+        self.providerType = providerType
+        self.recruiterId = recruiterId
+        self.teamId = teamId
+        self.version = version
+        self.createdAt = createdAt
+    }
+}
+
+public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
+    public var id: String { workerId }
+    public let workerId: String
+    public let workerCode: String
+    public let identityStatus: String
+    public let displayName: String
+    public let dateOfBirth: String?
+    public let gender: String?
+    public let phone: String?
+    public let address: String?
+    public let nationalIdKind: String?
+    public let nationalId: String?
+    public let nationalIdMasked: String?
+    public let cccdRef: String?
+    public let nationalIdIssuedAt: String?
+    public let nationalIdIssuedPlace: String?
+    public let version: Int
+    public let cccdLocked: Bool
+    public let createdAt: String
+    public let updatedAt: String
+    public let allowedActions: WorkerIdentityAllowedActions
+    public let episodeCount: Int
+    public let activeEpisodes: [WorkerProfileEpisodeSummary]
+
+    public init(
+        workerId: String,
+        workerCode: String = "",
+        identityStatus: String = "VERIFIED",
+        displayName: String = "",
+        dateOfBirth: String? = nil,
+        gender: String? = nil,
+        phone: String? = nil,
+        address: String? = nil,
+        nationalIdKind: String? = nil,
+        nationalId: String? = nil,
+        nationalIdMasked: String? = nil,
+        cccdRef: String? = nil,
+        nationalIdIssuedAt: String? = nil,
+        nationalIdIssuedPlace: String? = nil,
+        version: Int = 1,
+        cccdLocked: Bool = false,
+        createdAt: String = "",
+        updatedAt: String = "",
+        allowedActions: WorkerIdentityAllowedActions = WorkerIdentityAllowedActions(),
+        episodeCount: Int = 0,
+        activeEpisodes: [WorkerProfileEpisodeSummary] = []
+    ) {
+        self.workerId = workerId
+        self.workerCode = workerCode
+        self.identityStatus = identityStatus
+        self.displayName = displayName
+        self.dateOfBirth = dateOfBirth
+        self.gender = gender
+        self.phone = phone
+        self.address = address
+        self.nationalIdKind = nationalIdKind
+        self.nationalId = nationalId
+        self.nationalIdMasked = nationalIdMasked
+        self.cccdRef = cccdRef
+        self.nationalIdIssuedAt = nationalIdIssuedAt
+        self.nationalIdIssuedPlace = nationalIdIssuedPlace
+        self.version = version
+        self.cccdLocked = cccdLocked
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.allowedActions = allowedActions
+        self.episodeCount = episodeCount
+        self.activeEpisodes = activeEpisodes
+    }
+}
+
+public struct WorkerLookupReconciliation: Codable, Equatable, Sendable {
+    public let reason: String
+    public let holdId: String?
+    public let holdReason: String?
+    public let unmappedEntryCount: Int
+
+    public init(
+        reason: String,
+        holdId: String? = nil,
+        holdReason: String? = nil,
+        unmappedEntryCount: Int = 0
+    ) {
+        self.reason = reason
+        self.holdId = holdId
+        self.holdReason = holdReason
+        self.unmappedEntryCount = unmappedEntryCount
+    }
+}
+
+public struct WorkerProfileLookupResult: Equatable, Sendable {
+    public let status: WorkerLookupStatus
+    public let rawStatus: String
+    public let cccdRef: String
+    public let nationalId: String?
+    public let nationalIdMasked: String
+    public let profile: WorkerProfileSummary?
+    public let reconciliation: WorkerLookupReconciliation?
+
+    public init(
+        status: WorkerLookupStatus,
+        rawStatus: String,
+        cccdRef: String = "",
+        nationalId: String? = nil,
+        nationalIdMasked: String = "",
+        profile: WorkerProfileSummary? = nil,
+        reconciliation: WorkerLookupReconciliation? = nil
+    ) {
+        self.status = status
+        self.rawStatus = rawStatus
+        self.cccdRef = cccdRef
+        self.nationalId = nationalId
+        self.nationalIdMasked = nationalIdMasked
+        self.profile = profile
+        self.reconciliation = reconciliation
+    }
+}
+
+public struct WorkerProfileRevision: Identifiable, Equatable, Sendable {
+    public var id: String { revisionId }
+    public let revisionId: String
+    public let version: Int
+    public let sourceFlow: String
+    public let actorUserId: String?
+    public let actorDisplayName: String?
+    public let changedFields: [String]
+    public let beforeSnapshot: [String: String]
+    public let afterSnapshot: [String: String]
+    public let reasonId: String?
+    public let reasonNote: String?
+    public let createdAt: String
+
+    public init(
+        revisionId: String,
+        version: Int = 1,
+        sourceFlow: String = "",
+        actorUserId: String? = nil,
+        actorDisplayName: String? = nil,
+        changedFields: [String] = [],
+        beforeSnapshot: [String: String] = [:],
+        afterSnapshot: [String: String] = [:],
+        reasonId: String? = nil,
+        reasonNote: String? = nil,
+        createdAt: String = ""
+    ) {
+        self.revisionId = revisionId
+        self.version = version
+        self.sourceFlow = sourceFlow
+        self.actorUserId = actorUserId
+        self.actorDisplayName = actorDisplayName
+        self.changedFields = changedFields
+        self.beforeSnapshot = beforeSnapshot
+        self.afterSnapshot = afterSnapshot
+        self.reasonId = reasonId
+        self.reasonNote = reasonNote
+        self.createdAt = createdAt
+    }
+}
+
+public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
+    public var id: String { workerId }
+    public let workerId: String
+    public let requestedWorkerId: String
+    public let mergedFromWorkerId: String?
+    public let workerCode: String
+    public let identityStatus: String
+    public let displayName: String
+    public let dateOfBirth: String?
+    public let gender: String?
+    public let phone: String?
+    public let address: String?
+    public let nationalIdKind: String?
+    public let nationalId: String?
+    public let nationalIdMasked: String?
+    public let cccdRef: String?
+    public let nationalIdIssuedAt: String?
+    public let nationalIdIssuedPlace: String?
+    public let version: Int
+    public let cccdLocked: Bool
+    public let createdAt: String
+    public let updatedAt: String
+    public let allowedActions: WorkerIdentityAllowedActions
+    public let episodeCount: Int
+    public let episodes: [WorkerProfileEpisodeSummary]
+    public let revisions: [WorkerProfileRevision]?
+
+    public init(
+        workerId: String,
+        requestedWorkerId: String? = nil,
+        mergedFromWorkerId: String? = nil,
+        workerCode: String = "",
+        identityStatus: String = "VERIFIED",
+        displayName: String = "",
+        dateOfBirth: String? = nil,
+        gender: String? = nil,
+        phone: String? = nil,
+        address: String? = nil,
+        nationalIdKind: String? = nil,
+        nationalId: String? = nil,
+        nationalIdMasked: String? = nil,
+        cccdRef: String? = nil,
+        nationalIdIssuedAt: String? = nil,
+        nationalIdIssuedPlace: String? = nil,
+        version: Int = 1,
+        cccdLocked: Bool = false,
+        createdAt: String = "",
+        updatedAt: String = "",
+        allowedActions: WorkerIdentityAllowedActions = WorkerIdentityAllowedActions(),
+        episodeCount: Int = 0,
+        episodes: [WorkerProfileEpisodeSummary] = [],
+        revisions: [WorkerProfileRevision]? = nil
+    ) {
+        self.workerId = workerId
+        self.requestedWorkerId = requestedWorkerId ?? workerId
+        self.mergedFromWorkerId = mergedFromWorkerId
+        self.workerCode = workerCode
+        self.identityStatus = identityStatus
+        self.displayName = displayName
+        self.dateOfBirth = dateOfBirth
+        self.gender = gender
+        self.phone = phone
+        self.address = address
+        self.nationalIdKind = nationalIdKind
+        self.nationalId = nationalId
+        self.nationalIdMasked = nationalIdMasked
+        self.cccdRef = cccdRef
+        self.nationalIdIssuedAt = nationalIdIssuedAt
+        self.nationalIdIssuedPlace = nationalIdIssuedPlace
+        self.version = version
+        self.cccdLocked = cccdLocked
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.allowedActions = allowedActions
+        self.episodeCount = episodeCount
+        self.episodes = episodes
+        self.revisions = revisions
+    }
+}
+
+public struct WorkerSearchHit: Identifiable, Equatable, Sendable {
+    public var id: String { workerId }
+    public let workerId: String
+    public let workerCode: String
+    public let identityStatus: String
+    public let displayName: String
+    public let dateOfBirth: String?
+    public let gender: String?
+    public let phone: String?
+    public let address: String?
+    public let nationalIdKind: String?
+    public let nationalId: String?
+    public let nationalIdMasked: String?
+    public let cccdRef: String?
+    public let version: Int
+    public let cccdLocked: Bool
+    public let workerAccountId: String?
+    public let workerAccountLinked: Bool?
+    public let canResetWorkerPassword: Bool?
+    public let workerAccountState: String?
+    public let episodeCount: Int
+    public let activeEpisodeCount: Int?
+    public let offEpisodeCount: Int?
+    public let matchedVia: String
+    public let matchedEntryId: String?
+    public let createdAt: String
+    public let updatedAt: String
+
+    public init(
+        workerId: String,
+        workerCode: String = "",
+        identityStatus: String = "VERIFIED",
+        displayName: String = "",
+        dateOfBirth: String? = nil,
+        gender: String? = nil,
+        phone: String? = nil,
+        address: String? = nil,
+        nationalIdKind: String? = nil,
+        nationalId: String? = nil,
+        nationalIdMasked: String? = nil,
+        cccdRef: String? = nil,
+        version: Int = 1,
+        cccdLocked: Bool = false,
+        workerAccountId: String? = nil,
+        workerAccountLinked: Bool? = nil,
+        canResetWorkerPassword: Bool? = nil,
+        workerAccountState: String? = nil,
+        episodeCount: Int = 0,
+        activeEpisodeCount: Int? = nil,
+        offEpisodeCount: Int? = nil,
+        matchedVia: String = "NAME",
+        matchedEntryId: String? = nil,
+        createdAt: String = "",
+        updatedAt: String = ""
+    ) {
+        self.workerId = workerId
+        self.workerCode = workerCode
+        self.identityStatus = identityStatus
+        self.displayName = displayName
+        self.dateOfBirth = dateOfBirth
+        self.gender = gender
+        self.phone = phone
+        self.address = address
+        self.nationalIdKind = nationalIdKind
+        self.nationalId = nationalId
+        self.nationalIdMasked = nationalIdMasked
+        self.cccdRef = cccdRef
+        self.version = version
+        self.cccdLocked = cccdLocked
+        self.workerAccountId = workerAccountId
+        self.workerAccountLinked = workerAccountLinked
+        self.canResetWorkerPassword = canResetWorkerPassword
+        self.workerAccountState = workerAccountState
+        self.episodeCount = episodeCount
+        self.activeEpisodeCount = activeEpisodeCount
+        self.offEpisodeCount = offEpisodeCount
+        self.matchedVia = matchedVia
+        self.matchedEntryId = matchedEntryId
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct WorkerSearchPage: Equatable, Sendable {
+    public let items: [WorkerSearchHit]
+    public let total: Int
+    public let pageSize: Int
+    public let offset: Int
+
+    public init(items: [WorkerSearchHit], total: Int, pageSize: Int, offset: Int) {
+        self.items = items
+        self.total = total
+        self.pageSize = pageSize
+        self.offset = offset
+    }
+}
+
+public struct WorkerTransferNotificationItem: Identifiable, Equatable, Sendable {
+    public var id: String { notificationId }
+    public let notificationId: String
+    public let eventKey: String
+    public let workerId: String
+    public let workerDisplayName: String
+    public let sourceEntryId: String
+    public let sourceProjectId: String
+    public let sourceProjectName: String
+    public let targetEntryId: String
+    public let targetProjectId: String
+    public let actionSummary: String
+    public let deepLinkPath: String
+    public let channelState: String
+    public let readAt: String?
+    public let resolvedAt: String?
+    public let resolutionReason: String?
+    public let createdAt: String
+
+    public var isRead: Bool {
+        guard let readAt else { return false }
+        return !readAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var isResolved: Bool {
+        guard let resolvedAt else { return false }
+        return !resolvedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public init(
+        notificationId: String,
+        eventKey: String = "",
+        workerId: String = "",
+        workerDisplayName: String = "",
+        sourceEntryId: String = "",
+        sourceProjectId: String = "",
+        sourceProjectName: String = "",
+        targetEntryId: String = "",
+        targetProjectId: String = "",
+        actionSummary: String = "",
+        deepLinkPath: String = "",
+        channelState: String = "",
+        readAt: String? = nil,
+        resolvedAt: String? = nil,
+        resolutionReason: String? = nil,
+        createdAt: String = ""
+    ) {
+        self.notificationId = notificationId
+        self.eventKey = eventKey
+        self.workerId = workerId
+        self.workerDisplayName = workerDisplayName
+        self.sourceEntryId = sourceEntryId
+        self.sourceProjectId = sourceProjectId
+        self.sourceProjectName = sourceProjectName
+        self.targetEntryId = targetEntryId
+        self.targetProjectId = targetProjectId
+        self.actionSummary = actionSummary
+        self.deepLinkPath = deepLinkPath
+        self.channelState = channelState
+        self.readAt = readAt
+        self.resolvedAt = resolvedAt
+        self.resolutionReason = resolutionReason
+        self.createdAt = createdAt
+    }
+}
+
+public struct WorkerProfileCreateResult: Equatable, Sendable {
+    public let outcome: String
+    public let created: Bool
+    public let replayed: Bool
+    public let profile: WorkerProfileSummary
+
+    public init(outcome: String, created: Bool, replayed: Bool, profile: WorkerProfileSummary) {
+        self.outcome = outcome
+        self.created = created
+        self.replayed = replayed
+        self.profile = profile
+    }
+}
+
+public struct WorkerProfilePatchResult: Equatable, Sendable {
+    public let workerId: String
+    public let version: Int
+    public let changedFields: [String]
+    public let syncedEntryCount: Int?
+    public let replayed: Bool
+    public let profile: WorkerProfileSummary
+
+    public init(
+        workerId: String,
+        version: Int,
+        changedFields: [String] = [],
+        syncedEntryCount: Int? = nil,
+        replayed: Bool = false,
+        profile: WorkerProfileSummary
+    ) {
+        self.workerId = workerId
+        self.version = version
+        self.changedFields = changedFields
+        self.syncedEntryCount = syncedEntryCount
+        self.replayed = replayed
+        self.profile = profile
+    }
+}
+
+public struct WorkerAttachConflictingEpisode: Equatable, Sendable {
+    public let entryId: String
+    public let projectId: String
+    public let projectName: String
+
+    public init(entryId: String, projectId: String, projectName: String) {
+        self.entryId = entryId
+        self.projectId = projectId
+        self.projectName = projectName
+    }
+}
+
+public struct WorkerAttachPaymentInput: Equatable, Sendable {
+    public let state: String
+    public let accountNumber: String?
+    public let bankId: String?
+    public let bankName: String?
+    public let accountHolderName: String?
+
+    public init(
+        state: String = "omitted",
+        accountNumber: String? = nil,
+        bankId: String? = nil,
+        bankName: String? = nil,
+        accountHolderName: String? = nil
+    ) {
+        self.state = state
+        self.accountNumber = accountNumber
+        self.bankId = bankId
+        self.bankName = bankName
+        self.accountHolderName = accountHolderName
+    }
+}
+
+public struct WorkerProfileAttachResult: Equatable, Sendable {
+    public let outcome: String
+    public let created: Bool
+    public let replayed: Bool
+    public let workerId: String
+    public let workerCode: String
+    public let entryId: String?
+    public let employeeCode: String?
+    public let submissionId: String?
+    public let submissionState: String
+    public let projectId: String
+    public let firstWorkDate: String
+    public let visible: Bool
+    public let intakeConfirmationStatus: String?
+    public let intakeConfirmedAt: String?
+    public let transferSourceEntryId: String?
+    public let conflictingEpisode: WorkerAttachConflictingEpisode?
+    public let reconciliationHoldId: String?
+
+    public init(
+        outcome: String,
+        created: Bool,
+        replayed: Bool,
+        workerId: String,
+        workerCode: String,
+        entryId: String? = nil,
+        employeeCode: String? = nil,
+        submissionId: String? = nil,
+        submissionState: String = "SUBMITTED",
+        projectId: String = "",
+        firstWorkDate: String = "",
+        visible: Bool = true,
+        intakeConfirmationStatus: String? = nil,
+        intakeConfirmedAt: String? = nil,
+        transferSourceEntryId: String? = nil,
+        conflictingEpisode: WorkerAttachConflictingEpisode? = nil,
+        reconciliationHoldId: String? = nil
+    ) {
+        self.outcome = outcome
+        self.created = created
+        self.replayed = replayed
+        self.workerId = workerId
+        self.workerCode = workerCode
+        self.entryId = entryId
+        self.employeeCode = employeeCode
+        self.submissionId = submissionId
+        self.submissionState = submissionState
+        self.projectId = projectId
+        self.firstWorkDate = firstWorkDate
+        self.visible = visible
+        self.intakeConfirmationStatus = intakeConfirmationStatus
+        self.intakeConfirmedAt = intakeConfirmedAt
+        self.transferSourceEntryId = transferSourceEntryId
+        self.conflictingEpisode = conflictingEpisode
+        self.reconciliationHoldId = reconciliationHoldId
+    }
+}
+
 public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
     public var id: String { rowId }
     public var rowId: String
@@ -1744,6 +2367,7 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
     public var queQuan: String // address
     public var ngaySinh: String // birthDateUi (dd/MM/yyyy)
     public var ngayCap: String // cccdIssueDateUi (dd/MM/yyyy)
+    public var noiCapCccd: String // national_id_issued_place
     public var soTaiKhoan: String // bankAccountNumber
     public var bankAccountHolder: String // bankAccountHolder
     public var nganHang: String // bankName
@@ -1753,6 +2377,17 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
     public var cccdFrontFile: LocalAttachmentItem?
     public var cccdBackFile: LocalAttachmentItem?
     public var contractFiles: [LocalAttachmentItem]
+    // Phase 4 canonical Worker Identity fields (persisted for restart/offline recovery)
+    public var workerId: String?
+    public var workerCode: String?
+    public var profileVersion: Int?
+    public var createIdempotencyKey: String?
+    public var patchIdempotencyKey: String?
+    public var attachIdempotencyKey: String?
+    public var lookupStatus: WorkerLookupStatus
+    public var lookupProfile: WorkerProfileSummary?
+    public var lookupErrorMessage: String?
+    public var reconciliationMessage: String?
 
     public var effectiveSourceMode: WorkerSourceMode {
         if providerType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "vendor" {
@@ -1820,8 +2455,11 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
     enum CodingKeys: String, CodingKey {
         case rowId, projectId, duAn, providerType, sourceMode, collaboratorId, collaboratorDisplayName
         case recruiterId, nguoiTuyen, laborTypeKey, nganhNghe, ngayVaoLam, trangThai, soCccd, hoTen
-        case gioiTinh, sdt, queQuan, ngaySinh, ngayCap, soTaiKhoan, bankAccountHolder, nganHang
+        case gioiTinh, sdt, queQuan, ngaySinh, ngayCap, noiCapCccd, soTaiKhoan, bankAccountHolder, nganHang
         case ghiChu, quanLy, portraitFile, cccdFrontFile, cccdBackFile, contractFiles
+        case workerId, workerCode, profileVersion
+        case createIdempotencyKey, patchIdempotencyKey, attachIdempotencyKey
+        case lookupStatus, lookupProfile, lookupErrorMessage, reconciliationMessage
     }
 
     public init(from decoder: Decoder) throws {
@@ -1856,6 +2494,7 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         self.queQuan = try c.decodeIfPresent(String.self, forKey: .queQuan) ?? ""
         self.ngaySinh = try c.decodeIfPresent(String.self, forKey: .ngaySinh) ?? ""
         self.ngayCap = try c.decodeIfPresent(String.self, forKey: .ngayCap) ?? ""
+        self.noiCapCccd = try c.decodeIfPresent(String.self, forKey: .noiCapCccd) ?? ""
         self.soTaiKhoan = try c.decodeIfPresent(String.self, forKey: .soTaiKhoan) ?? ""
         self.bankAccountHolder = try c.decodeIfPresent(String.self, forKey: .bankAccountHolder) ?? ""
         self.nganHang = try c.decodeIfPresent(String.self, forKey: .nganHang) ?? ""
@@ -1865,6 +2504,17 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         self.cccdFrontFile = try c.decodeIfPresent(LocalAttachmentItem.self, forKey: .cccdFrontFile)
         self.cccdBackFile = try c.decodeIfPresent(LocalAttachmentItem.self, forKey: .cccdBackFile)
         self.contractFiles = try c.decodeIfPresent([LocalAttachmentItem].self, forKey: .contractFiles) ?? []
+        self.workerId = try c.decodeIfPresent(String.self, forKey: .workerId)
+        self.workerCode = try c.decodeIfPresent(String.self, forKey: .workerCode)
+        self.profileVersion = try c.decodeIfPresent(Int.self, forKey: .profileVersion)
+        self.createIdempotencyKey = try c.decodeIfPresent(String.self, forKey: .createIdempotencyKey)
+        self.patchIdempotencyKey = try c.decodeIfPresent(String.self, forKey: .patchIdempotencyKey)
+        self.attachIdempotencyKey = try c.decodeIfPresent(String.self, forKey: .attachIdempotencyKey)
+        let decodedLookupStatus = try c.decodeIfPresent(WorkerLookupStatus.self, forKey: .lookupStatus) ?? .idle
+        self.lookupStatus = decodedLookupStatus == .loading ? .idle : decodedLookupStatus
+        self.lookupProfile = try c.decodeIfPresent(WorkerProfileSummary.self, forKey: .lookupProfile)
+        self.lookupErrorMessage = try c.decodeIfPresent(String.self, forKey: .lookupErrorMessage)
+        self.reconciliationMessage = try c.decodeIfPresent(String.self, forKey: .reconciliationMessage)
     }
 
     public init(
@@ -1884,6 +2534,7 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         ngaySinh: String = "",
         gioiTinh: String = "",
         ngayCap: String = "",
+        noiCapCccd: String = "",
         ngayVaoLam: String = NewWorkerEntryDraft.defaultTodayDateUi(),
         quanLy: String = "",
         nguoiTuyen: String = "",
@@ -1896,7 +2547,17 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         portraitFile: LocalAttachmentItem? = nil,
         cccdFrontFile: LocalAttachmentItem? = nil,
         cccdBackFile: LocalAttachmentItem? = nil,
-        contractFiles: [LocalAttachmentItem] = []
+        contractFiles: [LocalAttachmentItem] = [],
+        workerId: String? = nil,
+        workerCode: String? = nil,
+        profileVersion: Int? = nil,
+        createIdempotencyKey: String? = nil,
+        patchIdempotencyKey: String? = nil,
+        attachIdempotencyKey: String? = nil,
+        lookupStatus: WorkerLookupStatus = .idle,
+        lookupProfile: WorkerProfileSummary? = nil,
+        lookupErrorMessage: String? = nil,
+        reconciliationMessage: String? = nil
     ) {
         self.rowId = rowId
         self.projectId = projectId
@@ -1916,6 +2577,7 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         self.ngaySinh = ngaySinh
         self.gioiTinh = gioiTinh
         self.ngayCap = ngayCap
+        self.noiCapCccd = noiCapCccd
         self.ngayVaoLam = ngayVaoLam.isEmpty ? Self.defaultTodayDateUi() : ngayVaoLam
         self.quanLy = quanLy
         self.nguoiTuyen = nguoiTuyen
@@ -1929,6 +2591,16 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         self.cccdFrontFile = cccdFrontFile
         self.cccdBackFile = cccdBackFile
         self.contractFiles = contractFiles
+        self.workerId = workerId
+        self.workerCode = workerCode
+        self.profileVersion = profileVersion
+        self.createIdempotencyKey = createIdempotencyKey
+        self.patchIdempotencyKey = patchIdempotencyKey
+        self.attachIdempotencyKey = attachIdempotencyKey
+        self.lookupStatus = lookupStatus
+        self.lookupProfile = lookupProfile
+        self.lookupErrorMessage = lookupErrorMessage
+        self.reconciliationMessage = reconciliationMessage
     }
 }
 
@@ -2156,6 +2828,35 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
     public let providerType: String
     public let collaboratorId: String?
     public let collaboratorDisplayName: String?
+    // Additive Phase 4 Worker Identity fields
+    public let workerId: String?
+    public let workerCode: String?
+    public let workerProfileVersion: Int?
+    public let intakeConfirmationStatus: String?
+    public let intakeConfirmedAt: String?
+    public let transferSourceEntryId: String?
+    public let inheritedFromEntryId: String?
+
+    public var employmentStatusLabel: String {
+        switch employmentStatusCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "ON": return "Đang làm"
+        case "UNCONFIRMED": return "Đang chờ việc"
+        case "OFF": return "Đã nghỉ"
+        default: return trangThai.isEmpty ? "Đang làm" : trangThai
+        }
+    }
+
+    public var intakeConfirmationLabel: String? {
+        switch (intakeConfirmationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "PENDING": return "Chờ xác nhận"
+        case "CONFIRMED": return "Đã xác nhận"
+        default: return nil
+        }
+    }
+
+    public var isPendingIntakeConfirmation: Bool {
+        (intakeConfirmationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "PENDING"
+    }
 
     public var resolvedSourceMode: WorkerSourceMode {
         WorkerSourceMode.resolve(providerType: providerType, collaboratorId: collaboratorId)
@@ -2244,7 +2945,14 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         teamId: String = "",
         providerType: String = "",
         collaboratorId: String? = nil,
-        collaboratorDisplayName: String? = nil
+        collaboratorDisplayName: String? = nil,
+        workerId: String? = nil,
+        workerCode: String? = nil,
+        workerProfileVersion: Int? = nil,
+        intakeConfirmationStatus: String? = nil,
+        intakeConfirmedAt: String? = nil,
+        transferSourceEntryId: String? = nil,
+        inheritedFromEntryId: String? = nil
     ) {
         self.entryId = entryId
         self.maNld = maNld
@@ -2291,10 +2999,19 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         self.collaboratorId = (cleanCollabId?.isEmpty == false && cleanCollabId != "__system_vendor__") ? cleanCollabId : nil
         let cleanCollabName = collaboratorDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.collaboratorDisplayName = (cleanCollabName?.isEmpty == false) ? cleanCollabName : nil
+        self.workerId = workerId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? workerId : nil
+        self.workerCode = workerCode?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? workerCode : nil
+        self.workerProfileVersion = workerProfileVersion
+        self.intakeConfirmationStatus = intakeConfirmationStatus?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? intakeConfirmationStatus?.uppercased() : nil
+        self.intakeConfirmedAt = intakeConfirmedAt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? intakeConfirmedAt : nil
+        self.transferSourceEntryId = transferSourceEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? transferSourceEntryId : nil
+        self.inheritedFromEntryId = inheritedFromEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? inheritedFromEntryId : nil
     }
 }
 
 // MARK: - Direct Edit Worker Profile Models & VietQR 60-Bank Catalog
+
+public typealias WorkerDocumentItem = WorkerDocumentSummary
 
 public struct WorkerDocumentSummary: Identifiable, Equatable, Sendable {
     public var id: String { documentType }
@@ -2305,6 +3022,7 @@ public struct WorkerDocumentSummary: Identifiable, Equatable, Sendable {
     public let downloadPath: String?
     public let previewPath: String?
     public let hasFile: Bool
+    public let inheritedFromEntryId: String?
 
     public init(
         documentType: String,
@@ -2312,7 +3030,8 @@ public struct WorkerDocumentSummary: Identifiable, Equatable, Sendable {
         fileVersion: Int = 1,
         downloadPath: String? = nil,
         previewPath: String? = nil,
-        hasFile: Bool = true
+        hasFile: Bool = true,
+        inheritedFromEntryId: String? = nil
     ) {
         self.documentType = documentType
         self.uploadStatus = uploadStatus
@@ -2320,6 +3039,7 @@ public struct WorkerDocumentSummary: Identifiable, Equatable, Sendable {
         self.downloadPath = downloadPath
         self.previewPath = previewPath
         self.hasFile = hasFile
+        self.inheritedFromEntryId = inheritedFromEntryId
     }
 }
 
@@ -2373,6 +3093,14 @@ public struct WorkerEntryDetail: Equatable, Sendable {
     public let workerDetailsStates: [String: String]
     public let fileVersions: [String: Int]
     public let canDirectEdit: Bool
+    // Additive Phase 4 Worker Identity fields
+    public let workerId: String?
+    public let workerCode: String?
+    public let workerProfileVersion: Int?
+    public let intakeConfirmationStatus: String?
+    public let intakeConfirmedAt: String?
+    public let transferSourceEntryId: String?
+    public let inheritedFromEntryId: String?
 
     public var resolvedSourceMode: WorkerSourceMode {
         WorkerSourceMode.resolve(providerType: providerType, collaboratorId: collaboratorId)
@@ -2406,7 +3134,29 @@ public struct WorkerEntryDetail: Equatable, Sendable {
     public var duAn: String { projectDisplay }
     public var nganhNghe: String { laborTypeDisplay }
     public var nguoiTuyen: String { recruiterDisplay }
-    public var trangThaiLabel: String { employmentStatus.uppercased() == "OFF" ? "Đã nghỉ" : "Đang làm việc" }
+    public var trangThaiLabel: String {
+        switch employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "ON": return "Đang làm việc"
+        case "UNCONFIRMED": return "Đang chờ việc"
+        case "OFF": return "Đã nghỉ"
+        default: return "Đang làm việc"
+        }
+    }
+    public var employmentStatusLabel: String {
+        switch employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "ON": return "Đang làm"
+        case "UNCONFIRMED": return "Đang chờ việc"
+        case "OFF": return "Đã nghỉ"
+        default: return "Đang làm"
+        }
+    }
+    public var intakeConfirmationLabel: String? {
+        switch (intakeConfirmationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "PENDING": return "Chờ xác nhận"
+        case "CONFIRMED": return "Đã xác nhận"
+        default: return nil
+        }
+    }
     public var chuTaiKhoan: String { accountHolderName ?? "" }
     public var soTaiKhoan: String { accountNumber ?? "" }
     public var nganHang: String {
@@ -2456,7 +3206,14 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         documents: [WorkerDocumentSummary] = [],
         workerDetailsStates: [String: String] = [:],
         fileVersions: [String: Int] = [:],
-        canDirectEdit: Bool = true
+        canDirectEdit: Bool = true,
+        workerId: String? = nil,
+        workerCode: String? = nil,
+        workerProfileVersion: Int? = nil,
+        intakeConfirmationStatus: String? = nil,
+        intakeConfirmedAt: String? = nil,
+        transferSourceEntryId: String? = nil,
+        inheritedFromEntryId: String? = nil
     ) {
         self.entryId = entryId
         self.submissionId = submissionId
@@ -2500,6 +3257,13 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         self.workerDetailsStates = workerDetailsStates
         self.fileVersions = fileVersions
         self.canDirectEdit = canDirectEdit
+        self.workerId = workerId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? workerId : nil
+        self.workerCode = workerCode?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? workerCode : nil
+        self.workerProfileVersion = workerProfileVersion
+        self.intakeConfirmationStatus = intakeConfirmationStatus?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? intakeConfirmationStatus?.uppercased() : nil
+        self.intakeConfirmedAt = intakeConfirmedAt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? intakeConfirmedAt : nil
+        self.transferSourceEntryId = transferSourceEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? transferSourceEntryId : nil
+        self.inheritedFromEntryId = inheritedFromEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? inheritedFromEntryId : nil
     }
 }
 

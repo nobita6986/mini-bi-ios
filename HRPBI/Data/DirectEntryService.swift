@@ -21,14 +21,76 @@ public enum DirectEntryContract {
     public static let resolveActionUpdateEnteredCccd = "UPDATE_ENTERED_CCCD"
 
     public static func isValidCccd12(_ raw: String?) -> Bool {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              trimmed.count == 12,
-              trimmed.allSatisfy({ $0.isNumber }),
-              trimmed != "000000000000"
-        else {
-            return false
+        normalizeCccd12(raw) != nil
+    }
+
+    /// Normalizes a 12-digit Vietnamese CCCD string, preserving leading zeros and rejecting `000000000000`.
+    public static func normalizeCccd12(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        if raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return nil
         }
-        return true
+        let cleaned = raw
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: ".", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count == 12,
+              cleaned.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+              cleaned != "000000000000"
+        else {
+            return nil
+        }
+        return cleaned
+    }
+
+    /// Maps Vietnamese/English gender labels to canonical Phase 4 enum (`MALE` | `FEMALE` | `OTHER`).
+    public static func normalizeWorkerIdentityGender(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        switch trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN")).uppercased() {
+        case "MALE", "NAM", "M":
+            return "MALE"
+        case "FEMALE", "NU", "F":
+            return "FEMALE"
+        case "OTHER", "KHAC":
+            return "OTHER"
+        default:
+            return nil
+        }
+    }
+
+    /// Normalizes `dd/MM/yyyy` or `YYYY-MM-DD` -> strict `YYYY-MM-DD`, returning `nil` if empty or invalid.
+    public static func normalizeIsoDate(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let iso = uiDateToIsoDate(trimmed)
+        let prefix10 = String(iso.prefix(10))
+        let parts = prefix10.split(separator: "-")
+        guard parts.count == 3,
+              parts[0].count == 4, parts[0].allSatisfy(\.isNumber),
+              parts[1].count == 2, parts[1].allSatisfy(\.isNumber),
+              parts[2].count == 2, parts[2].allSatisfy(\.isNumber)
+        else {
+            return nil
+        }
+        return prefix10
+    }
+
+    /// Ensures a valid 1..128 printable `Idempotency-Key` header value (no control chars).
+    public static func sanitizeIdempotencyKey(_ raw: String?) -> String {
+        let stripped = (raw ?? "")
+            .unicodeScalars
+            .filter { $0.value >= 0x20 && $0.value != 0x7F }
+            .map(String.init)
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if stripped.isEmpty {
+            return UUID().uuidString.lowercased()
+        }
+        return String(stripped.prefix(128))
     }
 
     public static func uiDateToIsoDate(_ raw: String) -> String {
@@ -110,14 +172,78 @@ private extension String {
     }
 }
 
+/// Per-`baseUrl` capability cache detecting HTTP 404 (including HTML 404) on Phase 4 worker-profiles endpoints.
+/// Never treats 401/403/409/5xx or network errors as unavailable.
+public final class WorkerIdentityCapabilityCache: @unchecked Sendable {
+    public static let shared = WorkerIdentityCapabilityCache()
+
+    private let lock = NSLock()
+    private var unavailableBaseUrls: Set<String> = []
+
+    public init() {}
+
+    public static func normalizedKey(_ rawBaseUrl: String) -> String {
+        rawBaseUrl
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+    }
+
+    public func isUnavailable(baseUrl: String) -> Bool {
+        let key = Self.normalizedKey(baseUrl)
+        lock.lock()
+        defer { lock.unlock() }
+        return unavailableBaseUrls.contains(key)
+    }
+
+    public func markUnavailable(baseUrl: String) {
+        let key = Self.normalizedKey(baseUrl)
+        guard !key.isEmpty else { return }
+        lock.lock()
+        unavailableBaseUrls.insert(key)
+        lock.unlock()
+    }
+
+    public func markAvailable(baseUrl: String) {
+        let key = Self.normalizedKey(baseUrl)
+        guard !key.isEmpty else { return }
+        lock.lock()
+        unavailableBaseUrls.remove(key)
+        lock.unlock()
+    }
+
+    public func reset() {
+        lock.lock()
+        unavailableBaseUrls.removeAll()
+        lock.unlock()
+    }
+}
+
 public final class DirectEntryService: @unchecked Sendable {
     public static let shared = DirectEntryService()
 
     private let httpClient: BackendHttpClient
+    private let capabilityCache: WorkerIdentityCapabilityCache
     public private(set) var lastLoadedCatalog: DirectEntryAssigneeOptions = DirectEntryAssigneeOptions()
 
-    public init(httpClient: BackendHttpClient = .shared) {
+    public init(
+        httpClient: BackendHttpClient = .shared,
+        capabilityCache: WorkerIdentityCapabilityCache = .shared
+    ) {
         self.httpClient = httpClient
+        self.capabilityCache = capabilityCache
+    }
+
+    public var isWorkerIdentityUnavailable: Bool {
+        capabilityCache.isUnavailable(baseUrl: httpClient.baseUrl)
+    }
+
+    public func resetCapabilityCache() {
+        capabilityCache.reset()
+    }
+
+    public static func resetCapabilityCache() {
+        WorkerIdentityCapabilityCache.shared.reset()
     }
 
     // MARK: - 1. CCCD Review Queue (`GET /api/direct-entry/cccd-review`)
@@ -1098,7 +1224,8 @@ public final class DirectEntryService: @unchecked Sendable {
 
     // MARK: - Direct Edit Worker Profile (GET Detail, Patch Builder, Field Validation, Privileged Edit)
 
-    private static let employeeCodeRegex = try! NSRegularExpression(pattern: #"^hrp-(0[1-9]|1[0-2])\d{2}-\d{6}$"#, options: [.caseInsensitive])
+    // Accepts both `hrp-YYYY-XXXXXX` (Phase 4 canonical) and legacy `hrp-MMYY-XXXXXX`.
+    private static let employeeCodeRegex = try! NSRegularExpression(pattern: #"^hrp-\d{4}-\d{6}$"#, options: [.caseInsensitive])
     private static let safeCatalogIdRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9_.\-]{1,128}$"#)
     private static let laborTypeKeyRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9_\-]{1,64}$"#)
     private static let paymentAccountDigitsRegex = try! NSRegularExpression(pattern: #"^\d{1,64}$"#)
@@ -1316,6 +1443,7 @@ public final class DirectEntryService: @unchecked Sendable {
             let dlPath = d.optNullableString("download_path", "download_url", "file_url") ?? computedDownloadPath
             let pvPath = d.optNullableString("preview_path", "preview_url") ?? computedPreviewPath
             let hasFile = d.optBool("has_file", defaultValue: dlPath != nil || pvPath != nil || isReady)
+            let docInheritedFrom = d.optNullableString("inherited_from_entry_id")
             docs.append(
                 WorkerDocumentSummary(
                     documentType: dType,
@@ -1323,7 +1451,8 @@ public final class DirectEntryService: @unchecked Sendable {
                     fileVersion: fVer,
                     downloadPath: dlPath,
                     previewPath: pvPath,
-                    hasFile: hasFile
+                    hasFile: hasFile,
+                    inheritedFromEntryId: docInheritedFrom
                 )
             )
         }
@@ -1394,7 +1523,14 @@ public final class DirectEntryService: @unchecked Sendable {
             documents: docs,
             workerDetailsStates: wdStates,
             fileVersions: fileVers,
-            canDirectEdit: canDirectEdit
+            canDirectEdit: canDirectEdit,
+            workerId: entryObj.optNullableString("worker_id"),
+            workerCode: entryObj.optNullableString("worker_code"),
+            workerProfileVersion: entryObj.optNullableInt("worker_profile_version"),
+            intakeConfirmationStatus: entryObj.optNullableString("intake_confirmation_status"),
+            intakeConfirmedAt: entryObj.optNullableString("intake_confirmed_at"),
+            transferSourceEntryId: entryObj.optNullableString("transfer_source_entry_id"),
+            inheritedFromEntryId: entryObj.optNullableString("inherited_from_entry_id")
         )
     }
 
@@ -1848,6 +1984,942 @@ public final class DirectEntryService: @unchecked Sendable {
             }
         }
         return await fetchWorkerEntryDetail(entryId: cleanId)
+    }
+
+    // MARK: - Phase 4 Canonical Worker Identity APIs (`/api/direct-entry/worker-profiles/**`)
+
+    private static let workerProfileWritableKeys: Set<String> = [
+        "display_name",
+        "date_of_birth",
+        "gender",
+        "phone",
+        "address",
+        "national_id_issued_at",
+        "national_id_issued_place"
+    ]
+
+    private func sanitizeProfilePatch(
+        _ rawPatch: [String: Any],
+        allowNationalId: Bool
+    ) -> [String: Any] {
+        var sanitized: [String: Any] = [:]
+        for (rawKey, rawValue) in rawPatch {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key == "national_id" {
+                guard allowNationalId else { continue }
+                if let str = rawValue as? String, let cccd = DirectEntryContract.normalizeCccd12(str) {
+                    sanitized["national_id"] = cccd
+                }
+                continue
+            }
+            guard Self.workerProfileWritableKeys.contains(key) else { continue }
+
+            if rawValue is NSNull {
+                if key != "display_name" {
+                    sanitized[key] = NSNull()
+                }
+                continue
+            }
+
+            if let str = rawValue as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                switch key {
+                case "display_name":
+                    if !trimmed.isEmpty {
+                        sanitized[key] = trimmed
+                    }
+                case "date_of_birth", "national_id_issued_at":
+                    if trimmed.isEmpty {
+                        sanitized[key] = NSNull()
+                    } else if let iso = DirectEntryContract.normalizeIsoDate(trimmed) {
+                        sanitized[key] = iso
+                    }
+                case "gender":
+                    if trimmed.isEmpty {
+                        sanitized[key] = NSNull()
+                    } else if let normalized = DirectEntryContract.normalizeWorkerIdentityGender(trimmed) {
+                        sanitized[key] = normalized
+                    }
+                default:
+                    sanitized[key] = trimmed.isEmpty ? NSNull() : trimmed
+                }
+            }
+        }
+        return sanitized
+    }
+
+    /// `POST /api/direct-entry/worker-profiles/lookup` (Zero CCCD in URL; caches 404 per `baseUrl`).
+    public func lookupWorkerProfile(nationalId: String) async -> MiniBiApiResult<WorkerProfileLookupResult> {
+        guard let cccd = DirectEntryContract.normalizeCccd12(nationalId) else {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                    ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ).",
+                httpStatus: 400,
+                errorCode: "WORKER_NATIONAL_ID_INVALID"
+            )
+        }
+        let baseUrl = httpClient.baseUrl
+        if capabilityCache.isUnavailable(baseUrl: baseUrl) {
+            return .failure(
+                message: "Máy chủ chưa kích hoạt tra cứu hồ sơ gốc NLĐ.",
+                httpStatus: 404,
+                errorCode: "NOT_FOUND"
+            )
+        }
+
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/worker-profiles/lookup",
+            jsonBody: ["national_id": cccd]
+        )
+        if response.isNotFoundEndpoint {
+            capabilityCache.markUnavailable(baseUrl: baseUrl)
+            return .failure(
+                message: "Máy chủ chưa kích hoạt tra cứu hồ sơ gốc NLĐ.",
+                httpStatus: 404,
+                errorCode: "NOT_FOUND"
+            )
+        }
+        guard response.isSuccess, let root = response.jsonObject else {
+            return .failure(
+                message: response.errorMessage ?? "Không thể tra cứu hồ sơ gốc theo số CCCD.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        capabilityCache.markAvailable(baseUrl: baseUrl)
+
+        let rawStatus = root.optString("status").uppercased()
+        let status: WorkerLookupStatus = {
+            switch rawStatus {
+            case "EXISTING_PROFILE": return .existing
+            case "NOT_FOUND": return .notFound
+            case "NEEDS_RECONCILIATION": return .needsReconciliation
+            default: return .notFound
+            }
+        }()
+        let profile = (root["profile"] as? [String: Any]).map { Self.parseWorkerProfileSummary($0) }
+        let reconciliation: WorkerLookupReconciliation? = (root["reconciliation"] as? [String: Any]).map { rec in
+            WorkerLookupReconciliation(
+                reason: rec.optString("reason"),
+                holdId: rec.optNullableString("hold_id"),
+                holdReason: rec.optNullableString("hold_reason"),
+                unmappedEntryCount: rec.optInt("unmapped_entry_count", defaultValue: 0)
+            )
+        }
+        return .success(
+            WorkerProfileLookupResult(
+                status: status,
+                rawStatus: rawStatus,
+                cccdRef: root.optString("cccd_ref"),
+                nationalId: root.optNullableString("national_id"),
+                nationalIdMasked: root.optString("national_id_masked"),
+                profile: profile,
+                reconciliation: reconciliation
+            ),
+            statusCode: response.statusCode
+        )
+    }
+
+    /// `POST /api/direct-entry/worker-profiles/search` (Zero CCCD in URL).
+    public func searchWorkerProfiles(
+        query: String? = nil,
+        nationalId: String? = nil,
+        code: String? = nil,
+        onlyUnattached: Bool? = nil,
+        pageSize: Int = 20,
+        offset: Int = 0
+    ) async -> MiniBiApiResult<WorkerSearchPage> {
+        let baseUrl = httpClient.baseUrl
+        if capabilityCache.isUnavailable(baseUrl: baseUrl) {
+            return .failure(
+                message: "Máy chủ chưa kích hoạt tìm kiếm hồ sơ gốc NLĐ.",
+                httpStatus: 404,
+                errorCode: "NOT_FOUND"
+            )
+        }
+
+        let clampedPageSize = min(max(pageSize, 1), 50)
+        let clampedOffset = min(max(offset, 0), 5000)
+        var body: [String: Any] = [
+            "page_size": clampedPageSize,
+            "offset": clampedOffset
+        ]
+        if let cleanQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanQuery.isEmpty {
+            body["query"] = cleanQuery
+        }
+        if let rawNationalId = nationalId?.trimmingCharacters(in: .whitespacesAndNewlines), !rawNationalId.isEmpty {
+            guard let normalizedCccd = DirectEntryContract.normalizeCccd12(rawNationalId) else {
+                return .failure(
+                    message: BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                        ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ).",
+                    httpStatus: 400,
+                    errorCode: "WORKER_NATIONAL_ID_INVALID"
+                )
+            }
+            body["national_id"] = normalizedCccd
+        }
+        if let cleanCode = code?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanCode.isEmpty {
+            body["code"] = cleanCode
+        }
+        if let onlyUnattached {
+            body["only_unattached"] = onlyUnattached
+        }
+
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/worker-profiles/search",
+            jsonBody: body
+        )
+        if response.isNotFoundEndpoint {
+            capabilityCache.markUnavailable(baseUrl: baseUrl)
+            return .failure(
+                message: "Máy chủ chưa kích hoạt tìm kiếm hồ sơ gốc NLĐ.",
+                httpStatus: 404,
+                errorCode: "NOT_FOUND"
+            )
+        }
+        guard response.isSuccess, let root = response.jsonObject else {
+            return .failure(
+                message: response.errorMessage ?? "Không thể tìm kiếm hồ sơ gốc người lao động.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        capabilityCache.markAvailable(baseUrl: baseUrl)
+
+        let items = root.optObjectArray("items").map { Self.parseWorkerSearchHit($0) }
+        let total = root.optInt("total", defaultValue: items.count)
+        let respPageSize = root.optInt("page_size", defaultValue: clampedPageSize)
+        let respOffset = root.optInt("offset", defaultValue: clampedOffset)
+        return .success(
+            WorkerSearchPage(items: items, total: total, pageSize: respPageSize, offset: respOffset),
+            statusCode: response.statusCode
+        )
+    }
+
+    /// `POST /api/direct-entry/worker-profiles` (flat scalars, Header-only `Idempotency-Key`, handles `201 CREATED` and `200 EXISTING_PROFILE`/`replayed`).
+    public func createWorkerProfile(
+        nationalId: String,
+        displayName: String,
+        dateOfBirth: String? = nil,
+        gender: String? = nil,
+        phone: String? = nil,
+        address: String? = nil,
+        nationalIdIssuedAt: String? = nil,
+        nationalIdIssuedPlace: String? = nil,
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<WorkerProfileCreateResult> {
+        guard let cccd = DirectEntryContract.normalizeCccd12(nationalId) else {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                    ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ).",
+                httpStatus: 400,
+                errorCode: "WORKER_NATIONAL_ID_INVALID"
+            )
+        }
+        let cleanName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            return .failure(
+                message: "Vui lòng nhập họ và tên người lao động.",
+                httpStatus: 400,
+                errorCode: "WORKER_DISPLAY_NAME_INVALID"
+            )
+        }
+        let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+
+        var body: [String: Any] = [
+            "national_id": cccd,
+            "display_name": cleanName
+        ]
+        if let isoDob = DirectEntryContract.normalizeIsoDate(dateOfBirth) {
+            body["date_of_birth"] = isoDob
+        }
+        if let normalizedGender = DirectEntryContract.normalizeWorkerIdentityGender(gender) {
+            body["gender"] = normalizedGender
+        }
+        if let cleanPhone = phone?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanPhone.isEmpty {
+            body["phone"] = cleanPhone
+        }
+        if let cleanAddress = address?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanAddress.isEmpty {
+            body["address"] = cleanAddress
+        }
+        if let isoIssuedAt = DirectEntryContract.normalizeIsoDate(nationalIdIssuedAt) {
+            body["national_id_issued_at"] = isoIssuedAt
+        }
+        if let cleanIssuedPlace = nationalIdIssuedPlace?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanIssuedPlace.isEmpty {
+            body["national_id_issued_place"] = cleanIssuedPlace
+        }
+
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/worker-profiles",
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanIdemKey]
+        )
+        if response.isNotFoundEndpoint {
+            capabilityCache.markUnavailable(baseUrl: httpClient.baseUrl)
+            return .failure(
+                message: "Máy chủ chưa kích hoạt tạo hồ sơ gốc NLĐ.",
+                httpStatus: 404,
+                errorCode: "NOT_FOUND"
+            )
+        }
+        guard response.isSuccess, let root = response.jsonObject,
+              let profileObj = root["profile"] as? [String: Any] else {
+            return .failure(
+                message: response.errorMessage ?? "Không thể tạo hồ sơ gốc người lao động.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        capabilityCache.markAvailable(baseUrl: httpClient.baseUrl)
+
+        let outcome = root.optString("outcome", defaultValue: response.statusCode == 201 ? "CREATED" : "EXISTING_PROFILE")
+        let created = root.optBool("created", defaultValue: response.statusCode == 201)
+        let replayed = root.optBool("replayed", defaultValue: false)
+        let profile = Self.parseWorkerProfileSummary(profileObj)
+        return .success(
+            WorkerProfileCreateResult(outcome: outcome, created: created, replayed: replayed, profile: profile),
+            statusCode: response.statusCode
+        )
+    }
+
+    /// `PATCH /api/direct-entry/worker-profiles/[workerId]` (strictly strips `national_id`, Header-only `Idempotency-Key`).
+    public func patchWorkerProfile(
+        workerId: String,
+        expectedVersion: Int,
+        patch: [String: Any],
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<WorkerProfilePatchResult> {
+        let cleanWorkerId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanWorkerId.isEmpty else {
+            return .failure(
+                message: "Thiếu mã định danh hồ sơ gốc người lao động.",
+                httpStatus: 400,
+                errorCode: "WORKER_PROFILE_ID_REQUIRED"
+            )
+        }
+        let sanitizedPatch = sanitizeProfilePatch(patch, allowNationalId: false)
+        guard !sanitizedPatch.isEmpty else {
+            return .failure(
+                message: "Không có trường thông tin hợp lệ để cập nhật hồ sơ gốc.",
+                httpStatus: 400,
+                errorCode: "WORKER_PROFILE_PAYLOAD_INVALID"
+            )
+        }
+
+        let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+        let encodedWorkerId = cleanWorkerId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanWorkerId
+        let body: [String: Any] = [
+            "expected_version": max(1, expectedVersion),
+            "patch": sanitizedPatch
+        ]
+
+        let response = await httpClient.request(
+            method: "PATCH",
+            path: "/api/direct-entry/worker-profiles/\(encodedWorkerId)",
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanIdemKey]
+        )
+        guard response.isSuccess, let root = response.jsonObject,
+              let profileObj = root["profile"] as? [String: Any] else {
+            return .failure(
+                message: response.errorMessage ?? "Không thể cập nhật hồ sơ gốc người lao động.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        let profile = Self.parseWorkerProfileSummary(profileObj)
+        return .success(
+            WorkerProfilePatchResult(
+                workerId: root.optString("worker_id", defaultValue: profile.workerId),
+                version: max(1, root.optInt("version", defaultValue: profile.version)),
+                changedFields: root.optStringArray("changed_fields"),
+                syncedEntryCount: nil,
+                replayed: root.optBool("replayed", defaultValue: false),
+                profile: profile
+            ),
+            statusCode: response.statusCode
+        )
+    }
+
+    /// `POST /api/direct-entry/worker-profiles/[workerId]/projects` (Step 2 attach; flat `employment_status`, omits bank fields when `state != "provided"`, keeps `recruiter_id` + `collaborator_id` separate, never emits stage IDs).
+    public func attachWorkerProfileToProject(
+        workerId: String,
+        projectId: String,
+        firstWorkDate: String,
+        recruiterId: String,
+        laborType: String,
+        teamId: String? = nil,
+        providerType: String? = nil,
+        collaboratorId: String? = nil,
+        employmentStatus: String = "ON",
+        leaveDate: String? = nil,
+        leaveReasonText: String? = nil,
+        generalNote: String? = nil,
+        payment: WorkerAttachPaymentInput? = nil,
+        submissionState: String = "SUBMITTED",
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<WorkerProfileAttachResult> {
+        let cleanWorkerId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanWorkerId.isEmpty else {
+            return .failure(
+                message: "Thiếu mã định danh hồ sơ gốc người lao động.",
+                httpStatus: 400,
+                errorCode: "WORKER_PROFILE_ID_REQUIRED"
+            )
+        }
+        let cleanProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRecruiterId = recruiterId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLaborType = laborType.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let isoFirstWorkDate = DirectEntryContract.normalizeIsoDate(firstWorkDate),
+              !cleanProjectId.isEmpty,
+              !cleanRecruiterId.isEmpty,
+              !cleanLaborType.isEmpty else {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["ATTACH_PAYLOAD_INVALID"]
+                    ?? "Dữ liệu gắn dự án không hợp lệ.",
+                httpStatus: 400,
+                errorCode: "ATTACH_PAYLOAD_INVALID"
+            )
+        }
+
+        let normalizedEmpStatus: String = {
+            let s = employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return ["ON", "UNCONFIRMED", "OFF"].contains(s) ? s : "ON"
+        }()
+        let normalizedSubState: String = {
+            let s = submissionState.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return ["SUBMITTED", "DRAFT"].contains(s) ? s : "SUBMITTED"
+        }()
+
+        var body: [String: Any] = [
+            "project_id": cleanProjectId,
+            "first_work_date": isoFirstWorkDate,
+            "recruiter_id": cleanRecruiterId,
+            "labor_type": cleanLaborType,
+            "employment_status": normalizedEmpStatus,
+            "submission_state": normalizedSubState
+        ]
+
+        if let cleanTeamId = teamId?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanTeamId.isEmpty {
+            body["team_id"] = cleanTeamId
+        }
+        if let rawProvider = providerType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           ["hrp", "vendor", "ctv"].contains(rawProvider) {
+            body["provider_type"] = rawProvider
+        }
+        if let cleanCollabId = collaboratorId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cleanCollabId.isEmpty,
+           cleanCollabId != "__system_vendor__" {
+            body["collaborator_id"] = cleanCollabId
+        }
+        if normalizedEmpStatus == "OFF" {
+            if let isoLeaveDate = DirectEntryContract.normalizeIsoDate(leaveDate) {
+                body["leave_date"] = isoLeaveDate
+            }
+            if let cleanReason = leaveReasonText?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanReason.isEmpty {
+                body["leave_reason_text"] = cleanReason
+            }
+        }
+        if let cleanNote = generalNote?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanNote.isEmpty {
+            body["general_note"] = cleanNote
+        }
+        if let payment {
+            let cleanState = payment.state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let validState = ["omitted", "unknown", "intentionally_blank", "provided"].contains(cleanState) ? cleanState : "omitted"
+            if validState != "provided" {
+                body["payment"] = ["state": validState]
+            } else {
+                let accNum = payment.accountNumber?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let bankId = payment.bankId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let bankName = payment.bankName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let holder = payment.accountHolderName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if accNum.isEmpty && bankName.isEmpty && holder.isEmpty {
+                    body["payment"] = ["state": "omitted"]
+                } else {
+                    var payDict: [String: Any] = ["state": "provided"]
+                    if !accNum.isEmpty { payDict["account_number"] = accNum }
+                    if !bankId.isEmpty { payDict["bank_id"] = bankId }
+                    if !bankName.isEmpty { payDict["bank_name"] = bankName }
+                    if !holder.isEmpty { payDict["account_holder_name"] = holder }
+                    body["payment"] = payDict
+                }
+            }
+        }
+
+        let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+        let encodedWorkerId = cleanWorkerId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanWorkerId
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/worker-profiles/\(encodedWorkerId)/projects",
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanIdemKey]
+        )
+        guard response.isSuccess, let root = response.jsonObject else {
+            return .failure(
+                message: response.errorMessage ?? "Không thể gắn người lao động vào dự án.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        return .success(Self.parseWorkerProfileAttachResult(root), statusCode: response.statusCode)
+    }
+
+    /// `GET /api/direct-entry/worker-profiles/[workerId]?include_revisions=true|false`.
+    public func fetchWorkerProfileDetail(
+        workerId: String,
+        includeRevisions: Bool = false
+    ) async -> MiniBiApiResult<WorkerProfileDetail> {
+        let cleanWorkerId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanWorkerId.isEmpty else {
+            return .failure(
+                message: "Thiếu mã định danh hồ sơ gốc người lao động.",
+                httpStatus: 400,
+                errorCode: "WORKER_PROFILE_ID_REQUIRED"
+            )
+        }
+        let encodedWorkerId = cleanWorkerId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanWorkerId
+        let response = await httpClient.request(
+            method: "GET",
+            path: "/api/direct-entry/worker-profiles/\(encodedWorkerId)",
+            queryItems: [URLQueryItem(name: "include_revisions", value: includeRevisions ? "true" : "false")]
+        )
+        guard response.isSuccess, let root = response.jsonObject else {
+            return .failure(
+                message: response.errorMessage ?? "Không tải được chi tiết hồ sơ gốc người lao động.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        return .success(Self.parseWorkerProfileDetail(root), statusCode: response.statusCode)
+    }
+
+    /// `POST /api/direct-entry/worker-profiles/[workerId]/privileged-edit` (Header-only `Idempotency-Key`).
+    public func privilegedEditWorkerProfile(
+        workerId: String,
+        expectedVersion: Int,
+        patch: [String: Any],
+        reason: String,
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<WorkerProfilePatchResult> {
+        let cleanWorkerId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanWorkerId.isEmpty else {
+            return .failure(
+                message: "Thiếu mã định danh hồ sơ gốc người lao động.",
+                httpStatus: 400,
+                errorCode: "WORKER_PROFILE_ID_REQUIRED"
+            )
+        }
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanReason.isEmpty else {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["WORKER_EDIT_REASON_REQUIRED"]
+                    ?? "Vui lòng nhập lý do chỉnh sửa hồ sơ gốc.",
+                httpStatus: 400,
+                errorCode: "WORKER_EDIT_REASON_REQUIRED"
+            )
+        }
+        let sanitizedPatch = sanitizeProfilePatch(patch, allowNationalId: true)
+        guard !sanitizedPatch.isEmpty else {
+            return .failure(
+                message: "Không có trường thông tin hợp lệ để chỉnh sửa đặc quyền.",
+                httpStatus: 400,
+                errorCode: "WORKER_PROFILE_PAYLOAD_INVALID"
+            )
+        }
+
+        let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+        let encodedWorkerId = cleanWorkerId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanWorkerId
+        let body: [String: Any] = [
+            "expected_version": max(1, expectedVersion),
+            "patch": sanitizedPatch,
+            "reason": cleanReason
+        ]
+
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/worker-profiles/\(encodedWorkerId)/privileged-edit",
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanIdemKey]
+        )
+        guard response.isSuccess, let root = response.jsonObject,
+              let profileObj = root["profile"] as? [String: Any] else {
+            return .failure(
+                message: response.errorMessage ?? "Chỉnh sửa đặc quyền hồ sơ gốc thất bại.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        let profile = Self.parseWorkerProfileSummary(profileObj)
+        return .success(
+            WorkerProfilePatchResult(
+                workerId: root.optString("worker_id", defaultValue: profile.workerId),
+                version: max(1, root.optInt("version", defaultValue: profile.version)),
+                changedFields: root.optStringArray("changed_fields"),
+                syncedEntryCount: root.optNullableInt("synced_entry_count"),
+                replayed: root.optBool("replayed", defaultValue: false),
+                profile: profile
+            ),
+            statusCode: response.statusCode
+        )
+    }
+
+    /// `GET /api/direct-entry/worker-profiles/notifications?include_resolved=true|false&limit=1..100` (caches 404 per `baseUrl`).
+    public func fetchTransferNotifications(
+        includeResolved: Bool = false,
+        limit: Int = 30
+    ) async -> MiniBiApiResult<(items: [WorkerTransferNotificationItem], unreadCount: Int)> {
+        let baseUrl = httpClient.baseUrl
+        if capabilityCache.isUnavailable(baseUrl: baseUrl) {
+            return .failure(
+                message: "Máy chủ chưa kích hoạt thông báo điều chuyển NLĐ.",
+                httpStatus: 404,
+                errorCode: "NOT_FOUND"
+            )
+        }
+
+        let clampedLimit = min(max(limit, 1), 100)
+        let response = await httpClient.request(
+            method: "GET",
+            path: "/api/direct-entry/worker-profiles/notifications",
+            queryItems: [
+                URLQueryItem(name: "include_resolved", value: includeResolved ? "true" : "false"),
+                URLQueryItem(name: "limit", value: String(clampedLimit))
+            ]
+        )
+        if response.isNotFoundEndpoint {
+            capabilityCache.markUnavailable(baseUrl: baseUrl)
+            return .failure(
+                message: "Máy chủ chưa kích hoạt thông báo điều chuyển NLĐ.",
+                httpStatus: 404,
+                errorCode: "NOT_FOUND"
+            )
+        }
+        guard response.isSuccess, let root = response.jsonObject else {
+            return .failure(
+                message: response.errorMessage ?? "Không tải được thông báo điều chuyển người lao động.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        capabilityCache.markAvailable(baseUrl: baseUrl)
+
+        let items = root.optObjectArray("items").map { Self.parseWorkerTransferNotificationItem($0) }
+        let unreadCount = root.optInt("unread_count", defaultValue: items.filter { !$0.isRead }.count)
+        return .success((items: items, unreadCount: unreadCount), statusCode: response.statusCode)
+    }
+
+    /// `POST /api/direct-entry/worker-profiles/notifications` with exact 1-key body `{ "notification_id": "<uuid>" }`.
+    public func markTransferNotificationRead(notificationId: String) async -> MiniBiApiResult<Int> {
+        let cleanId = notificationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else {
+            return .failure(
+                message: "Thiếu mã thông báo cần đánh dấu đã đọc.",
+                httpStatus: 400,
+                errorCode: "WORKER_NOTIFICATION_PAYLOAD_INVALID"
+            )
+        }
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/worker-profiles/notifications",
+            jsonBody: ["notification_id": cleanId]
+        )
+        if response.isNotFoundEndpoint {
+            capabilityCache.markUnavailable(baseUrl: httpClient.baseUrl)
+            return .failure(
+                message: "Máy chủ chưa kích hoạt thông báo điều chuyển NLĐ.",
+                httpStatus: 404,
+                errorCode: "NOT_FOUND"
+            )
+        }
+        guard response.isSuccess else {
+            return .failure(
+                message: response.errorMessage ?? "Không thể đánh dấu đã đọc thông báo điều chuyển.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        let updatedCount = response.jsonObject?.optInt("updated_count", defaultValue: 0) ?? 0
+        return .success(updatedCount, statusCode: response.statusCode)
+    }
+
+    /// `POST /api/direct-entry/worker-profiles/notifications` with exact 1-key body `{ "mark_all": true }`.
+    public func markAllTransferNotificationsRead() async -> MiniBiApiResult<Int> {
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/worker-profiles/notifications",
+            jsonBody: ["mark_all": true]
+        )
+        if response.isNotFoundEndpoint {
+            capabilityCache.markUnavailable(baseUrl: httpClient.baseUrl)
+            return .failure(
+                message: "Máy chủ chưa kích hoạt thông báo điều chuyển NLĐ.",
+                httpStatus: 404,
+                errorCode: "NOT_FOUND"
+            )
+        }
+        guard response.isSuccess else {
+            return .failure(
+                message: response.errorMessage ?? "Không thể đánh dấu tất cả thông báo điều chuyển đã đọc.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        let updatedCount = response.jsonObject?.optInt("updated_count", defaultValue: 0) ?? 0
+        return .success(updatedCount, statusCode: response.statusCode)
+    }
+
+    /// `GET /api/direct-entry/session` — parses `actor.can_manage_worker_review_holds` (default `false`) and canonical session metadata.
+    public func fetchDirectEntrySession() async -> MiniBiApiResult<(
+        appUserId: String,
+        allowedWorkerTabs: [String],
+        canManageWorkerReviewHolds: Bool,
+        capabilities: [String],
+        selfRecruiterSuggestion: String?
+    )> {
+        let response = await httpClient.request(method: "GET", path: "/api/direct-entry/session")
+        guard response.isSuccess, let root = response.jsonObject,
+              let actorObj = root["actor"] as? [String: Any] else {
+            return .failure(
+                message: response.errorMessage ?? "Không tải được phiên Direct Entry.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        let appUserId = actorObj.optString("app_user_id")
+        let allowedTabs = MiniBiUser.sanitizeAllowedWorkerTabs(actorObj.optStringArray("allowed_worker_tabs"))
+        let canManageHolds = actorObj.optBool("can_manage_worker_review_holds", defaultValue: false)
+        let capabilities = actorObj.optStringArray("capabilities")
+        let suggestion = actorObj.optNullableString("self_recruiter_suggestion")
+        return .success(
+            (
+                appUserId: appUserId,
+                allowedWorkerTabs: allowedTabs,
+                canManageWorkerReviewHolds: canManageHolds,
+                capabilities: capabilities,
+                selfRecruiterSuggestion: suggestion
+            ),
+            statusCode: response.statusCode
+        )
+    }
+
+    // MARK: - Phase 4 Worker Identity Parsers
+
+    public static func parseWorkerProfileEpisodeSummary(_ obj: [String: Any]) -> WorkerProfileEpisodeSummary {
+        WorkerProfileEpisodeSummary(
+            entryId: obj.optString("entry_id", "id"),
+            employeeCode: obj.optString("employee_code", "ma_nld"),
+            projectId: obj.optString("project_id"),
+            projectName: obj.optString("project_name", "project_display"),
+            firstWorkDate: obj.optString("first_work_date"),
+            submissionId: obj.optString("submission_id"),
+            submissionState: obj.optString("submission_state", defaultValue: "SUBMITTED"),
+            employmentStatus: obj.optString("employment_status", defaultValue: "ON").uppercased(),
+            laborType: obj.optString("labor_type"),
+            providerType: obj.optString("provider_type", defaultValue: "hrp"),
+            recruiterId: obj.optString("recruiter_id"),
+            teamId: obj.optNullableString("team_id"),
+            version: max(1, obj.optInt("version", defaultValue: 1)),
+            createdAt: obj.optString("created_at")
+        )
+    }
+
+    public static func parseWorkerProfileSummary(_ obj: [String: Any]) -> WorkerProfileSummary {
+        let actionsObj = obj["allowed_actions"] as? [String: Any]
+        let allowedActions = WorkerIdentityAllowedActions(
+            canIntakeEdit: actionsObj?.optBool("can_intake_edit", defaultValue: false) ?? false,
+            canPrivilegedEdit: actionsObj?.optBool("can_privileged_edit", defaultValue: false) ?? false,
+            canPrivilegedEditCccd: actionsObj?.optBool("can_privileged_edit_cccd", defaultValue: false) ?? false,
+            canAttachProject: actionsObj?.optBool("can_attach_project", defaultValue: false) ?? false
+        )
+        let activeEpisodes = obj.optObjectArray("active_episodes").map { Self.parseWorkerProfileEpisodeSummary($0) }
+        return WorkerProfileSummary(
+            workerId: obj.optString("worker_id", "id"),
+            workerCode: obj.optString("worker_code"),
+            identityStatus: obj.optString("identity_status", defaultValue: "VERIFIED"),
+            displayName: obj.optString("display_name"),
+            dateOfBirth: obj.optNullableString("date_of_birth"),
+            gender: obj.optNullableString("gender"),
+            phone: obj.optNullableString("phone"),
+            address: obj.optNullableString("address"),
+            nationalIdKind: obj.optNullableString("national_id_kind"),
+            nationalId: obj.optNullableString("national_id"),
+            nationalIdMasked: obj.optNullableString("national_id_masked"),
+            cccdRef: obj.optNullableString("cccd_ref"),
+            nationalIdIssuedAt: obj.optNullableString("national_id_issued_at"),
+            nationalIdIssuedPlace: obj.optNullableString("national_id_issued_place"),
+            version: max(1, obj.optInt("version", defaultValue: 1)),
+            cccdLocked: obj.optBool("cccd_locked", defaultValue: false),
+            createdAt: obj.optString("created_at"),
+            updatedAt: obj.optString("updated_at"),
+            allowedActions: allowedActions,
+            episodeCount: obj.optInt("episode_count", defaultValue: activeEpisodes.count),
+            activeEpisodes: activeEpisodes
+        )
+    }
+
+    private static func flattenSnapshotDict(_ raw: Any?) -> [String: String] {
+        guard let dict = raw as? [String: Any] else { return [:] }
+        var result: [String: String] = [:]
+        for (k, v) in dict {
+            if v is NSNull { continue }
+            if let s = v as? String {
+                result[k] = s
+            } else if let b = v as? Bool {
+                result[k] = b ? "true" : "false"
+            } else if let n = v as? NSNumber {
+                result[k] = n.stringValue
+            }
+        }
+        return result
+    }
+
+    public static func parseWorkerProfileRevision(_ obj: [String: Any]) -> WorkerProfileRevision {
+        WorkerProfileRevision(
+            revisionId: obj.optString("revision_id", "id"),
+            version: max(1, obj.optInt("version", "revision_no", defaultValue: 1)),
+            sourceFlow: obj.optString("source_flow", "edit_channel"),
+            actorUserId: obj.optNullableString("actor_user_id", "actor_app_user_id"),
+            actorDisplayName: obj.optNullableString("actor_display_name"),
+            changedFields: obj.optStringArray("changed_fields"),
+            beforeSnapshot: flattenSnapshotDict(obj["before_snapshot"]),
+            afterSnapshot: flattenSnapshotDict(obj["after_snapshot"]),
+            reasonId: obj.optNullableString("reason_id"),
+            reasonNote: obj.optNullableString("reason_note", "reason"),
+            createdAt: obj.optString("created_at")
+        )
+    }
+
+    public static func parseWorkerProfileDetail(_ root: [String: Any]) -> WorkerProfileDetail {
+        let obj = (root["profile"] as? [String: Any])
+            ?? (root["data"] as? [String: Any])
+            ?? root
+        let actionsObj = obj["allowed_actions"] as? [String: Any]
+        let allowedActions = WorkerIdentityAllowedActions(
+            canIntakeEdit: actionsObj?.optBool("can_intake_edit", defaultValue: false) ?? false,
+            canPrivilegedEdit: actionsObj?.optBool("can_privileged_edit", defaultValue: false) ?? false,
+            canPrivilegedEditCccd: actionsObj?.optBool("can_privileged_edit_cccd", defaultValue: false) ?? false,
+            canAttachProject: actionsObj?.optBool("can_attach_project", defaultValue: false) ?? false
+        )
+        let episodes = obj.optObjectArray("episodes").map { Self.parseWorkerProfileEpisodeSummary($0) }
+        let revisions: [WorkerProfileRevision]? = {
+            guard let rawRevs = obj["revisions"], !(rawRevs is NSNull), let arr = rawRevs as? [[String: Any]] else {
+                return nil
+            }
+            return arr.map { Self.parseWorkerProfileRevision($0) }
+        }()
+        let workerId = obj.optString("worker_id", "id")
+        return WorkerProfileDetail(
+            workerId: workerId,
+            requestedWorkerId: obj.optNullableString("requested_worker_id") ?? workerId,
+            mergedFromWorkerId: obj.optNullableString("merged_from_worker_id"),
+            workerCode: obj.optString("worker_code"),
+            identityStatus: obj.optString("identity_status", defaultValue: "VERIFIED"),
+            displayName: obj.optString("display_name"),
+            dateOfBirth: obj.optNullableString("date_of_birth"),
+            gender: obj.optNullableString("gender"),
+            phone: obj.optNullableString("phone"),
+            address: obj.optNullableString("address"),
+            nationalIdKind: obj.optNullableString("national_id_kind"),
+            nationalId: obj.optNullableString("national_id"),
+            nationalIdMasked: obj.optNullableString("national_id_masked"),
+            cccdRef: obj.optNullableString("cccd_ref"),
+            nationalIdIssuedAt: obj.optNullableString("national_id_issued_at"),
+            nationalIdIssuedPlace: obj.optNullableString("national_id_issued_place"),
+            version: max(1, obj.optInt("version", defaultValue: 1)),
+            cccdLocked: obj.optBool("cccd_locked", defaultValue: false),
+            createdAt: obj.optString("created_at"),
+            updatedAt: obj.optString("updated_at"),
+            allowedActions: allowedActions,
+            episodeCount: obj.optInt("episode_count", defaultValue: episodes.count),
+            episodes: episodes,
+            revisions: revisions
+        )
+    }
+
+    public static func parseWorkerSearchHit(_ obj: [String: Any]) -> WorkerSearchHit {
+        let linked: Bool? = (obj["worker_account_linked"] as? Bool)
+        let canReset: Bool? = (obj["can_reset_worker_password"] as? Bool)
+        return WorkerSearchHit(
+            workerId: obj.optString("worker_id", "id"),
+            workerCode: obj.optString("worker_code"),
+            identityStatus: obj.optString("identity_status", defaultValue: "VERIFIED"),
+            displayName: obj.optString("display_name"),
+            dateOfBirth: obj.optNullableString("date_of_birth"),
+            gender: obj.optNullableString("gender"),
+            phone: obj.optNullableString("phone"),
+            address: obj.optNullableString("address"),
+            nationalIdKind: obj.optNullableString("national_id_kind"),
+            nationalId: obj.optNullableString("national_id"),
+            nationalIdMasked: obj.optNullableString("national_id_masked"),
+            cccdRef: obj.optNullableString("cccd_ref"),
+            version: max(1, obj.optInt("version", defaultValue: 1)),
+            cccdLocked: obj.optBool("cccd_locked", defaultValue: false),
+            workerAccountId: obj.optNullableString("worker_account_id"),
+            workerAccountLinked: linked,
+            canResetWorkerPassword: canReset,
+            workerAccountState: obj.optNullableString("worker_account_state"),
+            episodeCount: obj.optInt("episode_count", defaultValue: 0),
+            activeEpisodeCount: obj.optNullableInt("active_episode_count"),
+            offEpisodeCount: obj.optNullableInt("off_episode_count"),
+            matchedVia: obj.optString("matched_via", defaultValue: "NAME").uppercased(),
+            matchedEntryId: obj.optNullableString("matched_entry_id"),
+            createdAt: obj.optString("created_at"),
+            updatedAt: obj.optString("updated_at")
+        )
+    }
+
+    public static func parseWorkerTransferNotificationItem(_ obj: [String: Any]) -> WorkerTransferNotificationItem {
+        WorkerTransferNotificationItem(
+            notificationId: obj.optString("notification_id", "id"),
+            eventKey: obj.optString("event_key"),
+            workerId: obj.optString("worker_id"),
+            workerDisplayName: obj.optString("worker_display_name"),
+            sourceEntryId: obj.optString("source_entry_id"),
+            sourceProjectId: obj.optString("source_project_id"),
+            sourceProjectName: obj.optString("source_project_name"),
+            targetEntryId: obj.optString("target_entry_id"),
+            targetProjectId: obj.optString("target_project_id"),
+            actionSummary: obj.optString("action_summary"),
+            deepLinkPath: obj.optString("deep_link_path"),
+            channelState: obj.optString("channel_state"),
+            readAt: obj.optNullableString("read_at"),
+            resolvedAt: obj.optNullableString("resolved_at"),
+            resolutionReason: obj.optNullableString("resolution_reason"),
+            createdAt: obj.optString("created_at")
+        )
+    }
+
+    public static func parseWorkerProfileAttachResult(_ root: [String: Any]) -> WorkerProfileAttachResult {
+        let conflictObj = root["conflicting_episode"] as? [String: Any]
+        let conflictingEpisode: WorkerAttachConflictingEpisode? = conflictObj.map { c in
+            WorkerAttachConflictingEpisode(
+                entryId: c.optString("entry_id"),
+                projectId: c.optString("project_id"),
+                projectName: c.optString("project_name")
+            )
+        }
+        return WorkerProfileAttachResult(
+            outcome: root.optString("outcome", defaultValue: "CREATED"),
+            created: root.optBool("created", defaultValue: false),
+            replayed: root.optBool("replayed", defaultValue: false),
+            workerId: root.optString("worker_id"),
+            workerCode: root.optString("worker_code"),
+            entryId: root.optNullableString("entry_id"),
+            employeeCode: root.optNullableString("employee_code"),
+            submissionId: root.optNullableString("submission_id"),
+            submissionState: root.optString("submission_state", defaultValue: "SUBMITTED"),
+            projectId: root.optString("project_id"),
+            firstWorkDate: root.optString("first_work_date"),
+            visible: root.optBool("visible", defaultValue: true),
+            intakeConfirmationStatus: root.optNullableString("intake_confirmation_status")?.uppercased(),
+            intakeConfirmedAt: root.optNullableString("intake_confirmed_at"),
+            transferSourceEntryId: root.optNullableString("transfer_source_entry_id"),
+            conflictingEpisode: conflictingEpisode,
+            reconciliationHoldId: root.optNullableString("reconciliation_hold_id")
+        )
     }
 
     // MARK: - Parser

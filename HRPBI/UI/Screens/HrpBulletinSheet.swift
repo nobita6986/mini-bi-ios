@@ -3,6 +3,24 @@ import UIKit
 import PDFKit
 import CryptoKit
 
+private extension HrpBulletinItem {
+    /// Displays `dd/MM/yyyy` (VN TZ) — normalizes `DD-MM-YYYY` / ISO values in `publishedDateDisplay`
+    /// and falls back to `HrpDateFormatting.isoToDisplay(publishedAt)` when `publishedDateDisplay` is empty.
+    var normalizedPublishedDateDisplay: String {
+        let rawDisplay = publishedDateDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawDisplay.isEmpty {
+            let parts = rawDisplay.split(separator: "-")
+            if parts.count == 3, parts[2].count == 4, parts[0].count <= 2, parts[1].count <= 2 {
+                let d = parts[0].count == 1 ? "0\(parts[0])" : String(parts[0])
+                let m = parts[1].count == 1 ? "0\(parts[1])" : String(parts[1])
+                return "\(d)/\(m)/\(parts[2])"
+            }
+            return HrpDateFormatting.isoToDisplay(rawDisplay, placeholder: rawDisplay)
+        }
+        return HrpDateFormatting.isoToDisplay(publishedAt, placeholder: "—")
+    }
+}
+
 // MARK: - Mockup Media Generator (2-Page PDF via UIGraphicsPDFRenderer + Infographic Image via UIGraphicsImageRenderer)
 
 public enum HrpBulletinMockupMediaGenerator {
@@ -53,7 +71,7 @@ public enum HrpBulletinMockupMediaGenerator {
                 at: CGPoint(x: 32, y: 20),
                 withAttributes: headerAttr
             )
-            ("Ngày phát hành: \(bulletin.publishedDateDisplay) · \(bulletin.categoryDisplay)" as NSString).draw(
+            ("Ngày phát hành: \(bulletin.normalizedPublishedDateDisplay) · \(bulletin.categoryDisplay)" as NSString).draw(
                 at: CGPoint(x: 32, y: 52),
                 withAttributes: subHeaderAttr
             )
@@ -219,7 +237,7 @@ public enum HrpBulletinMockupMediaGenerator {
             at: CGPoint(x: 356, y: 58),
             withAttributes: subMottoAttr
         )
-        ("Hà Nội, ngày \(bulletin.publishedDateDisplay)" as NSString).draw(
+        ("Hà Nội, ngày \(bulletin.normalizedPublishedDateDisplay)" as NSString).draw(
             at: CGPoint(x: 348, y: 76),
             withAttributes: subMottoAttr
         )
@@ -965,7 +983,7 @@ public struct HrpBulletinSheet: View {
                                 .font(.caption2.weight(.bold))
                                 .foregroundColor(SemanticColors.textMuted)
 
-                            Text(item.publishedDateDisplay)
+                            Text(item.normalizedPublishedDateDisplay)
                                 .font(.caption2.monospacedDigit())
                                 .foregroundColor(SemanticColors.textSecondary)
 
@@ -1082,7 +1100,7 @@ public struct HrpBulletinSheet: View {
                         )
                         .foregroundColor(iconTint)
 
-                        Text("Ngày đăng: \(item.publishedDateDisplay)")
+                        Text("Ngày đăng: \(item.normalizedPublishedDateDisplay)")
                             .font(.caption.monospacedDigit())
                             .foregroundColor(SemanticColors.textSecondary)
 

@@ -1030,6 +1030,223 @@ public struct HrpInitialsAvatar: View {
     }
 }
 
+// MARK: - Single Source of Truth Date Formatting (`dd/MM/yyyy`, Asia/Ho_Chi_Minh)
+
+public enum HrpDateFormatting {
+    public static let vietnamTimeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")
+        ?? TimeZone(secondsFromGMT: 7 * 3600)!
+
+    private static let lock = NSLock()
+
+    private static let isoDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = vietnamTimeZone
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static let displayDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = vietnamTimeZone
+        f.dateFormat = "dd/MM/yyyy"
+        return f
+    }()
+
+    private static let displayDateTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = vietnamTimeZone
+        f.dateFormat = "HH:mm dd/MM/yyyy"
+        return f
+    }()
+
+    private static let iso8601FractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let iso8601StandardFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    /// Converts `YYYY-MM-DD` or ISO-8601 timestamp -> `dd/MM/yyyy` in `Asia/Ho_Chi_Minh`.
+    public static func isoToDisplay(_ raw: String?, placeholder: String = "") -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return placeholder }
+
+        // Bare ISO date `YYYY-MM-DD` — preserve exact calendar day without timezone shift.
+        if trimmed.count == 10, trimmed.contains("-") {
+            let parts = trimmed.split(separator: "-")
+            if parts.count == 3, parts[0].count == 4 {
+                let d = String(parts[2]).count == 1 ? "0\(parts[2])" : String(parts[2])
+                let m = String(parts[1]).count == 1 ? "0\(parts[1])" : String(parts[1])
+                return "\(d)/\(m)/\(parts[0])"
+            }
+        }
+
+        // Full ISO-8601 timestamp -> convert to Asia/Ho_Chi_Minh calendar date.
+        if trimmed.contains("T") {
+            lock.lock()
+            let parsed = iso8601FractionalFormatter.date(from: trimmed)
+                ?? iso8601StandardFormatter.date(from: trimmed)
+            let formatted = parsed.map { displayDateFormatter.string(from: $0) }
+            lock.unlock()
+            if let formatted { return formatted }
+        }
+
+        // Prefix YYYY-MM-DD fallback (e.g. `YYYY-MM-DD HH:mm:ss` without TZ)
+        let prefix10 = String(trimmed.prefix(10))
+        if prefix10.contains("-") {
+            let parts = prefix10.split(separator: "-")
+            if parts.count == 3, parts[0].count == 4 {
+                let d = String(parts[2]).count == 1 ? "0\(parts[2])" : String(parts[2])
+                let m = String(parts[1]).count == 1 ? "0\(parts[1])" : String(parts[1])
+                return "\(d)/\(m)/\(parts[0])"
+            }
+        }
+
+        // Already `dd/MM/yyyy`
+        if trimmed.contains("/") {
+            let parts = trimmed.split(separator: "/")
+            if parts.count == 3, parts[2].count == 4 {
+                let d = String(parts[0]).count == 1 ? "0\(parts[0])" : String(parts[0])
+                let m = String(parts[1]).count == 1 ? "0\(parts[1])" : String(parts[1])
+                return "\(d)/\(m)/\(parts[2])"
+            }
+        }
+
+        return trimmed
+    }
+
+    /// Converts ISO-8601 timestamp -> `HH:mm dd/MM/yyyy` in `Asia/Ho_Chi_Minh` (falls back to `dd/MM/yyyy` for date-only strings).
+    public static func isoToDisplayDateTime(_ raw: String?, placeholder: String = "") -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return placeholder }
+        if trimmed.contains("T") {
+            lock.lock()
+            let parsed = iso8601FractionalFormatter.date(from: trimmed)
+                ?? iso8601StandardFormatter.date(from: trimmed)
+            let formatted = parsed.map { displayDateTimeFormatter.string(from: $0) }
+            lock.unlock()
+            if let formatted { return formatted }
+        }
+        return isoToDisplay(trimmed, placeholder: placeholder)
+    }
+
+    /// Converts `Date` -> `YYYY-MM-DD` in `Asia/Ho_Chi_Minh`.
+    public static func dateToIso(_ date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return isoDateFormatter.string(from: date)
+    }
+
+    /// Converts `Date` -> `dd/MM/yyyy` in `Asia/Ho_Chi_Minh`.
+    public static func dateToDisplay(_ date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return displayDateFormatter.string(from: date)
+    }
+
+    /// Converts `dd/MM/yyyy` or `YYYY-MM-DD` -> `YYYY-MM-DD`.
+    public static func displayToIso(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("/") {
+            let parts = trimmed.split(separator: "/")
+            if parts.count == 3, parts[2].count == 4 {
+                let d = String(parts[0]).count == 1 ? "0\(parts[0])" : String(parts[0])
+                let m = String(parts[1]).count == 1 ? "0\(parts[1])" : String(parts[1])
+                return "\(parts[2])-\(m)-\(d)"
+            }
+        }
+        let prefix10 = String(trimmed.prefix(10))
+        if prefix10.contains("-") {
+            let parts = prefix10.split(separator: "-")
+            if parts.count == 3, parts[0].count == 4 {
+                return prefix10
+            }
+        }
+        return trimmed
+    }
+}
+
+// MARK: - Consistent Worker Employment & Intake Confirmation Badge Styling
+
+public struct HrpStatusBadgeStyle: Equatable, Sendable {
+    public let label: String
+    public let textColor: Color
+    public let backgroundColor: Color
+    public let borderColor: Color
+
+    public init(label: String, textColor: Color, backgroundColor: Color, borderColor: Color) {
+        self.label = label
+        self.textColor = textColor
+        self.backgroundColor = backgroundColor
+        self.borderColor = borderColor
+    }
+}
+
+public enum HrpWorkerStatusStyle {
+    /// Employment status badge (`ON` "Đang làm" green, `UNCONFIRMED` "Đang chờ việc" blue, `OFF` "Đã nghỉ" gray).
+    public static func employment(_ rawStatus: String?) -> HrpStatusBadgeStyle {
+        let normalized = (rawStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        switch normalized {
+        case "OFF", "ĐÃ NGHỈ", "NGHỈ VIỆC":
+            return HrpStatusBadgeStyle(
+                label: "Đã nghỉ",
+                textColor: SemanticColors.textSecondary,
+                backgroundColor: SemanticColors.surfaceMuted,
+                borderColor: SemanticColors.borderSubtle
+            )
+        case "UNCONFIRMED", "ĐANG CHỜ VIỆC", "CHƯA XÁC NHẬN", "CHỜ VIỆC":
+            return HrpStatusBadgeStyle(
+                label: "Đang chờ việc",
+                textColor: SemanticColors.infoText,
+                backgroundColor: SemanticColors.infoBg,
+                borderColor: SemanticColors.infoBorder
+            )
+        default:
+            return HrpStatusBadgeStyle(
+                label: "Đang làm",
+                textColor: SemanticColors.successText,
+                backgroundColor: SemanticColors.successBg,
+                borderColor: SemanticColors.successBorder
+            )
+        }
+    }
+
+    /// Intake confirmation status badge (`PENDING` "Chờ xác nhận" amber, `CONFIRMED` "Đã xác nhận" green).
+    public static func confirmation(_ rawStatus: String?) -> HrpStatusBadgeStyle? {
+        let normalized = (rawStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        switch normalized {
+        case "PENDING":
+            return HrpStatusBadgeStyle(
+                label: "Chờ xác nhận",
+                textColor: SemanticColors.warningText,
+                backgroundColor: SemanticColors.warningBg,
+                borderColor: SemanticColors.warningBorder
+            )
+        case "CONFIRMED":
+            return HrpStatusBadgeStyle(
+                label: "Đã xác nhận",
+                textColor: SemanticColors.successText,
+                backgroundColor: SemanticColors.successBg,
+                borderColor: SemanticColors.successBorder
+            )
+        default:
+            return nil
+        }
+    }
+}
+
 public extension Color {
     init(hex: UInt32, alpha: Double = 1.0) {
         let r = Double((hex >> 16) & 0xFF) / 255.0

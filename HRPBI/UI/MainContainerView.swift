@@ -5,6 +5,7 @@ import SwiftUI
 
 public struct MainContainerView: View {
     @StateObject private var viewModel = MiniBiViewModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     public init() {}
 
@@ -32,6 +33,11 @@ public struct MainContainerView: View {
         .dismissKeyboardOnTapOutside()
         .task {
             await viewModel.bootstrapSession()
+        }
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase == .active {
+                Task { await viewModel.handleAppForegrounded() }
+            }
         }
     }
 
@@ -89,18 +95,18 @@ public struct MainContainerView: View {
 
                     Spacer(minLength: 6)
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         if viewModel.shouldShowTopBarBulletinAndReminder {
-                            // HRPartner Bulletin ("Bản tin HRPartner") Button right next to Task Reminder Bell
+                            // HRPartner Bulletin ("Bản tin HRPartner") Button
                             Button {
                                 HapticsManager.lightImpact()
                                 viewModel.isBulletinSheetPresented = true
                             } label: {
                                 ZStack(alignment: .topTrailing) {
                                     Image(systemName: "newspaper.fill")
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.system(size: 14, weight: .semibold))
                                         .foregroundColor(theme.primary)
-                                        .frame(width: 36, height: 36)
+                                        .frame(width: 34, height: 34)
                                         .background(Color.white.opacity(0.92))
                                         .clipShape(Circle())
                                         .overlay(
@@ -119,24 +125,62 @@ public struct MainContainerView: View {
                                             .offset(x: 4, y: -2)
                                     }
                                 }
-                                .frame(minWidth: 40, minHeight: 44)
+                                .frame(minWidth: 38, minHeight: 44)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(HrpPressableButtonStyle())
                             .accessibilityLabel(HrpBulletinContract.screenTitle)
                             .accessibilityIdentifier("topbar_bulletin_button")
 
-                            // Task Reminder Bell with Enabled Count Badge (>= 40x44pt hit target)
+                            // Transfer & System Notifications Bell (hidden on legacy Prod when 404 + no unread)
+                            if viewModel.shouldShowTransferNotificationBell {
+                                Button {
+                                    HapticsManager.lightImpact()
+                                    viewModel.isNotificationSheetPresented = true
+                                    Task { await viewModel.refreshTransferNotifications() }
+                                } label: {
+                                    ZStack(alignment: .topTrailing) {
+                                        Image(systemName: "bell.fill")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(theme.primary)
+                                            .frame(width: 34, height: 34)
+                                            .background(Color.white.opacity(0.92))
+                                            .clipShape(Circle())
+                                            .overlay(
+                                                Circle()
+                                                    .stroke(theme.topBarBorder, lineWidth: 0.8)
+                                            )
+                                        if viewModel.totalNotificationBellBadgeCount > 0 {
+                                            Text("\(min(99, viewModel.totalNotificationBellBadgeCount))")
+                                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                .contentTransition(.numericText())
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 2)
+                                                .background(Color.red)
+                                                .foregroundColor(.white)
+                                                .clipShape(Capsule())
+                                                .offset(x: 4, y: -2)
+                                        }
+                                    }
+                                    .frame(minWidth: 38, minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(HrpPressableButtonStyle())
+                                .accessibilityLabel("Thông báo điều chuyển")
+                                .accessibilityIdentifier("topbar_transfer_notifications_button")
+                            }
+
+                            // Task Reminder Alarm with Enabled Count Badge
                             Button {
                                 HapticsManager.lightImpact()
                                 viewModel.refreshTaskReminders()
                                 viewModel.isTaskReminderSheetPresented = true
                             } label: {
                                 ZStack(alignment: .topTrailing) {
-                                    Image(systemName: "bell.fill")
-                                        .font(.system(size: 15, weight: .semibold))
+                                    Image(systemName: "alarm.fill")
+                                        .font(.system(size: 14, weight: .semibold))
                                         .foregroundColor(theme.primary)
-                                        .frame(width: 36, height: 36)
+                                        .frame(width: 34, height: 34)
                                         .background(Color.white.opacity(0.92))
                                         .clipShape(Circle())
                                         .overlay(
@@ -155,7 +199,7 @@ public struct MainContainerView: View {
                                             .offset(x: 4, y: -2)
                                     }
                                 }
-                                .frame(minWidth: 40, minHeight: 44)
+                                .frame(minWidth: 38, minHeight: 44)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(HrpPressableButtonStyle())
@@ -495,7 +539,7 @@ private struct BootstrapLaunchView: View {
     }
 }
 
-// MARK: - Notification Drawer Sheet
+// MARK: - Notification Drawer Sheet (PM Transfer Notifications + General Notifications)
 
 struct NotificationDrawerSheet: View {
     @ObservedObject var viewModel: MiniBiViewModel
@@ -506,56 +550,152 @@ struct NotificationDrawerSheet: View {
 
         NavigationStack {
             List {
-                if viewModel.notifications.isEmpty {
+                if viewModel.isLoadingTransferNotifications
+                    && viewModel.transferNotifications.isEmpty
+                    && viewModel.notifications.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Đang tải thông báo...")
+                            .font(.subheadline)
+                            .foregroundColor(SemanticColors.textSecondary)
+                    }
+                    .padding(.vertical, 8)
+                } else if viewModel.transferNotifications.isEmpty && viewModel.notifications.isEmpty {
                     Text("Chưa có thông báo mới.")
                         .font(.subheadline)
                         .foregroundColor(SemanticColors.textSecondary)
                 } else {
-                    ForEach(viewModel.notifications) { item in
-                        Button {
-                            Task {
-                                await viewModel.handleNotificationTap(item)
-                            }
-                        } label: {
-                            HStack(alignment: .top, spacing: 10) {
-                                Circle()
-                                    .fill(item.isRead ? Color.clear : theme.primary)
-                                    .frame(width: 8, height: 8)
-                                    .padding(.top, 6)
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.title)
-                                        .font(.subheadline.weight(item.isRead ? .medium : .bold))
-                                        .foregroundColor(SemanticColors.textPrimary)
-                                    if !item.body.isEmpty {
-                                        Text(item.body)
-                                            .font(.caption)
-                                            .foregroundColor(SemanticColors.textSecondary)
+                    if !viewModel.transferNotifications.isEmpty {
+                        Section("Điều chuyển nhân sự (\(viewModel.unreadTransferNotificationCount) chưa đọc)") {
+                            ForEach(viewModel.transferNotifications) { item in
+                                Button {
+                                    HapticsManager.selection()
+                                    Task {
+                                        await viewModel.handleTransferNotificationTap(item)
                                     }
-                                    Text(WorkReportsContract.formatIsoDateTimeVi(item.createdAt))
-                                        .font(.caption2)
-                                        .foregroundColor(SemanticColors.textMuted)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 10) {
+                                        Circle()
+                                            .fill(item.isRead ? Color.clear : theme.primary)
+                                            .frame(width: 8, height: 8)
+                                            .padding(.top, 6)
+
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Text(item.workerDisplayName.isEmpty ? "Người lao động điều chuyển" : item.workerDisplayName)
+                                                    .font(.subheadline.weight(item.isRead ? .medium : .bold))
+                                                    .foregroundColor(SemanticColors.textPrimary)
+                                                    .lineLimit(1)
+                                                if !item.sourceProjectName.isEmpty {
+                                                    Text(item.sourceProjectName)
+                                                        .font(.caption2.weight(.semibold))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(theme.primaryLight)
+                                                        .foregroundColor(theme.primary)
+                                                        .clipShape(Capsule())
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            if !item.actionSummary.isEmpty {
+                                                Text(item.actionSummary)
+                                                    .font(.caption)
+                                                    .foregroundColor(SemanticColors.textSecondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            } else {
+                                                Text("NLĐ vừa được gắn sang dự án mới — chạm để kiểm tra và cập nhật nghỉ (OFF) tại dự án nguồn.")
+                                                    .font(.caption)
+                                                    .foregroundColor(SemanticColors.textSecondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            HStack(spacing: 6) {
+                                                Text(HrpDateFormatting.isoToDisplayDateTime(item.createdAt))
+                                                    .font(.caption2)
+                                                    .foregroundColor(SemanticColors.textMuted)
+                                                if item.isResolved {
+                                                    Text("Đã xử lý")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundColor(SemanticColors.successText)
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(SemanticColors.textMuted)
+                                            .padding(.top, 6)
+                                    }
+                                    .padding(.vertical, 4)
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("transfer_notification_row_\(item.notificationId)")
                             }
-                            .padding(.vertical, 4)
                         }
-                        .buttonStyle(.plain)
+                    }
+
+                    if !viewModel.notifications.isEmpty {
+                        Section("Thông báo hệ thống") {
+                            ForEach(viewModel.notifications) { item in
+                                Button {
+                                    Task {
+                                        await viewModel.handleNotificationTap(item)
+                                    }
+                                } label: {
+                                    HStack(alignment: .top, spacing: 10) {
+                                        Circle()
+                                            .fill(item.isRead ? Color.clear : theme.primary)
+                                            .frame(width: 8, height: 8)
+                                            .padding(.top, 6)
+
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(item.title)
+                                                .font(.subheadline.weight(item.isRead ? .medium : .bold))
+                                                .foregroundColor(SemanticColors.textPrimary)
+                                            if !item.body.isEmpty {
+                                                Text(item.body)
+                                                    .font(.caption)
+                                                    .foregroundColor(SemanticColors.textSecondary)
+                                            }
+                                            Text(HrpDateFormatting.isoToDisplayDateTime(item.createdAt))
+                                                .font(.caption2)
+                                                .foregroundColor(SemanticColors.textMuted)
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                 }
             }
-            .navigationTitle("Thông báo (\(viewModel.unreadNotificationCount))")
+            .refreshable {
+                await viewModel.performRefreshable {
+                    await viewModel.refreshTransferNotifications()
+                    await viewModel.refreshNotifications()
+                }
+            }
+            .navigationTitle("Thông báo (\(viewModel.totalNotificationBellBadgeCount))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Đóng") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if viewModel.unreadNotificationCount > 0 {
+                    if viewModel.totalNotificationBellBadgeCount > 0 {
                         Button("Đọc tất cả") {
-                            Task { await viewModel.markAllNotificationsRead() }
+                            Task {
+                                await viewModel.markAllTransferNotificationsRead()
+                                await viewModel.markAllNotificationsRead()
+                            }
                         }
+                        .accessibilityIdentifier("notifications_mark_all_read_button")
                     }
                 }
+            }
+            .task {
+                await viewModel.refreshTransferNotifications()
             }
         }
     }

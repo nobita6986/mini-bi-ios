@@ -6,6 +6,16 @@ import PDFKit
 
 final class HRPBTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        DirectEntryService.resetCapabilityCache()
+    }
+
+    override func tearDown() {
+        DirectEntryService.resetCapabilityCache()
+        super.tearDown()
+    }
+
     // MARK: - 1. Environment Configuration & URL Normalization Tests
 
     func testEnvironmentVariantsAndNormalization() throws {
@@ -1219,9 +1229,14 @@ final class HRPBTests: XCTestCase {
 
         // When user modifies employee_code to an invalid format -> validation catches `employee_code`
         var badCodeForm = form
-        badCodeForm.maNld = "hrp-2026-999999"
+        badCodeForm.maNld = "hrp-26-999999"
         let badCodeErrors = DirectEntryService.validateDirectEditFormFields(baseline: baseline, input: badCodeForm)
         XCTAssertNotNil(badCodeErrors["employee_code"])
+
+        // Canonical YYYY format `hrp-2026-000123` is valid under Phase 4 regex `^hrp-\d{4}-\d{6}$`
+        var yyyyCodeForm = form
+        yyyyCodeForm.maNld = "hrp-2026-000123"
+        XCTAssertTrue(DirectEntryService.validateDirectEditFormFields(baseline: baseline, input: yyyyCodeForm).isEmpty)
 
         // Valid new employee_code `hrp-1026-001456` passes validation and is included in patch
         var validCodeForm = form
@@ -7221,12 +7236,19 @@ final class HRPBTests: XCTestCase {
 
     @MainActor
     func testCollaboratorSubmitBatchBlocksLegacy404And400FallbackAndPreservesDraft() async throws {
+        DirectEntryService.resetCapabilityCache()
+        defer { DirectEntryService.resetCapabilityCache() }
         MockURLProtocol.resetRecordedUrls()
         var statusToReturn = 404
         var bodyToReturn = #"{"ok":false,"error":"NOT_FOUND"}"#
 
         MockURLProtocol.requestHandler = { req in
             let url = req.url!
+            // Simulate legacy production server where Phase 4 `/worker-profiles/*` is not yet deployed (404)
+            if url.path.hasPrefix("/api/direct-entry/worker-profiles") {
+                let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(#"{"ok":false,"error":"NOT_FOUND"}"#.utf8))
+            }
             if url.path == "/api/direct-entry/check-duplicates" {
                 let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
                 return (resp, Data(#"{"ok":true,"duplicates":[]}"#.utf8))
@@ -11523,5 +11545,1496 @@ final class HRPBTests: XCTestCase {
         XCTAssertFalse(deniedOk)
         XCTAssertEqual(contextCallCount, contextCountBefore403 + 1, "403 must immediately refresh GET /api/recruitment-posts/context")
         XCTAssertFalse(vm.canCreateRecruitmentPost)
+    }
+
+    // MARK: - Phase 4 Worker Identity Canonicalization, Transfer Notifications & Date Normalization Tests
+
+    private static func parseJsonDictionary(_ raw: String) -> [String: Any]? {
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
+
+    private static func headerValue(_ headers: [String: String], name: String) -> String? {
+        headers.first(where: { $0.key.caseInsensitiveCompare(name) == .orderedSame })?.value
+    }
+
+    private func makeMockHttpClientForHost(_ baseUrl: String) -> BackendHttpClient {
+        let keychain = KeychainStore(serviceName: "com.aistudio.minibi.phase4.\(UUID().uuidString)")
+        let cookieStore = KeychainCookieStore(keychain: keychain)
+        return BackendHttpClient(
+            baseUrl: baseUrl,
+            cookieStore: cookieStore,
+            enforceHttps: true,
+            protocolClasses: [MockURLProtocol.self]
+        )
+    }
+
+    @MainActor
+    func testPhase4CccdLookupLeadingZeroStaleTaskCancellationAndNetworkErrorNeverNotFound() async throws {
+        DirectEntryService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            DirectEntryService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        // Rejects all-zero CCCD locally without hitting the network; preserves leading zero as String
+        XCTAssertNil(DirectEntryContract.normalizeCccd12("000000000000"))
+        XCTAssertEqual(DirectEntryContract.normalizeCccd12("0012 3456-7890"), "001234567890")
+
+        var lookupBehavior = "existing_and_stale"
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let path = url.path
+            if path == "/api/direct-entry/worker-profiles/lookup" {
+                let bodyStr = String(data: req.httpBody ?? Data(), encoding: .utf8) ?? ""
+                let bodyObj = Self.parseJsonDictionary(bodyStr) ?? [:]
+                let nid = bodyObj["national_id"] as? String ?? ""
+
+                if lookupBehavior == "offline" {
+                    throw URLError(.notConnectedToInternet)
+                }
+                if lookupBehavior == "server500" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 500,
+                        json: #"{"ok":false,"error":{"code":"WORKER_IDENTITY_SERVICE_UNAVAILABLE","message":"Database timeout"}}"#
+                    )
+                }
+                if lookupBehavior == "reconciliation" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "status": "NEEDS_RECONCILIATION",
+                          "cccd_ref": "cccd_hold_01",
+                          "national_id": "\(nid)",
+                          "national_id_masked": "0012****7890",
+                          "reconciliation": {
+                            "reason": "DUPLICATE_LEGACY_ENTRY",
+                            "hold_id": "hold-uuid-01",
+                            "hold_reason": "Trùng 2 hồ sơ cũ khác họ tên",
+                            "unmapped_entry_count": 2
+                          }
+                        }
+                        """
+                    )
+                }
+                if nid == "001234567890" {
+                    // Slow first response to verify stale-task cancellation / generation guard
+                    Thread.sleep(forTimeInterval: 0.22)
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "status": "EXISTING_PROFILE",
+                          "cccd_ref": "ref_old",
+                          "national_id": "001234567890",
+                          "national_id_masked": "0012****7890",
+                          "profile": {
+                            "worker_id": "11111111-1111-4111-8111-000000000001",
+                            "worker_code": "NLD-2026-000001",
+                            "display_name": "Nguyễn Văn Cũ",
+                            "date_of_birth": "1994-05-12",
+                            "gender": "MALE",
+                            "national_id": "001234567890",
+                            "version": 1,
+                            "allowed_actions": { "can_intake_edit": true, "can_attach_project": true }
+                          }
+                        }
+                        """
+                    )
+                }
+                if nid == "001999888777" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "status": "EXISTING_PROFILE",
+                          "cccd_ref": "ref_new",
+                          "national_id": "001999888777",
+                          "national_id_masked": "0019****8777",
+                          "profile": {
+                            "worker_id": "22222222-2222-4222-8222-000000000002",
+                            "worker_code": "NLD-2026-000002",
+                            "display_name": "Trần Thị Mới",
+                            "date_of_birth": "1998-09-02",
+                            "gender": "FEMALE",
+                            "national_id": "001999888777",
+                            "national_id_issued_at": "2022-03-14",
+                            "national_id_issued_place": "Cục CS QLHC",
+                            "version": 2,
+                            "allowed_actions": { "can_intake_edit": true, "can_attach_project": true }
+                          }
+                        }
+                        """
+                    )
+                }
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"status":"NOT_FOUND"}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "phase4.lookup")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-p4-lookup",
+            username: "nvtd.lookup",
+            fullName: "NV Tuyển dụng",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["recruited"],
+            canManageWorkerReviewHolds: false
+        )
+        vm.isAuthenticated = true
+        let rowId = try XCTUnwrap(vm.newWorkerDraftRows.first?.rowId)
+
+        // 1. All-zero CCCD rejected locally -> 0 network requests
+        vm.updateNewWorkerDraftCccd(rowId: rowId, rawCccd: "000000000000")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].lookupStatus, .idle)
+        XCTAssertNotNil(vm.newWorkerDraftRows[0].lookupErrorMessage)
+        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty)
+
+        // 2. Leading-0 CCCD `"001234567890"` starts slow lookup; rapid switch to `"001999888777"` MUST drop stale response
+        vm.updateNewWorkerDraftRow(rowId: rowId) { row in
+            row.soCccd = "001234567890"
+        }
+        let slowTask = Task { @MainActor in
+            await vm.lookupDirectEntryDraftCccd(rowId: rowId, force: true)
+        }
+        try await waitForRecordedUrl(containing: "/api/direct-entry/worker-profiles/lookup")
+
+        // Verify leading-0 CCCD sent as exact String in POST body and ZERO CCCD in URL
+        let firstReq = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.url.contains("/worker-profiles/lookup") }))
+        XCTAssertFalse(firstReq.url.contains("001234567890"), "CCCD must NEVER appear in URL")
+        let firstBody = try XCTUnwrap(Self.parseJsonDictionary(firstReq.bodyString))
+        XCTAssertEqual(firstBody["national_id"] as? String, "001234567890", "Leading-0 CCCD must be preserved as String")
+
+        // Rapidly switch CCCD to `"001999888777"` and resolve immediately while slowTask is still in flight
+        vm.updateNewWorkerDraftCccd(rowId: rowId, rawCccd: "001999888777")
+        await vm.lookupDirectEntryDraftCccd(rowId: rowId, force: true)
+        await slowTask.value
+
+        XCTAssertEqual(vm.newWorkerDraftRows[0].soCccd, "001999888777")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].lookupStatus, .existing)
+        XCTAssertEqual(vm.newWorkerDraftRows[0].workerId, "22222222-2222-4222-8222-000000000002")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].workerCode, "NLD-2026-000002")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].hoTen, "Trần Thị Mới")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].ngaySinh, "02/09/1998")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].ngayCap, "14/03/2022")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].noiCapCccd, "Cục CS QLHC")
+
+        // 3. Offline network error -> MUST set `.networkError` (NEVER `.notFound`!)
+        lookupBehavior = "offline"
+        vm.updateNewWorkerDraftRow(rowId: rowId) { row in
+            row.soCccd = "001234567890"
+            row.lookupStatus = .idle
+        }
+        await vm.lookupDirectEntryDraftCccd(rowId: rowId, force: true)
+        XCTAssertEqual(vm.newWorkerDraftRows[0].lookupStatus, .networkError)
+        XCTAssertNotEqual(vm.newWorkerDraftRows[0].lookupStatus, .notFound)
+        XCTAssertFalse((vm.newWorkerDraftRows[0].lookupErrorMessage ?? "").isEmpty)
+
+        // 4. HTTP 500 -> MUST set `.networkError` (NEVER `.notFound`!)
+        lookupBehavior = "server500"
+        await vm.lookupDirectEntryDraftCccd(rowId: rowId, force: true)
+        XCTAssertEqual(vm.newWorkerDraftRows[0].lookupStatus, .networkError)
+        XCTAssertNotEqual(vm.newWorkerDraftRows[0].lookupStatus, .notFound)
+        XCTAssertFalse((vm.newWorkerDraftRows[0].lookupErrorMessage ?? "").isEmpty)
+
+        // 5. NEEDS_RECONCILIATION -> role-aware guidance for non-manager vs manager
+        lookupBehavior = "reconciliation"
+        await vm.lookupDirectEntryDraftCccd(rowId: rowId, force: true)
+        XCTAssertEqual(vm.newWorkerDraftRows[0].lookupStatus, .needsReconciliation)
+        XCTAssertTrue((vm.newWorkerDraftRows[0].reconciliationMessage ?? "").contains("Liên hệ Admin/Quản lý"))
+
+        vm.currentUser?.canManageWorkerReviewHolds = true
+        await vm.lookupDirectEntryDraftCccd(rowId: rowId, force: true)
+        XCTAssertEqual(vm.newWorkerDraftRows[0].lookupStatus, .needsReconciliation)
+        XCTAssertTrue((vm.newWorkerDraftRows[0].reconciliationMessage ?? "").contains("Web BI"))
+    }
+
+    @MainActor
+    func testPhase4Step1Step1bStep2ContractStickyIdempotencyConflictMatrixAndPartialBatch() async throws {
+        DirectEntryService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            DirectEntryService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let recruiterUuid = "11111111-1111-4111-8111-111111111111"
+        let workerId1 = "aaaa1111-1111-4111-8111-111111111111"
+        let workerId2 = "bbbb2222-2222-4222-8222-222222222222"
+        let entryId1 = "eeee1111-1111-4111-8111-111111111111"
+
+        var createMode = "created" // "timeout_once" | "existing_2device" | "created" | "review_required"
+        var patchMode = "cccd_immutable" // "cccd_immutable" | "version_conflict" | "ok"
+        var attachMode = "ok" // "timeout_once" | "duplicate_episode" | "review_required" | "ok" | "partial_fail_w2"
+        var sessionCanManageHolds = true
+        var createTimeoutFired = false
+        var attachTimeoutFired = false
+
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let path = url.path
+            let method = req.httpMethod ?? "GET"
+
+            if path == "/api/direct-entry/session" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "actor": {
+                        "app_user_id": "u-p4-flow",
+                        "allowed_worker_tabs": ["managed", "recruited"],
+                        "capabilities": ["submission_create", "entry_create", "entry_read"],
+                        "can_manage_worker_review_holds": \(sessionCanManageHolds ? "true" : "false")
+                      }
+                    }
+                    """
+                )
+            }
+
+            if path == "/api/direct-entry/worker-profiles/lookup" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"status":"NOT_FOUND"}"#)
+            }
+
+            if path == "/api/direct-entry/worker-profiles" && method == "POST" {
+                let bodyObj = Self.parseJsonDictionary(String(data: req.httpBody ?? Data(), encoding: .utf8) ?? "") ?? [:]
+                let nid = bodyObj["national_id"] as? String ?? "001234567890"
+                let wid = nid == "001234567892" ? workerId2 : workerId1
+                let wcode = nid == "001234567892" ? "NLD-2026-000102" : "NLD-2026-000101"
+
+                if createMode == "timeout_once" && !createTimeoutFired {
+                    createTimeoutFired = true
+                    throw URLError(.timedOut)
+                }
+                if createMode == "review_required" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 409,
+                        json: #"{"ok":false,"error":{"code":"WORKER_IDENTITY_REVIEW_REQUIRED","message":"Cần đối chiếu CCCD trước khi tạo mới"}}"#
+                    )
+                }
+                if createMode == "existing_2device" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "outcome": "EXISTING_PROFILE",
+                          "created": false,
+                          "replayed": false,
+                          "profile": {
+                            "worker_id": "\(wid)",
+                            "worker_code": "\(wcode)",
+                            "display_name": "\(bodyObj["display_name"] as? String ?? "Nguyễn Văn A")",
+                            "national_id": "\(nid)",
+                            "version": 2,
+                            "allowed_actions": { "can_intake_edit": true, "can_attach_project": true }
+                          }
+                        }
+                        """
+                    )
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "profile": {
+                        "worker_id": "\(wid)",
+                        "worker_code": "\(wcode)",
+                        "display_name": "\(bodyObj["display_name"] as? String ?? "Nguyễn Văn A")",
+                        "date_of_birth": "1995-08-15",
+                        "gender": "OTHER",
+                        "phone": "0912345678",
+                        "address": "Hà Nội",
+                        "national_id": "\(nid)",
+                        "national_id_issued_at": "2021-10-20",
+                        "national_id_issued_place": "Cục CS QLHC",
+                        "version": 1,
+                        "allowed_actions": { "can_intake_edit": true, "can_attach_project": true }
+                      }
+                    }
+                    """
+                )
+            }
+
+            if path == "/api/direct-entry/worker-profiles/\(workerId1)" && method == "PATCH" {
+                switch patchMode {
+                case "cccd_immutable":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 403,
+                        json: #"{"ok":false,"error":{"code":"WORKER_CCCD_IMMUTABLE_IN_INTAKE","message":"Không thể sửa số CCCD tại bước cấp mới"}}"#
+                    )
+                case "version_conflict":
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 409,
+                        json: #"{"ok":false,"error":{"code":"VERSION_CONFLICT","message":"Version mismatch"}}"#
+                    )
+                default:
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "worker_id": "\(workerId1)",
+                          "version": 4,
+                          "changed_fields": ["phone"],
+                          "profile": {
+                            "worker_id": "\(workerId1)",
+                            "worker_code": "NLD-2026-000101",
+                            "display_name": "Nguyễn Văn Khác",
+                            "phone": "0988777666",
+                            "version": 4
+                          }
+                        }
+                        """
+                    )
+                }
+            }
+
+            if path == "/api/direct-entry/worker-profiles/\(workerId1)" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "profile": {
+                        "worker_id": "\(workerId1)",
+                        "worker_code": "NLD-2026-000101",
+                        "display_name": "Nguyễn Văn Server",
+                        "phone": "0900111222",
+                        "version": 3,
+                        "allowed_actions": { "can_intake_edit": true, "can_attach_project": true }
+                      }
+                    }
+                    """
+                )
+            }
+
+            if path.hasPrefix("/api/direct-entry/worker-profiles/") && path.hasSuffix("/projects") && method == "POST" {
+                let isWorker2 = path.contains(workerId2)
+                if attachMode == "timeout_once" && !attachTimeoutFired {
+                    attachTimeoutFired = true
+                    throw URLError(.timedOut)
+                }
+                if attachMode == "duplicate_episode" || (attachMode == "partial_fail_w2" && isWorker2) {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 409,
+                        json: #"{"ok":false,"error":{"code":"WORKER_DUPLICATE_EPISODE","message":"NLĐ đã có hồ sơ đang làm tại dự án này"}}"#
+                    )
+                }
+                if attachMode == "review_required" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 409,
+                        json: #"{"ok":false,"error":{"code":"WORKER_IDENTITY_REVIEW_REQUIRED","message":"Đang có cờ đối chiếu"}}"#
+                    )
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "worker_id": "\(isWorker2 ? workerId2 : workerId1)",
+                      "worker_code": "\(isWorker2 ? "NLD-2026-000102" : "NLD-2026-000101")",
+                      "entry_id": "\(entryId1)",
+                      "employee_code": "hrp-2026-000501",
+                      "submission_state": "SUBMITTED",
+                      "project_id": "proj-1",
+                      "first_work_date": "2026-12-08",
+                      "visible": true,
+                      "intake_confirmation_status": "PENDING"
+                    }
+                    """
+                )
+            }
+
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "phase4.step12")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        let service = DirectEntryService(httpClient: ctx.client)
+
+        // 0. Verify `GET /api/direct-entry/session` parses `can_manage_worker_review_holds` (true & false)
+        sessionCanManageHolds = true
+        let sessionResTrue = await service.fetchDirectEntrySession()
+        guard case .success(let sessTrue, _) = sessionResTrue else {
+            XCTFail("Expected fetchDirectEntrySession to succeed")
+            return
+        }
+        XCTAssertTrue(sessTrue.canManageWorkerReviewHolds)
+
+        let baseUser = MiniBiUser(
+            id: "u-p4-flow",
+            username: "pm.p4",
+            fullName: "Quản lý P4",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["managed", "recruited"]
+        )
+        let syncedTrue = await ctx.repository.syncDirectEntrySession(for: baseUser)
+        XCTAssertTrue(syncedTrue.canManageWorkerReviewHolds)
+
+        sessionCanManageHolds = false
+        let syncedFalse = await ctx.repository.syncDirectEntrySession(for: baseUser)
+        XCTAssertFalse(syncedFalse.canManageWorkerReviewHolds)
+
+        // Configure ViewModel catalog & authenticated user
+        vm.currentUser = syncedFalse
+        vm.isAuthenticated = true
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Alpha")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: recruiterUuid, displayName: "NVTD Một", providerType: "hrp")],
+            catalogCollaborators: [DirectEntryCatalogCollaborator(collaboratorId: "ctv_hoa", displayName: "Chị Hoa CTV", active: true)],
+            supportsCollaborators: true,
+            catalogLaborTypes: [DirectEntryCatalogLaborType(laborTypeKey: "SEASONAL", displayName: "Thời vụ", sortOrder: 10)]
+        )
+
+        // 1. Step 1 POST contract: flat scalars, gender "Khác" -> "OTHER", ISO dates, Header-only Idempotency-Key, NO Authorization / X-Client-Platform
+        MockURLProtocol.resetRecordedUrls()
+        createMode = "created"
+        let directCreateRes = await service.createWorkerProfile(
+            nationalId: "001234567890",
+            displayName: "Nguyễn Văn Khác",
+            dateOfBirth: "15/08/1995",
+            gender: "Khác",
+            phone: "0912345678",
+            address: "Hà Nội",
+            nationalIdIssuedAt: "20/10/2021",
+            nationalIdIssuedPlace: "Cục CS QLHC",
+            idempotencyKey: "idem-step1-fixed-001"
+        )
+        guard case .success(let createdRes, let createStatus) = directCreateRes else {
+            XCTFail("Expected Step 1 createWorkerProfile to succeed")
+            return
+        }
+        XCTAssertEqual(createStatus, 201)
+        XCTAssertEqual(createdRes.outcome, "CREATED")
+        XCTAssertTrue(createdRes.created)
+
+        let step1Req = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.url.hasSuffix("/api/direct-entry/worker-profiles") && $0.method == "POST" }))
+        XCTAssertEqual(Self.headerValue(step1Req.headers, name: "Idempotency-Key"), "idem-step1-fixed-001")
+        XCTAssertNil(Self.headerValue(step1Req.headers, name: "Authorization"), "Must use cookie auth ONLY, never Authorization: Bearer")
+        XCTAssertNil(Self.headerValue(step1Req.headers, name: "X-Client-Platform"), "Must NEVER send X-Client-Platform header")
+        let step1Body = try XCTUnwrap(Self.parseJsonDictionary(step1Req.bodyString))
+        XCTAssertEqual(step1Body["national_id"] as? String, "001234567890")
+        XCTAssertEqual(step1Body["display_name"] as? String, "Nguyễn Văn Khác")
+        XCTAssertEqual(step1Body["date_of_birth"] as? String, "1995-08-15")
+        XCTAssertEqual(step1Body["gender"] as? String, "OTHER")
+        XCTAssertEqual(step1Body["national_id_issued_at"] as? String, "2021-10-20")
+        XCTAssertEqual(step1Body["national_id_issued_place"] as? String, "Cục CS QLHC")
+        XCTAssertNil(step1Body["idempotency_key"], "Idempotency-Key must NEVER appear in JSON body")
+        XCTAssertNil(step1Body["Idempotency-Key"], "Idempotency-Key must NEVER appear in JSON body")
+
+        // 2. 2-device concurrent create returning `200 EXISTING_PROFILE` succeeds and advances cleanly to Step 2
+        MockURLProtocol.resetRecordedUrls()
+        createMode = "existing_2device"
+        attachMode = "ok"
+        let row2DevId = try XCTUnwrap(vm.newWorkerDraftRows.first?.rowId)
+        vm.updateNewWorkerDraftRow(rowId: row2DevId) { row in
+            row.lookupStatus = .notFound
+            row.soCccd = "001234567890"
+            row.hoTen = "Nguyễn Văn Hai Máy"
+            row.gioiTinh = "Khác"
+            row.ngaySinh = "15/08/1995"
+            row.projectId = "proj-1"
+            row.duAn = "Dự án Alpha"
+            row.switchSourceMode(to: .ctv)
+            row.recruiterId = recruiterUuid
+            row.nguoiTuyen = "NVTD Một"
+            row.collaboratorId = "ctv_hoa"
+            row.collaboratorDisplayName = "Chị Hoa CTV"
+            row.ngayVaoLam = "08/12/2026"
+            row.trangThai = "Đang làm"
+            row.soTaiKhoan = ""
+            row.nganHang = ""
+            row.bankAccountHolder = ""
+        }
+        await vm.submitNewWorkerDraftBatch()
+        let createReqs2Dev = MockURLProtocol.recordedRequests().filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles") && $0.method == "POST" }
+        let attachReqs2Dev = MockURLProtocol.recordedRequests().filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles/\(workerId1)/projects") && $0.method == "POST" }
+        XCTAssertEqual(createReqs2Dev.count, 1)
+        XCTAssertEqual(attachReqs2Dev.count, 1, "200 EXISTING_PROFILE on Step 1 MUST advance cleanly to Step 2 attach")
+        XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("batch-commit") }))
+
+        // Inspect Step 2 payload contract (flat employment_status, omitted payment, separate recruiter_id + collaborator_id + provider_type="ctv", NO stage IDs)
+        let attachReq = try XCTUnwrap(attachReqs2Dev.first)
+        XCTAssertNotNil(Self.headerValue(attachReq.headers, name: "Idempotency-Key"))
+        XCTAssertNil(Self.headerValue(attachReq.headers, name: "Authorization"))
+        XCTAssertNil(Self.headerValue(attachReq.headers, name: "X-Client-Platform"))
+        let attachBody = try XCTUnwrap(Self.parseJsonDictionary(attachReq.bodyString))
+        XCTAssertEqual(attachBody["employment_status"] as? String, "ON")
+        XCTAssertEqual(attachBody["provider_type"] as? String, "ctv")
+        XCTAssertEqual(attachBody["recruiter_id"] as? String, recruiterUuid)
+        XCTAssertEqual(attachBody["collaborator_id"] as? String, "ctv_hoa")
+        XCTAssertNil(attachBody["portrait_stage_id"])
+        XCTAssertNil(attachBody["document_stage_ids"])
+        XCTAssertNil(attachBody["idempotency_key"])
+        let payObj = try XCTUnwrap(attachBody["payment"] as? [String: Any])
+        XCTAssertEqual(payObj["state"] as? String, "omitted")
+        XCTAssertEqual(Set(payObj.keys), ["state"], "payment with state != 'provided' MUST omit all bank fields")
+
+        // Also verify `payment` with only `bank_id` (empty account/name/holder) downgrades to `omitted`
+        MockURLProtocol.resetRecordedUrls()
+        _ = await service.attachWorkerProfileToProject(
+            workerId: workerId1,
+            projectId: "proj-1",
+            firstWorkDate: "08/12/2026",
+            recruiterId: recruiterUuid,
+            laborType: "SEASONAL",
+            providerType: "hrp",
+            employmentStatus: "UNCONFIRMED",
+            payment: WorkerAttachPaymentInput(state: "provided", accountNumber: nil, bankId: "TCB", bankName: nil, accountHolderName: nil),
+            idempotencyKey: "idem-bankonly-1"
+        )
+        let bankOnlyReq = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.url.hasSuffix("/projects") }))
+        let bankOnlyBody = try XCTUnwrap(Self.parseJsonDictionary(bankOnlyReq.bodyString))
+        let bankOnlyPay = try XCTUnwrap(bankOnlyBody["payment"] as? [String: Any])
+        XCTAssertEqual(bankOnlyPay["state"] as? String, "omitted")
+        XCTAssertEqual(Set(bankOnlyPay.keys), ["state"])
+
+        // 3. Step 1b PATCH: omits `national_id`, handles 403 WORKER_CCCD_IMMUTABLE_IN_INTAKE & 409 VERSION_CONFLICT preserving unsaved edits
+        MockURLProtocol.resetRecordedUrls()
+        patchMode = "cccd_immutable"
+        let patchWithNid = await service.patchWorkerProfile(
+            workerId: workerId1,
+            expectedVersion: 2,
+            patch: ["national_id": "099999999999", "phone": "0977666555"],
+            idempotencyKey: "idem-patch-1"
+        )
+        if case .success = patchWithNid { XCTFail("Expected 403 WORKER_CCCD_IMMUTABLE_IN_INTAKE failure") }
+        let rawPatchReq = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.method == "PATCH" }))
+        let rawPatchBody = try XCTUnwrap(Self.parseJsonDictionary(rawPatchReq.bodyString))
+        XCTAssertEqual(rawPatchBody["expected_version"] as? Int, 2)
+        let innerPatch = try XCTUnwrap(rawPatchBody["patch"] as? [String: Any])
+        XCTAssertNil(innerPatch["national_id"], "Step 1b PATCH MUST strictly omit national_id")
+        XCTAssertEqual(innerPatch["phone"] as? String, "0977666555")
+
+        // ViewModel Step 1b: 403 & 409 VERSION_CONFLICT version refresh preserving unsaved edited fields
+        let editRowId = try XCTUnwrap(vm.newWorkerDraftRows.first?.rowId)
+        vm.updateNewWorkerDraftRow(rowId: editRowId) { row in
+            row.soCccd = "001234567890"
+            row.workerId = workerId1
+            row.workerCode = "NLD-2026-000101"
+            row.profileVersion = 2
+            row.lookupStatus = .existing
+            row.hoTen = "Nguyễn Văn Khác"
+            row.sdt = "0912345678"
+            row.lookupProfile = WorkerProfileSummary(
+                workerId: workerId1,
+                workerCode: "NLD-2026-000101",
+                displayName: "Nguyễn Văn Khác",
+                phone: "0912345678",
+                version: 2
+            )
+        }
+        let unsavedInput = WorkerProfilePersonalEditInput(
+            displayName: "Nguyễn Văn Khác",
+            phone: "0988777666"
+        )
+        patchMode = "cccd_immutable"
+        let ok403 = await vm.patchIntakeWorkerProfile(rowId: editRowId, input: unsavedInput)
+        XCTAssertFalse(ok403)
+        XCTAssertNotNil(vm.intakeProfileEditError)
+
+        patchMode = "version_conflict"
+        let ok409 = await vm.patchIntakeWorkerProfile(rowId: editRowId, input: unsavedInput)
+        XCTAssertFalse(ok409)
+        XCTAssertEqual(vm.newWorkerDraftRows[0].profileVersion, 3, "409 VERSION_CONFLICT MUST refresh version to v3")
+        XCTAssertNotNil(vm.intakeProfileEditConflictBanner)
+        XCTAssertEqual(unsavedInput.phone, "0988777666", "Unsaved user edits must remain intact for retry")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].sdt, "0912345678", "Draft row must not clobber user state during conflict refresh")
+        XCTAssertNil(vm.newWorkerDraftRows[0].patchIdempotencyKey, "409 clears stale patch key so resubmit sends fresh key")
+
+        // 4. Sticky Idempotency-Key: timeout retry reuses EXACT same key; editing payload rotates key; DirectEntryDraftStore persists Phase 4 fields
+        MockURLProtocol.resetRecordedUrls()
+        createMode = "timeout_once"
+        createTimeoutFired = false
+        attachMode = "timeout_once"
+        attachTimeoutFired = false
+
+        let stickyRow = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "Lê Văn Bền",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            noiCapCccd: "Cục CS QLHC",
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            lookupStatus: .notFound
+        )
+        vm.newWorkerDraftRows = [stickyRow]
+
+        // Attempt 1: Step 1 times out -> row stays in draft with sticky createIdempotencyKey
+        await vm.submitNewWorkerDraftBatch()
+        let firstCreateKey = try XCTUnwrap(vm.newWorkerDraftRows.first?.createIdempotencyKey)
+        // Persist & rehydrate via DirectEntryDraftStore (including `.loading` -> `.idle` reset and legacy JSON decode)
+        var persistRow = vm.newWorkerDraftRows[0]
+        persistRow.workerId = nil
+        persistRow.workerCode = "NLD-PERSIST"
+        persistRow.profileVersion = 2
+        persistRow.patchIdempotencyKey = "patch-persist-1"
+        persistRow.attachIdempotencyKey = "attach-persist-1"
+        persistRow.lookupStatus = .loading
+        DirectEntryDraftStore.save([persistRow], forUserId: "u-p4-flow", defaults: ctx.testDefaults)
+        let restoredRows = DirectEntryDraftStore.load(forUserId: "u-p4-flow", defaults: ctx.testDefaults)
+        XCTAssertEqual(restoredRows.count, 1)
+        XCTAssertEqual(restoredRows[0].createIdempotencyKey, firstCreateKey)
+        XCTAssertEqual(restoredRows[0].patchIdempotencyKey, "patch-persist-1")
+        XCTAssertEqual(restoredRows[0].attachIdempotencyKey, "attach-persist-1")
+        XCTAssertEqual(restoredRows[0].workerCode, "NLD-PERSIST")
+        XCTAssertEqual(restoredRows[0].profileVersion, 2)
+        XCTAssertEqual(restoredRows[0].noiCapCccd, "Cục CS QLHC")
+        XCTAssertEqual(restoredRows[0].lookupStatus, .idle, ".loading MUST reset to .idle on decode")
+
+        // Backwards-compatible legacy NewWorkerEntryDraft JSON (missing all Phase 4 keys)
+        let legacyJson = #"{"rowId":"legacy-r1","projectId":"proj-1","duAn":"Dự án A","providerType":"hrp","recruiterId":"rec-1","nguoiTuyen":"NV1","laborTypeKey":"SEASONAL","nganhNghe":"Thời vụ","ngayVaoLam":"01/12/2026","trangThai":"Đang làm","soCccd":"001234567890","hoTen":"Hồ Sơ Cũ","gioiTinh":"Nam","sdt":"","queQuan":"","ngaySinh":"","ngayCap":"","soTaiKhoan":"","bankAccountHolder":"","nganHang":"","ghiChu":"","quanLy":"","contractFiles":[]}"#
+        let decodedLegacy = try JSONDecoder().decode(NewWorkerEntryDraft.self, from: Data(legacyJson.utf8))
+        XCTAssertEqual(decodedLegacy.rowId, "legacy-r1")
+        XCTAssertEqual(decodedLegacy.lookupStatus, .idle)
+        XCTAssertNil(decodedLegacy.workerId)
+        XCTAssertEqual(decodedLegacy.noiCapCccd, "")
+
+        // Attempt 2 (same payload): Step 1 retries with EXACT same Idempotency-Key, succeeds, then Step 2 times out
+        await vm.submitNewWorkerDraftBatch()
+        let createReqsSticky = MockURLProtocol.recordedRequests().filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles") && $0.method == "POST" }
+        XCTAssertEqual(createReqsSticky.count, 2)
+        XCTAssertEqual(
+            Self.headerValue(createReqsSticky[0].headers, name: "Idempotency-Key"),
+            Self.headerValue(createReqsSticky[1].headers, name: "Idempotency-Key"),
+            "Timeout retry MUST reuse exact same Step 1 Idempotency-Key"
+        )
+        let firstAttachKey = try XCTUnwrap(vm.newWorkerDraftRows.first?.attachIdempotencyKey)
+
+        // Edit payload before retrying Step 2 -> MUST rotate attach Idempotency-Key
+        vm.updateNewWorkerDraftRow(rowId: stickyRow.rowId) { row in
+            row.ghiChu = "Ghi chú đã thay đổi payload"
+        }
+        attachMode = "ok"
+        await vm.submitNewWorkerDraftBatch()
+        let attachReqsSticky = MockURLProtocol.recordedRequests().filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles/\(workerId1)/projects") && $0.method == "POST" }
+        XCTAssertEqual(attachReqsSticky.count, 2)
+        XCTAssertEqual(Self.headerValue(attachReqsSticky[0].headers, name: "Idempotency-Key"), firstAttachKey)
+        XCTAssertNotEqual(
+            Self.headerValue(attachReqsSticky[0].headers, name: "Idempotency-Key"),
+            Self.headerValue(attachReqsSticky[1].headers, name: "Idempotency-Key"),
+            "Editing payload MUST rotate Idempotency-Key"
+        )
+
+        // 5. Conflict matrix: 409 WORKER_IDENTITY_REVIEW_REQUIRED role-aware guidance
+        MockURLProtocol.resetRecordedUrls()
+        createMode = "created"
+        attachMode = "review_required"
+        let holdRow = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "Phạm Văn Hold",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            workerId: workerId1,
+            lookupStatus: .existing
+        )
+        vm.newWorkerDraftRows = [holdRow]
+        vm.currentUser?.canManageWorkerReviewHolds = false
+        await vm.submitNewWorkerDraftBatch()
+        XCTAssertEqual(vm.newWorkerDraftRows[0].lookupStatus, .needsReconciliation)
+        XCTAssertTrue((vm.directEntryRowErrors[holdRow.rowId] ?? "").contains("Liên hệ Admin/Quản lý"))
+
+        vm.currentUser?.canManageWorkerReviewHolds = true
+        vm.updateNewWorkerDraftRow(rowId: holdRow.rowId) { $0.lookupStatus = .existing }
+        await vm.submitNewWorkerDraftBatch()
+        XCTAssertEqual(vm.newWorkerDraftRows[0].lookupStatus, .needsReconciliation)
+        XCTAssertTrue((vm.directEntryRowErrors[holdRow.rowId] ?? "").contains("Web BI"))
+
+        // 6. Multi-row sequential submit: partial failure removes succeeded row 1, keeps failed row 2, NEVER calls /batch-commit
+        MockURLProtocol.resetRecordedUrls()
+        createMode = "created"
+        attachMode = "partial_fail_w2"
+        let multiRow1 = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "NLĐ Thành Công",
+            soCccd: "001234567891",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            lookupStatus: .notFound
+        )
+        let multiRow2 = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "NLĐ Trùng Đợt",
+            soCccd: "001234567892",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            lookupStatus: .notFound
+        )
+        vm.newWorkerDraftRows = [multiRow1, multiRow2]
+        await vm.submitNewWorkerDraftBatch()
+
+        XCTAssertEqual(vm.newWorkerDraftRows.count, 1, "Succeeded row 1 MUST be removed; failed row 2 MUST stay in draft")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].rowId, multiRow2.rowId)
+        XCTAssertNotNil(vm.directEntryRowErrors[multiRow2.rowId])
+        XCTAssertTrue(vm.bannerIsError)
+        XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("batch-commit") }), "Phase 4 MUST NEVER call /batch-commit")
+    }
+
+    @MainActor
+    func testPhase4ZeroCccdInUrlSmartSearchEmployeeCodeRegexAdditiveModelsAndPrivilegedEdit() async throws {
+        DirectEntryService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            DirectEntryService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let workerUuid12 = "33333333-3333-4333-8333-000000000012"
+        let workerUuid9 = "33333333-3333-4333-8333-000000000009"
+
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let path = url.path
+            let method = req.httpMethod ?? "GET"
+
+            if path == "/api/direct-entry/worker-profiles/search" && method == "POST" {
+                let bodyObj = Self.parseJsonDictionary(String(data: req.httpBody ?? Data(), encoding: .utf8) ?? "") ?? [:]
+                let q = bodyObj["query"] as? String ?? ""
+                let wid = q == "123456789" ? workerUuid9 : workerUuid12
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "items": [
+                        {
+                          "worker_id": "\(wid)",
+                          "worker_code": "NLD-2026-000123",
+                          "display_name": "Nguyễn Văn Định Danh",
+                          "matched_via": "NATIONAL_ID"
+                        }
+                      ],
+                      "total": 1,
+                      "page_size": 20,
+                      "offset": 0
+                    }
+                    """
+                )
+            }
+
+            if path == "/api/direct-entry/workers" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "items": [
+                        {
+                          "entry_id": "ent-p4-1",
+                          "employee_code": "hrp-2026-000123",
+                          "worker_id": "\(workerUuid12)",
+                          "worker_code": "NLD-2026-000123",
+                          "worker_profile_version": 3,
+                          "display_name": "Nguyễn Văn Định Danh",
+                          "employment_status": "ON",
+                          "intake_confirmation_status": "PENDING",
+                          "intake_confirmed_at": null,
+                          "transfer_source_entry_id": "ent-src-0",
+                          "inherited_from_entry_id": "ent-orig-0"
+                        }
+                      ],
+                      "total": 1,
+                      "has_more": false
+                    }
+                    """
+                )
+            }
+
+            if path == "/api/direct-entry/worker-profiles/\(workerUuid12)" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "profile": {
+                        "worker_id": "\(workerUuid12)",
+                        "worker_code": "NLD-2026-000123",
+                        "display_name": "Nguyễn Văn Định Danh",
+                        "national_id": "001234567890",
+                        "phone": "0911222333",
+                        "version": 3,
+                        "cccd_locked": false,
+                        "allowed_actions": {
+                          "can_intake_edit": false,
+                          "can_privileged_edit": true,
+                          "can_privileged_edit_cccd": true,
+                          "can_attach_project": true
+                        },
+                        "episodes": [
+                          {
+                            "entry_id": "ent-p4-1",
+                            "employee_code": "hrp-2026-000123",
+                            "project_id": "proj-1",
+                            "project_name": "Dự án Alpha",
+                            "first_work_date": "2026-12-01",
+                            "employment_status": "ON"
+                          }
+                        ],
+                        "revisions": [
+                          {
+                            "revision_id": "rev-1",
+                            "version": 2,
+                            "source_flow": "PRIVILEGED_EDIT",
+                            "actor_display_name": "Admin HRP",
+                            "changed_fields": ["phone"],
+                            "before_snapshot": { "phone": "0900000000" },
+                            "after_snapshot": { "phone": "0911222333" },
+                            "reason_note": "Cập nhật SĐT theo xác nhận của NLĐ",
+                            "created_at": "2026-12-07T09:30:00Z"
+                          }
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+
+            if path == "/api/direct-entry/worker-profiles/\(workerUuid12)/privileged-edit" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "worker_id": "\(workerUuid12)",
+                      "version": 4,
+                      "changed_fields": ["phone"],
+                      "synced_entry_count": 2,
+                      "profile": {
+                        "worker_id": "\(workerUuid12)",
+                        "worker_code": "NLD-2026-000123",
+                        "display_name": "Nguyễn Văn Định Danh",
+                        "phone": "0988999000",
+                        "version": 4
+                      }
+                    }
+                    """
+                )
+            }
+
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "phase4.search")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-p4-search",
+            username: "admin.search",
+            fullName: "Admin Tìm Kiếm",
+            permissions: ["entry_read"],
+            allowedWorkerTabs: ["all"]
+        )
+        vm.isAuthenticated = true
+        vm.selectedWorkerScope = "all"
+
+        // 1. 12-digit CCCD search -> POST /worker-profiles/search + GET /workers?worker_id=<uuid> with ZERO CCCD in any URL
+        MockURLProtocol.resetRecordedUrls()
+        vm.workerSearchQuery = "001234567890"
+        await vm.loadWorkers(resetPage: true, force: true)
+        let urls12 = MockURLProtocol.recordedUrls()
+        XCTAssertTrue(urls12.contains(where: { $0.contains("/api/direct-entry/worker-profiles/search") }))
+        XCTAssertTrue(urls12.contains(where: { $0.contains("/api/direct-entry/workers") && $0.contains("worker_id=\(workerUuid12)") }))
+        XCTAssertFalse(urls12.contains(where: { $0.contains("001234567890") }), "ZERO recorded URLs may contain raw 12-digit CCCD")
+
+        // 2. 9-digit CMND search -> POST /worker-profiles/search + GET /workers?worker_id=<uuid> with ZERO CMND in any URL
+        MockURLProtocol.resetRecordedUrls()
+        vm.workerSearchQuery = "123456789"
+        await vm.loadWorkers(resetPage: true, force: true)
+        let urls9 = MockURLProtocol.recordedUrls()
+        XCTAssertTrue(urls9.contains(where: { $0.contains("/api/direct-entry/worker-profiles/search") }))
+        XCTAssertTrue(urls9.contains(where: { $0.contains("/api/direct-entry/workers") && $0.contains("worker_id=\(workerUuid9)") }))
+        XCTAssertFalse(urls9.contains(where: { $0.contains("123456789") }), "ZERO recorded URLs may contain raw 9-digit CMND")
+
+        // 3. Text, NLD-, and hrp- searches -> go directly to GET /workers?search= (NEVER /worker-profiles/search)
+        for query in ["Nguyễn Văn A", "NLD-2026-000123", "hrp-2026-000123"] {
+            MockURLProtocol.resetRecordedUrls()
+            vm.workerSearchQuery = query
+            await vm.loadWorkers(resetPage: true, force: true)
+            let qUrls = MockURLProtocol.recordedUrls()
+            XCTAssertFalse(qUrls.contains(where: { $0.contains("/api/direct-entry/worker-profiles/search") }), "Query '\(query)' must NOT call /worker-profiles/search")
+            XCTAssertTrue(qUrls.contains(where: { $0.contains("/api/direct-entry/workers") && $0.contains("search=") }))
+        }
+
+        // 4. `hrp-2026-000123` regex validation (accepts 4-digit prefix + 6-digit seq; rejects malformed)
+        let baselineEntry = WorkerEntryDetail(
+            entryId: "ent-regex-1",
+            projectId: "proj-1",
+            firstWorkDate: "2026-12-01",
+            employeeCode: "hrp-1126-000001",
+            recruiterId: "11111111-1111-4111-8111-111111111111",
+            laborType: "SEASONAL",
+            displayName: "Nguyễn Văn A"
+        )
+        var codeForm = DirectEntryService.buildDirectEditFormInput(from: baselineEntry)
+        codeForm.maNld = "hrp-2026-000123"
+        XCTAssertNil(DirectEntryService.validateDirectEditFormFields(baseline: baselineEntry, input: codeForm)["employee_code"])
+        for invalidCode in ["hrp-26-000123", "NLD-2026-000123", "hrp-2026-123", "abc-2026-000123"] {
+            codeForm.maNld = invalidCode
+            XCTAssertNotNil(
+                DirectEntryService.validateDirectEditFormFields(baseline: baselineEntry, input: codeForm)["employee_code"],
+                "Malformed employee code '\(invalidCode)' must be rejected"
+            )
+        }
+
+        // 5. Additive WorkerItem & WorkerEntryDetail fields + separate ON+PENDING / ON+CONFIRMED / OFF gray / UNCONFIRMED badges
+        let parsedWorker = MiniBiRepository.parseWorkerItem([
+            "entry_id": "ent-p4-1",
+            "employee_code": "hrp-2026-000123",
+            "worker_id": workerUuid12,
+            "worker_code": "NLD-2026-000123",
+            "worker_profile_version": 3,
+            "display_name": "Nguyễn Văn Định Danh",
+            "employment_status": "UNCONFIRMED",
+            "intake_confirmation_status": "PENDING",
+            "intake_confirmed_at": "2026-12-08T01:00:00Z",
+            "transfer_source_entry_id": "ent-src-0",
+            "inherited_from_entry_id": "ent-orig-0"
+        ])
+        XCTAssertEqual(parsedWorker.workerId, workerUuid12)
+        XCTAssertEqual(parsedWorker.workerCode, "NLD-2026-000123")
+        XCTAssertEqual(parsedWorker.workerProfileVersion, 3)
+        XCTAssertEqual(parsedWorker.intakeConfirmationStatus, "PENDING")
+        XCTAssertEqual(parsedWorker.intakeConfirmedAt, "2026-12-08T01:00:00Z")
+        XCTAssertEqual(parsedWorker.transferSourceEntryId, "ent-src-0")
+        XCTAssertEqual(parsedWorker.inheritedFromEntryId, "ent-orig-0")
+        XCTAssertEqual(parsedWorker.trangThai, "Đang chờ việc")
+        XCTAssertTrue(parsedWorker.isPendingIntakeConfirmation)
+
+        let parsedDetail = DirectEntryService.parseWorkerEntryDetail([
+            "entry": [
+                "entry_id": "ent-p4-1",
+                "employee_code": "hrp-2026-000123",
+                "worker_id": workerUuid12,
+                "worker_code": "NLD-2026-000123",
+                "worker_profile_version": 3,
+                "employment_status": "UNCONFIRMED",
+                "intake_confirmation_status": "CONFIRMED",
+                "intake_confirmed_at": "2026-12-08T02:00:00Z",
+                "transfer_source_entry_id": "ent-src-0",
+                "inherited_from_entry_id": "ent-orig-0",
+                "documents": [
+                    ["doc_type": "CCCD_FRONT", "has_file": true, "inherited_from_entry_id": "ent-orig-0"]
+                ]
+            ]
+        ])
+        XCTAssertEqual(parsedDetail.workerId, workerUuid12)
+        XCTAssertEqual(parsedDetail.workerCode, "NLD-2026-000123")
+        XCTAssertEqual(parsedDetail.workerProfileVersion, 3)
+        XCTAssertEqual(parsedDetail.intakeConfirmationStatus, "CONFIRMED")
+        XCTAssertEqual(parsedDetail.intakeConfirmedAt, "2026-12-08T02:00:00Z")
+        XCTAssertEqual(parsedDetail.transferSourceEntryId, "ent-src-0")
+        XCTAssertEqual(parsedDetail.inheritedFromEntryId, "ent-orig-0")
+        XCTAssertEqual(parsedDetail.trangThaiLabel, "Đang chờ việc")
+        XCTAssertEqual(parsedDetail.documents.first?.inheritedFromEntryId, "ent-orig-0")
+
+        // Badge styles: ON+PENDING vs ON+CONFIRMED separate; OFF gray; UNCONFIRMED "Đang chờ việc"
+        let onBadge = HrpWorkerStatusStyle.employment("ON")
+        let pendingBadge = try XCTUnwrap(HrpWorkerStatusStyle.confirmation("PENDING"))
+        let confirmedBadge = try XCTUnwrap(HrpWorkerStatusStyle.confirmation("CONFIRMED"))
+        let offBadge = HrpWorkerStatusStyle.employment("OFF")
+        let unconfirmedBadge = HrpWorkerStatusStyle.employment("UNCONFIRMED")
+        XCTAssertEqual(onBadge.label, "Đang làm")
+        XCTAssertEqual(pendingBadge.label, "Chờ xác nhận")
+        XCTAssertEqual(pendingBadge.textColor, SemanticColors.warningText)
+        XCTAssertEqual(confirmedBadge.label, "Đã xác nhận")
+        XCTAssertEqual(confirmedBadge.textColor, SemanticColors.successText)
+        XCTAssertEqual(offBadge.label, "Đã nghỉ")
+        XCTAssertEqual(offBadge.textColor, SemanticColors.textSecondary)
+        XCTAssertEqual(offBadge.backgroundColor, SemanticColors.surfaceMuted)
+        XCTAssertEqual(unconfirmedBadge.label, "Đang chờ việc")
+
+        // 6. Privileged edit requires non-empty `reason` + parses `revisions[]` from GET /worker-profiles/{id}?include_revisions=true
+        await vm.loadWorkerProfileDetail(workerId: workerUuid12, includeRevisions: true)
+        let loadedProfile = try XCTUnwrap(vm.selectedWorkerProfileDetail)
+        XCTAssertEqual(loadedProfile.version, 3)
+        XCTAssertEqual(loadedProfile.revisions?.count, 1)
+        XCTAssertEqual(loadedProfile.revisions?.first?.version, 2)
+        XCTAssertEqual(loadedProfile.revisions?.first?.sourceFlow, "PRIVILEGED_EDIT")
+        XCTAssertEqual(loadedProfile.revisions?.first?.reasonNote, "Cập nhật SĐT theo xác nhận của NLĐ")
+        XCTAssertEqual(loadedProfile.revisions?.first?.changedFields, ["phone"])
+        XCTAssertEqual(loadedProfile.revisions?.first?.beforeSnapshot["phone"], "0900000000")
+        XCTAssertEqual(loadedProfile.revisions?.first?.afterSnapshot["phone"], "0911222333")
+
+        MockURLProtocol.resetRecordedUrls()
+        let emptyReasonInput = WorkerProfilePrivilegedEditInput(
+            displayName: loadedProfile.displayName,
+            nationalId: loadedProfile.nationalId ?? "",
+            phone: "0988999000",
+            reason: "   "
+        )
+        let okEmptyReason = await vm.submitPrivilegedWorkerProfileEdit(
+            workerId: workerUuid12,
+            expectedVersion: 3,
+            baseline: loadedProfile,
+            input: emptyReasonInput
+        )
+        XCTAssertFalse(okEmptyReason)
+        XCTAssertNotNil(vm.privilegedProfileEditError)
+        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty, "Empty reason MUST block privileged-edit before any network request")
+
+        var validReasonInput = emptyReasonInput
+        validReasonInput.reason = "Xác minh lại SĐT từ phiếu nhân sự"
+        let okValidReason = await vm.submitPrivilegedWorkerProfileEdit(
+            workerId: workerUuid12,
+            expectedVersion: 3,
+            baseline: loadedProfile,
+            input: validReasonInput
+        )
+        XCTAssertTrue(okValidReason)
+        let privReq = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.url.contains("/privileged-edit") }))
+        XCTAssertNotNil(Self.headerValue(privReq.headers, name: "Idempotency-Key"))
+        let privBody = try XCTUnwrap(Self.parseJsonDictionary(privReq.bodyString))
+        XCTAssertEqual(privBody["expected_version"] as? Int, 3)
+        XCTAssertEqual(privBody["reason"] as? String, "Xác minh lại SĐT từ phiếu nhân sự")
+    }
+
+    @MainActor
+    func testPhase4TransferNotificationsUuidDeepLinkAndPmBForbidden403() async throws {
+        DirectEntryService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            DirectEntryService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let notifUuid = "9f3e2d1c-4b5a-4c6d-8e7f-112233445566"
+        let srcEntryId = "src-entry-uuid-001"
+        let srcProjectId = "proj-source-alpha"
+        var directoryForbiddenForPmB = false
+
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let path = url.path
+            let method = req.httpMethod ?? "GET"
+
+            if path == "/api/direct-entry/worker-profiles/notifications" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "unread_count": 1,
+                      "items": [
+                        {
+                          "notification_id": "\(notifUuid)",
+                          "event_key": "TRANSFER_PENDING_SOURCE_OFF",
+                          "worker_id": "w-uuid-1",
+                          "worker_display_name": "Nguyễn Văn Điều Chuyển",
+                          "source_entry_id": "\(srcEntryId)",
+                          "source_project_id": "\(srcProjectId)",
+                          "source_project_name": "Dự án Nguồn Alpha",
+                          "target_entry_id": "tgt-entry-uuid-002",
+                          "target_project_id": "proj-target-beta",
+                          "action_summary": "NLĐ vừa được gắn sang dự án mới, vui lòng xác nhận trạng thái nghỉ tại dự án nguồn.",
+                          "deep_link_path": "/workers?entry_id=\(srcEntryId)",
+                          "channel_state": "IN_APP",
+                          "read_at": null,
+                          "resolved_at": null,
+                          "created_at": "2026-12-08T03:00:00Z"
+                        }
+                      ]
+                    }
+                    """
+                )
+            }
+
+            if path == "/api/direct-entry/worker-profiles/notifications" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"updated_count":1}"#)
+            }
+
+            if path == "/api/direct-entry/workers" && method == "GET" {
+                if directoryForbiddenForPmB {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 403,
+                        json: #"{"ok":false,"error":{"code":"WORKER_DIRECTORY_DENIED","message":"Bạn không có quyền truy cập hồ sơ thuộc dự án nguồn này"}}"#
+                    )
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "items": [
+                        {
+                          "entry_id": "\(srcEntryId)",
+                          "employee_code": "hrp-2026-000777",
+                          "display_name": "Nguyễn Văn Điều Chuyển",
+                          "project_id": "\(srcProjectId)",
+                          "project_display": "Dự án Nguồn Alpha",
+                          "employment_status": "ON"
+                        }
+                      ],
+                      "total": 1,
+                      "has_more": false
+                    }
+                    """
+                )
+            }
+
+            if path == "/api/direct-entry/entries/\(srcEntryId)" && method == "GET" {
+                if directoryForbiddenForPmB {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 403,
+                        json: #"{"ok":false,"error":{"code":"WORKER_DIRECTORY_DENIED","message":"Không có quyền xem chi tiết hồ sơ"}}"#
+                    )
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "entry": {
+                        "entry_id": "\(srcEntryId)",
+                        "employee_code": "hrp-2026-000777",
+                        "display_name": "Nguyễn Văn Điều Chuyển",
+                        "project_id": "\(srcProjectId)",
+                        "project_display": "Dự án Nguồn Alpha",
+                        "employment_status": "ON"
+                      }
+                    }
+                    """
+                )
+            }
+
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "phase4.notif")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-pm-a",
+            username: "pm.alpha",
+            fullName: "PM Alpha",
+            permissions: ["entry_read"],
+            allowedWorkerTabs: ["managed", "recruited"]
+        )
+        vm.isAuthenticated = true
+
+        // 1. Dead SSE stream is disabled (0 calls to /api/notifications/stream)
+        let notifSvc = NotificationService(httpClient: ctx.client)
+        notifSvc.startSseStream { _ in }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/notifications/stream") }))
+
+        // 2. Fetch transfer notifications -> exact UUID preserved
+        await vm.refreshTransferNotifications()
+        XCTAssertEqual(vm.transferNotifications.count, 1)
+        XCTAssertEqual(vm.unreadTransferNotificationCount, 1)
+        let item = try XCTUnwrap(vm.transferNotifications.first)
+        XCTAssertEqual(item.notificationId, notifUuid)
+        XCTAssertFalse(item.isRead)
+
+        // 3. PM_A taps notification -> POST exact 1-key {notification_id}, GET /workers?scope=managed&project_id&entry_id, GET /entries/<src_entry_id>
+        MockURLProtocol.resetRecordedUrls()
+        await vm.handleTransferNotificationTap(item)
+        let markReadReq = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.url.contains("/worker-profiles/notifications") && $0.method == "POST" }))
+        let markReadBody = try XCTUnwrap(Self.parseJsonDictionary(markReadReq.bodyString))
+        XCTAssertEqual(Set(markReadBody.keys), ["notification_id"])
+        XCTAssertEqual(markReadBody["notification_id"] as? String, notifUuid)
+
+        let deepLinkWorkersReq = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.url.contains("/api/direct-entry/workers") }))
+        XCTAssertTrue(deepLinkWorkersReq.url.contains("scope=managed"))
+        XCTAssertTrue(deepLinkWorkersReq.url.contains("project_id=\(srcProjectId)"))
+        XCTAssertTrue(deepLinkWorkersReq.url.contains("entry_id=\(srcEntryId)"))
+        XCTAssertTrue(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/direct-entry/entries/\(srcEntryId)") }))
+        XCTAssertEqual(vm.currentDestination, .workers)
+        XCTAssertEqual(vm.selectedWorkerDetail?.maNld, srcEntryId)
+        XCTAssertEqual(vm.unreadTransferNotificationCount, 0)
+
+        // 4. Mark-all-read sends exact 1-key { "mark_all": true }
+        MockURLProtocol.resetRecordedUrls()
+        await vm.markAllTransferNotificationsRead()
+        let markAllReq = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.url.contains("/worker-profiles/notifications") && $0.method == "POST" }))
+        let markAllBody = try XCTUnwrap(Self.parseJsonDictionary(markAllReq.bodyString))
+        XCTAssertEqual(Set(markAllBody.keys), ["mark_all"])
+        XCTAssertEqual(markAllBody["mark_all"] as? Bool, true)
+
+        // 5. PM_B receives 403 WORKER_DIRECTORY_DENIED -> clears stale selectedWorkerDetail & sets error banner
+        directoryForbiddenForPmB = true
+        vm.selectedWorkerDetail = WorkerItem(entryId: "stale-entry", maNld: "stale-entry", hoTen: "Hồ Sơ Cũ Không Được Lộ")
+        let unreadCopy = WorkerTransferNotificationItem(
+            notificationId: notifUuid,
+            workerId: "w-uuid-1",
+            workerDisplayName: "Nguyễn Văn Điều Chuyển",
+            sourceEntryId: srcEntryId,
+            sourceProjectId: srcProjectId,
+            sourceProjectName: "Dự án Nguồn Alpha",
+            readAt: nil
+        )
+        await vm.handleTransferNotificationTap(unreadCopy)
+        XCTAssertNil(vm.selectedWorkerDetail, "403 WORKER_DIRECTORY_DENIED MUST NOT expose stale worker detail")
+        XCTAssertNil(vm.activeTransferDeepLinkEntryId)
+        XCTAssertFalse((vm.transferDeepLinkErrorBanner ?? "").isEmpty)
+        XCTAssertTrue(vm.bannerIsError)
+    }
+
+    func testPhase4OverviewHiredInPeriodCountAndVietnamDateFormatting() throws {
+        // 1. Overview parser separates `kpi.hired_in_period_count` from `eligible_episode_total`
+        let payloadWithKpiHired: [String: Any] = [
+            "ok": true,
+            "data": [
+                "meta": [
+                    "as_of_date": "2026-12-08",
+                    "from_date": "2026-12-01",
+                    "to_date": "2026-12-08",
+                    "is_period_filtered": true,
+                    "audience_kind": "team",
+                    "granted_scopes": ["team"]
+                ],
+                "kpi": [
+                    "hired_in_period_count": 17,
+                    "eligible_episode_total": 65,
+                    "working_count": 50,
+                    "waiting_count": 5,
+                    "left_count": 10
+                ],
+                "hiring_pace": [
+                    "total_hired": 17
+                ]
+            ]
+        ]
+        let parsed = try XCTUnwrap(
+            WorkReportsAndReportingService.parseOverviewAggregationResponse(
+                payloadWithKpiHired,
+                startDate: "2026-12-01",
+                endDate: "2026-12-08"
+            )
+        )
+        XCTAssertEqual(parsed.snapshot.totalProfiles, 65)
+        XCTAssertEqual(parsed.snapshot.hiredInPeriodCount, 17)
+        XCTAssertEqual(parsed.snapshot.resolvedHiredInPeriodCount, 17)
+        XCTAssertEqual(parsed.legacyOverview.kpis.newCount, 17)
+
+        // Fallback to `totalProfiles` when both `hired_in_period_count` and `hiring_pace.total_hired` are absent
+        let snapshotNoHired = GeneralOverviewSnapshot(totalProfiles: 42, hiredInPeriodCount: nil)
+        XCTAssertEqual(snapshotNoHired.resolvedHiredInPeriodCount, 42)
+
+        // 2. `HrpDateFormatting` dd/MM/yyyy <-> YYYY-MM-DD in Asia/Ho_Chi_Minh with zero 1-day UTC shift
+        XCTAssertEqual(HrpDateFormatting.isoToDisplay("2026-12-08"), "08/12/2026")
+        XCTAssertEqual(HrpDateFormatting.isoToDisplay("", placeholder: "—"), "—")
+        XCTAssertEqual(HrpDateFormatting.displayToIso("08/12/2026"), "2026-12-08")
+        XCTAssertEqual(HrpDateFormatting.displayToIso("8/5/2026"), "2026-05-08")
+        XCTAssertEqual(HrpDateFormatting.displayToIso("2026-12-08"), "2026-12-08")
+
+        // Critical edge case: `2026-12-08T00:00:00+07:00` == `2026-12-07T17:00:00Z` (must stay 08/12/2026, NEVER 07/12/2026!)
+        XCTAssertEqual(HrpDateFormatting.isoToDisplay("2026-12-08T00:00:00+07:00"), "08/12/2026")
+        XCTAssertEqual(HrpDateFormatting.isoToDisplay("2026-12-07T17:05:00Z"), "08/12/2026")
+
+        let isoParser = ISO8601DateFormatter()
+        let vnMidnightDate = try XCTUnwrap(isoParser.date(from: "2026-12-08T00:05:00+07:00"))
+        XCTAssertEqual(HrpDateFormatting.dateToIso(vnMidnightDate), "2026-12-08", "00:05 +07:00 must NOT shift back to 2026-12-07 in UTC")
+        XCTAssertEqual(HrpDateFormatting.dateToDisplay(vnMidnightDate), "08/12/2026")
+    }
+
+    @MainActor
+    func testPhase4Html404ProductionFallbackAndPerBaseUrlCapabilityCacheIsolation() async throws {
+        DirectEntryService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            DirectEntryService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let html404Body = Data("<!doctype html><html><body><h1>404 Not Found</h1></body></html>".utf8)
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let host = (url.host ?? "").lowercased()
+            let path = url.path
+
+            // Production host `bi.hrpartner.vn` returns HTML 404 on all Phase 4 `/worker-profiles/*` routes
+            if host == "bi.hrpartner.vn" && path.hasPrefix("/api/direct-entry/worker-profiles") {
+                let resp = HTTPURLResponse(
+                    url: url,
+                    statusCode: 404,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "text/html; charset=utf-8"]
+                )!
+                return (resp, html404Body)
+            }
+
+            if host == "bi.hrpartner.vn" && path == "/api/direct-entry/check-duplicates" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"duplicates":[]}"#)
+            }
+
+            if host == "bi.hrpartner.vn" && path == "/api/direct-entry/batches/full-profile" {
+                return Self.makeJsonResponse(req, statusCode: 201, json: #"{"ok":true,"batch_id":888,"created_count":1,"entries":[]}"#)
+            }
+
+            if host == "bi.hrpartner.vn" && path == "/api/direct-entry/workers" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"items":[{"entry_id":"legacy-e1","employee_code":"hrp-2026-000888","display_name":"NLĐ Prod Legacy","employment_status":"ON"}],"total":1,"has_more":false}"#
+                )
+            }
+
+            // UAT host `bi.x-ai.click` supports Phase 4 `/worker-profiles/*`
+            if host == "bi.x-ai.click" && path == "/api/direct-entry/worker-profiles/lookup" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "status": "EXISTING_PROFILE",
+                      "national_id": "001234567890",
+                      "profile": {
+                        "worker_id": "uat-worker-uuid-1",
+                        "worker_code": "NLD-2026-000999",
+                        "display_name": "NLĐ UAT",
+                        "version": 1
+                      }
+                    }
+                    """
+                )
+            }
+
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let prodClient = makeMockHttpClientForHost("https://bi.hrpartner.vn")
+        let prodService = DirectEntryService(httpClient: prodClient)
+        let prodKeychain = KeychainStore(serviceName: "com.aistudio.minibi.prod404.\(UUID().uuidString)")
+        let prodRepo = MiniBiRepository(httpClient: prodClient, keychain: prodKeychain)
+        let suiteName = "com.aistudio.minibi.prod404.drafts.\(UUID().uuidString)"
+        let testDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+        let prodVm = MiniBiViewModel(
+            repository: prodRepo,
+            directEntryService: prodService,
+            workReportsService: WorkReportsAndReportingService(httpClient: prodClient),
+            notificationService: NotificationService(httpClient: prodClient),
+            draftStoreDefaults: testDefaults
+        )
+        prodVm.currentUser = MiniBiUser(
+            id: "u-prod-404",
+            username: "nv.prod",
+            fullName: "NV Prod",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["all"]
+        )
+        prodVm.isAuthenticated = true
+        prodVm.selectedWorkerScope = "all"
+        prodVm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Prod")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: "11111111-1111-4111-8111-111111111111", displayName: "NVTD Prod", providerType: "hrp")]
+        )
+
+        // 1. Lookup on `bi.hrpartner.vn` hits HTML 404 -> falls back cleanly (NEVER `.notFound` or `.networkError`)
+        let rowId = try XCTUnwrap(prodVm.newWorkerDraftRows.first?.rowId)
+        prodVm.updateNewWorkerDraftRow(rowId: rowId) { row in
+            row.projectId = "proj-1"
+            row.duAn = "Dự án Prod"
+            row.recruiterId = "11111111-1111-4111-8111-111111111111"
+            row.nguoiTuyen = "NVTD Prod"
+            row.soCccd = "001234567890"
+            row.hoTen = "Nguyễn Văn Legacy"
+            row.ngayVaoLam = "08/12/2026"
+        }
+        await prodVm.lookupDirectEntryDraftCccd(rowId: rowId, force: true)
+        XCTAssertTrue(prodService.isWorkerIdentityUnavailable)
+        XCTAssertTrue(prodVm.isWorkerIdentityLegacyFallback)
+        XCTAssertEqual(prodVm.newWorkerDraftRows[0].lookupStatus, .idle, "HTML 404 must NOT turn into .notFound or .networkError")
+        XCTAssertNil(prodVm.newWorkerDraftRows[0].lookupErrorMessage)
+
+        // 2. Submit falls back to legacy `POST /api/direct-entry/batches/full-profile` (`worker-profile/1.2`)
+        await prodVm.submitNewWorkerDraftBatch()
+        let fullProfileReq = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.url.contains("/api/direct-entry/batches/full-profile") }))
+        XCTAssertTrue(fullProfileReq.bodyString.contains("worker-profile/1.2"))
+
+        // 3. 12-digit search falls back cleanly to `GET /api/direct-entry/workers?search=001234567890`
+        MockURLProtocol.resetRecordedUrls()
+        prodVm.workerSearchQuery = "001234567890"
+        await prodVm.loadWorkers(resetPage: true, force: true)
+        XCTAssertTrue(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/direct-entry/workers") && $0.contains("search=001234567890") }))
+        XCTAssertEqual(prodVm.workers.first?.hoTen, "NLĐ Prod Legacy")
+
+        // 4. Transfer notifications hide silently with 0 error banner
+        prodVm.dismissBanner()
+        await prodVm.refreshTransferNotifications()
+        XCTAssertTrue(prodVm.transferNotifications.isEmpty)
+        XCTAssertEqual(prodVm.unreadTransferNotificationCount, 0)
+        XCTAssertNil(prodVm.bannerMessage)
+
+        // 5. Per-baseUrl cache isolation: `bi.x-ai.click` MUST remain unaffected by `bi.hrpartner.vn`'s cached 404!
+        let uatClient = makeMockHttpClientForHost("https://bi.x-ai.click")
+        let uatService = DirectEntryService(httpClient: uatClient)
+        XCTAssertFalse(uatService.isWorkerIdentityUnavailable, "Another baseUrl must NOT inherit bi.hrpartner.vn's 404 cache")
+        let uatLookup = await uatService.lookupWorkerProfile(nationalId: "001234567890")
+        guard case .success(let uatResult, _) = uatLookup else {
+            XCTFail("Expected bi.x-ai.click lookup to succeed independently of bi.hrpartner.vn 404 cache")
+            return
+        }
+        XCTAssertEqual(uatResult.status, .existing)
+        XCTAssertEqual(uatResult.profile?.workerCode, "NLD-2026-000999")
+        XCTAssertTrue(prodService.isWorkerIdentityUnavailable, "bi.hrpartner.vn remains cached unavailable")
+        XCTAssertFalse(uatService.isWorkerIdentityUnavailable, "bi.x-ai.click remains available")
     }
 }

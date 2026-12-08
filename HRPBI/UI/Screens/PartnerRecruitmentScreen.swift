@@ -45,7 +45,7 @@ struct PartnerRecruitmentScreen: View {
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
     @State private var selectedProjectId: String = ""
-    @State private var fromDate: Date = Calendar.current.date(byAdding: .month, value: -3, to: Date()) ?? Date()
+    @State private var fromDate: Date = HrpDateNavigatorBar.vietnamCalendar.date(byAdding: .month, value: -3, to: Date()) ?? Date()
     @State private var toDate: Date = Date()
 
     var body: some View {
@@ -86,8 +86,12 @@ struct PartnerRecruitmentScreen: View {
                 // ── Date range filter ──────────────────────────────
                 Section("Lọc thời gian") {
                     DatePicker("Từ ngày", selection: $fromDate, displayedComponents: .date)
+                        .environment(\.locale, Locale(identifier: "vi_VN"))
+                        .environment(\.calendar, HrpDateNavigatorBar.vietnamCalendar)
                         .onChange(of: fromDate) { _ in Task { await loadSummary() } }
                     DatePicker("Đến ngày", selection: $toDate, displayedComponents: .date)
+                        .environment(\.locale, Locale(identifier: "vi_VN"))
+                        .environment(\.calendar, HrpDateNavigatorBar.vietnamCalendar)
                         .onChange(of: toDate) { _ in Task { await loadSummary() } }
                 }
 
@@ -112,16 +116,20 @@ struct PartnerRecruitmentScreen: View {
                         }
                     }
 
+                    let onStyle = HrpWorkerStatusStyle.employment("ON")
+                    let offStyle = HrpWorkerStatusStyle.employment("OFF")
+                    let unconfirmedStyle = HrpWorkerStatusStyle.employment("UNCONFIRMED")
+
                     // Overview totals
                     Section("Tổng quan") {
                         HStack {
                             statBlock("Tổng NLĐ", value: s.totalWorkers, color: .primary)
                             Spacer()
-                            statBlock("Đang làm", value: s.onCount, color: .green)
+                            statBlock(onStyle.label, value: s.onCount, color: onStyle.textColor)
                             Spacer()
-                            statBlock("Đã nghỉ", value: s.offCount, color: SemanticColors.dangerText)
+                            statBlock(offStyle.label, value: s.offCount, color: offStyle.textColor)
                             Spacer()
-                            statBlock("Chưa xác nhận", value: s.unconfirmedCount, color: .orange)
+                            statBlock(unconfirmedStyle.label, value: s.unconfirmedCount, color: unconfirmedStyle.textColor)
                         }
                         .padding(.vertical, 4)
                     }
@@ -135,11 +143,11 @@ struct PartnerRecruitmentScreen: View {
                                     HStack(spacing: 12) {
                                         Label("\(bucket.total)", systemImage: "person.3")
                                         Label("\(bucket.on)", systemImage: "checkmark.circle")
-                                            .foregroundColor(.green)
+                                            .foregroundColor(onStyle.textColor)
                                         Label("\(bucket.off)", systemImage: "xmark.circle")
-                                            .foregroundColor(SemanticColors.dangerText)
+                                            .foregroundColor(offStyle.textColor)
                                         Label("\(bucket.unconfirmed)", systemImage: "questionmark.circle")
-                                            .foregroundColor(.orange)
+                                            .foregroundColor(unconfirmedStyle.textColor)
                                     }
                                     .font(.caption)
                                 }
@@ -153,11 +161,13 @@ struct PartnerRecruitmentScreen: View {
                         Section("Theo tháng") {
                             ForEach(s.byPeriod) { bucket in
                                 HStack {
-                                    Text(bucket.id).font(.subheadline)
+                                    Text(formatPeriodBucketDisplay(bucket.id))
+                                        .font(.subheadline)
+                                        .monospacedDigit()
                                     Spacer()
                                     Text("\(bucket.total) NLĐ").font(.caption.weight(.semibold))
                                     Text("·").foregroundColor(SemanticColors.textMuted)
-                                    Text("\(bucket.on)✓").foregroundColor(.green).font(.caption)
+                                    Text("\(bucket.on)✓").foregroundColor(onStyle.textColor).font(.caption)
                                 }
                             }
                         }
@@ -183,12 +193,22 @@ struct PartnerRecruitmentScreen: View {
         }
     }
 
+    private func formatPeriodBucketDisplay(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "—" }
+        let parts = trimmed.split(separator: "-")
+        if parts.count == 2, parts[0].count == 4, parts[1].count == 2 {
+            return "\(parts[1])/\(parts[0])"
+        }
+        return HrpDateFormatting.isoToDisplay(trimmed, placeholder: trimmed)
+    }
+
     private func loadSummary() async {
         isLoading = true
         errorMessage = nil
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withFullDate]
-        var path = "/api/partner/recruitment/summary?from_date=\(fmt.string(from: fromDate))&to_date=\(fmt.string(from: toDate))&group_by=month"
+        let fromIso = HrpDateFormatting.dateToIso(fromDate)
+        let toIso = HrpDateFormatting.dateToIso(toDate)
+        var path = "/api/partner/recruitment/summary?from_date=\(fromIso)&to_date=\(toIso)&group_by=month"
         if !selectedProjectId.isEmpty {
             path += "&project_id=\(selectedProjectId)"
         }

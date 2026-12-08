@@ -223,6 +223,16 @@ public struct DirectEntryNewWorkersScreen: View {
             DirectEntryBatchHistorySheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
         }
+        .sheet(isPresented: Binding(
+            get: { viewModel.intakeProfileEditRowId != nil },
+            set: { if !$0 { viewModel.closeIntakeProfileEdit() } }
+        )) {
+            if let editRowId = viewModel.intakeProfileEditRowId,
+               let editDraft = viewModel.newWorkerDraftRows.first(where: { $0.rowId == editRowId }) {
+                IntakeWorkerProfileEditSheet(viewModel: viewModel, draft: editDraft)
+                    .hrpSheetPresentation(detents: [.medium, .large])
+            }
+        }
         .alert("Phát hiện CCCD đã tồn tại trong hệ thống", isPresented: $viewModel.showDuplicateConfirmDialog) {
             Button("Huỷ kiểm tra", role: .cancel) {
                 viewModel.showDuplicateConfirmDialog = false
@@ -276,6 +286,10 @@ struct NewWorkerDraftRowCard: View {
         let showCtvSourceOption = options.supportsCollaborators
             || !options.catalogCollaborators.isEmpty
             || currentSourceMode == .ctv
+        let isLegacyMode = viewModel.isWorkerIdentityLegacyFallback
+        let showStep1PersonalForm = isLegacyMode || draft.lookupStatus == .notFound
+        let showStep2AttachForm = isLegacyMode || draft.lookupStatus == .existing || draft.lookupStatus == .notFound
+        let rowErrorMessage = viewModel.directEntryRowErrors[draft.rowId]
 
         VStack(alignment: .leading, spacing: 12) {
             // Card Header
@@ -284,7 +298,16 @@ struct NewWorkerDraftRowCard: View {
                     Text("Người lao động #\(index + 1)")
                         .font(.subheadline.weight(.bold))
                         .foregroundColor(theme.primary)
-                    if draft.isReadyForSubmit {
+                    if let workerCode = draft.workerCode, !workerCode.isEmpty {
+                        Text(workerCode)
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(SemanticColors.infoBg)
+                            .foregroundColor(SemanticColors.infoText)
+                            .clipShape(Capsule())
+                    }
+                    if draft.isReadyForSubmit && draft.lookupStatus != .needsReconciliation && draft.lookupStatus != .networkError {
                         Image(systemName: "checkmark.seal.fill")
                             .foregroundColor(SemanticColors.successText)
                             .font(.caption)
@@ -312,231 +335,9 @@ struct NewWorkerDraftRowCard: View {
                 }
             }
 
-            // 1. Dự án *
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Dự án *")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(SemanticColors.textSecondary)
-                Button {
-                    KeyboardDismissal.dismiss()
-                    showProjectSearchSheet = true
-                } label: {
-                    HStack {
-                        Text(draft.duAn.isEmpty ? "— Chọn Dự án —" : draft.duAn)
-                            .font(.caption)
-                            .foregroundColor(draft.duAn.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
-                            .lineLimit(1)
-                        Spacer()
-                        Image(systemName: "chevron.down")
-                            .font(.caption2)
-                            .foregroundColor(SemanticColors.textMuted)
-                    }
-                    .padding(10)
-                    .background(Color(hex: 0xF8FAFC))
-                    .cornerRadius(8)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-
-            // 2. Nguồn tuyển * & Người tuyển / Vendor *
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Nguồn tuyển *")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(SemanticColors.textSecondary)
-                    Menu {
-                        Button(WorkerSourceMode.hrpDirect.displayTitle) {
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
-                                row.switchSourceMode(to: .hrpDirect)
-                            }
-                        }
-                        Button(WorkerSourceMode.vendor.displayTitle) {
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
-                                row.switchSourceMode(to: .vendor)
-                            }
-                        }
-                        if showCtvSourceOption {
-                            Button(WorkerSourceMode.ctv.displayTitle) {
-                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
-                                    row.switchSourceMode(to: .ctv)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            Text(currentSourceMode.displayTitle)
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(SemanticColors.textPrimary)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "chevron.down")
-                                .font(.caption2)
-                                .foregroundColor(SemanticColors.textMuted)
-                        }
-                        .padding(10)
-                        .background(Color(hex: 0xF8FAFC))
-                        .cornerRadius(8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                        )
-                    }
-                }
-                .frame(width: 126)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(currentSourceMode == .vendor ? "Nhà cung cấp (Vendor) *" : (currentSourceMode == .ctv ? "Người tuyển (HRP) *" : "Người tuyển *"))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(SemanticColors.textSecondary)
-                    Button {
-                        KeyboardDismissal.dismiss()
-                        showRecruiterSearchSheet = true
-                    } label: {
-                        HStack {
-                            Text(draft.nguoiTuyen.isEmpty ? (currentSourceMode == .vendor ? "— Chọn Vendor —" : "— Chọn Người tuyển —") : draft.nguoiTuyen)
-                                .font(.caption)
-                                .foregroundColor(draft.nguoiTuyen.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "chevron.down")
-                                .font(.caption2)
-                                .foregroundColor(SemanticColors.textMuted)
-                        }
-                        .padding(10)
-                        .background(Color(hex: 0xF8FAFC))
-                        .cornerRadius(8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if currentSourceMode == .ctv {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Cộng tác viên (CTV) *")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(SemanticColors.textSecondary)
-                    Button {
-                        KeyboardDismissal.dismiss()
-                        showCollaboratorSearchSheet = true
-                    } label: {
-                        HStack {
-                            let collabText = draft.collaboratorDisplayName.isEmpty
-                                ? (draft.collaboratorId.isEmpty ? "— Chọn Cộng tác viên (CTV) —" : draft.collaboratorId)
-                                : draft.collaboratorDisplayName
-                            Text(collabText)
-                                .font(.caption)
-                                .foregroundColor(draft.collaboratorId.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "chevron.down")
-                                .font(.caption2)
-                                .foregroundColor(SemanticColors.textMuted)
-                        }
-                        .padding(10)
-                        .background(Color(hex: 0xF8FAFC))
-                        .cornerRadius(8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    if options.activeCollaborators.isEmpty {
-                        Text("Chưa có Cộng tác viên đang hoạt động trong danh mục.")
-                            .font(.caption2)
-                            .foregroundColor(SemanticColors.warningText)
-                    }
-                }
-            }
-
-            // 3. Loại hình LĐ * & Ngày bắt đầu làm việc *
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Loại hình LĐ *")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(SemanticColors.textSecondary)
-                    Menu {
-                        ForEach(options.catalogLaborTypes) { lt in
-                            Button(lt.displayName) {
-                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
-                                    row.laborTypeKey = lt.laborTypeKey
-                                    row.nganhNghe = lt.displayName
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            Text(draft.nganhNghe.isEmpty ? "Thời vụ" : draft.nganhNghe)
-                                .font(.caption)
-                                .foregroundColor(SemanticColors.textPrimary)
-                            Spacer()
-                            Image(systemName: "chevron.down")
-                                .font(.caption2)
-                                .foregroundColor(SemanticColors.textMuted)
-                        }
-                        .padding(10)
-                        .background(Color(hex: 0xF8FAFC))
-                        .cornerRadius(8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                        )
-                    }
-                }
-
-                draftTextField(
-                    label: "Ngày bắt đầu làm việc *",
-                    placeholder: "dd/MM/yyyy",
-                    value: draft.ngayVaoLam
-                ) { val in
-                    viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.ngayVaoLam = val }
-                }
-            }
-
-            // 4. Trạng thái làm việc ("Đang làm" | "Đang chờ việc")
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Trạng thái làm việc")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(SemanticColors.textSecondary)
-                Menu {
-                    ForEach(["Đang làm", "Đang chờ việc"], id: \.self) { st in
-                        Button(st) {
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.trangThai = st }
-                        }
-                    }
-                } label: {
-                    HStack {
-                        Text(draft.trangThai.isEmpty ? "Đang làm" : draft.trangThai)
-                            .font(.caption)
-                            .foregroundColor(SemanticColors.textPrimary)
-                        Spacer()
-                        Image(systemName: "chevron.down")
-                            .font(.caption2)
-                            .foregroundColor(SemanticColors.textMuted)
-                    }
-                    .padding(10)
-                    .background(Color(hex: 0xF8FAFC))
-                    .cornerRadius(8)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                    )
-                }
-            }
-
-            Divider()
-
-            // 5. Thông tin CCCD & cá nhân + Quét QR CCCD
+            // STEP 0 (TOP OF CARD): CCCD-First 12-Digit Input + QR Scanner + Lookup Status
             HStack {
-                Text("Thông tin CCCD & cá nhân")
+                Text("Bước 1 · Tra cứu CCCD (12 chữ số)")
                     .font(.caption.weight(.bold))
                     .foregroundColor(SemanticColors.textPrimary)
                 Spacer()
@@ -556,43 +357,322 @@ struct NewWorkerDraftRowCard: View {
             }
 
             draftTextField(
-                label: "Số CCCD (12 chữ số) *",
-                placeholder: "Nhập đủ 12 chữ số CCCD",
+                label: "Số CCCD (12 chữ số, giữ số 0 đầu) *",
+                placeholder: "Nhập hoặc dán đủ 12 chữ số CCCD",
                 value: draft.soCccd,
                 keyboard: .numberPad
             ) { val in
-                let digitsOnly = String(val.filter(\.isNumber).prefix(12))
-                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.soCccd = digitsOnly }
+                viewModel.updateNewWorkerDraftCccd(rowId: draft.rowId, rawCccd: val)
             }
 
-            draftTextField(
-                label: "Họ và tên",
-                placeholder: "Nguyễn Văn A (có thể bổ sung sau)",
-                value: draft.hoTen
-            ) { val in
-                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.hoTen = val }
+            // Lookup State Feedback Banner / Read-Only Profile Summary
+            lookupStatusBanner(theme: theme, isLegacyMode: isLegacyMode)
+
+            // STEP 1 (Creation Only when `.notFound` or Prod 404 Legacy Fallback)
+            if showStep1PersonalForm {
+                Divider()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(isLegacyMode ? "Thông tin cá nhân" : "Tạo hồ sơ gốc mới (Thông tin cá nhân)")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(theme.primary)
+
+                    draftTextField(
+                        label: isLegacyMode ? "Họ và tên" : "Họ và tên *",
+                        placeholder: "Nguyễn Văn A",
+                        value: draft.hoTen
+                    ) { val in
+                        viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.hoTen = val }
+                    }
+
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Giới tính")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            Menu {
+                                Button("— Để trống —") {
+                                    viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.gioiTinh = "" }
+                                }
+                                Button("Nam") {
+                                    viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.gioiTinh = "Nam" }
+                                }
+                                Button("Nữ") {
+                                    viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.gioiTinh = "Nữ" }
+                                }
+                                Button("Khác") {
+                                    viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.gioiTinh = "Khác" }
+                                }
+                            } label: {
+                                HStack {
+                                    Text(draft.gioiTinh.isEmpty ? "— Để trống —" : draft.gioiTinh)
+                                        .font(.caption)
+                                        .foregroundColor(draft.gioiTinh.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
+                                    Spacer()
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption2)
+                                        .foregroundColor(SemanticColors.textMuted)
+                                }
+                                .padding(10)
+                                .background(Color(hex: 0xF8FAFC))
+                                .cornerRadius(8)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                        }
+
+                        draftTextField(
+                            label: "Số điện thoại",
+                            placeholder: "09...",
+                            value: draft.sdt,
+                            keyboard: .phonePad
+                        ) { val in
+                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.sdt = val }
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        draftTextField(label: "Ngày sinh", placeholder: "dd/MM/yyyy", value: draft.ngaySinh) { val in
+                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.ngaySinh = val }
+                        }
+                        draftTextField(label: "Ngày cấp CCCD", placeholder: "dd/MM/yyyy", value: draft.ngayCap) { val in
+                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.ngayCap = val }
+                        }
+                    }
+
+                    draftTextField(
+                        label: "Nơi cấp CCCD",
+                        placeholder: "Cục Cảnh sát QLHC về TTXH",
+                        value: draft.noiCapCccd
+                    ) { val in
+                        viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.noiCapCccd = val }
+                    }
+
+                    draftTextField(
+                        label: "Địa chỉ thường trú / quê quán",
+                        placeholder: "Nhập địa chỉ...",
+                        value: draft.queQuan
+                    ) { val in
+                        viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.queQuan = val }
+                    }
+                }
             }
 
-            HStack(spacing: 10) {
+            // STEP 2: Project Attach + Documents + Payment/Note
+            if showStep2AttachForm {
+                Divider()
+
+                Text("Bước 2 · Gắn dự án & Thông tin làm việc")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(theme.primary)
+
+                // 1. Dự án *
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Giới tính")
+                    Text("Dự án *")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(SemanticColors.textSecondary)
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        showProjectSearchSheet = true
+                    } label: {
+                        HStack {
+                            Text(draft.duAn.isEmpty ? "— Chọn Dự án —" : draft.duAn)
+                                .font(.caption)
+                                .foregroundColor(draft.duAn.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
+                                .lineLimit(1)
+                            Spacer()
+                            Image(systemName: "chevron.down")
+                                .font(.caption2)
+                                .foregroundColor(SemanticColors.textMuted)
+                        }
+                        .padding(10)
+                        .background(Color(hex: 0xF8FAFC))
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // 2. Nguồn tuyển * & Người tuyển / Vendor *
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Nguồn tuyển *")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                        Menu {
+                            Button(WorkerSourceMode.hrpDirect.displayTitle) {
+                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
+                                    row.switchSourceMode(to: .hrpDirect)
+                                }
+                            }
+                            Button(WorkerSourceMode.vendor.displayTitle) {
+                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
+                                    row.switchSourceMode(to: .vendor)
+                                }
+                            }
+                            if showCtvSourceOption {
+                                Button(WorkerSourceMode.ctv.displayTitle) {
+                                    viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
+                                        row.switchSourceMode(to: .ctv)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text(currentSourceMode.displayTitle)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(10)
+                            .background(Color(hex: 0xF8FAFC))
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                    }
+                    .frame(width: 126)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(currentSourceMode == .vendor ? "Nhà cung cấp (Vendor) *" : (currentSourceMode == .ctv ? "Người tuyển (HRP) *" : "Người tuyển *"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                        Button {
+                            KeyboardDismissal.dismiss()
+                            showRecruiterSearchSheet = true
+                        } label: {
+                            HStack {
+                                Text(draft.nguoiTuyen.isEmpty ? (currentSourceMode == .vendor ? "— Chọn Vendor —" : "— Chọn Người tuyển —") : draft.nguoiTuyen)
+                                    .font(.caption)
+                                    .foregroundColor(draft.nguoiTuyen.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(10)
+                            .background(Color(hex: 0xF8FAFC))
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if currentSourceMode == .ctv {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Cộng tác viên (CTV) *")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                        Button {
+                            KeyboardDismissal.dismiss()
+                            showCollaboratorSearchSheet = true
+                        } label: {
+                            HStack {
+                                let collabText = draft.collaboratorDisplayName.isEmpty
+                                    ? (draft.collaboratorId.isEmpty ? "— Chọn Cộng tác viên (CTV) —" : draft.collaboratorId)
+                                    : draft.collaboratorDisplayName
+                                Text(collabText)
+                                    .font(.caption)
+                                    .foregroundColor(draft.collaboratorId.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(10)
+                            .background(Color(hex: 0xF8FAFC))
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        if options.activeCollaborators.isEmpty {
+                            Text("Chưa có Cộng tác viên đang hoạt động trong danh mục.")
+                                .font(.caption2)
+                                .foregroundColor(SemanticColors.warningText)
+                        }
+                    }
+                }
+
+                // 3. Loại hình LĐ * & Ngày bắt đầu làm việc *
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Loại hình LĐ *")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                        Menu {
+                            ForEach(options.catalogLaborTypes) { lt in
+                                Button(lt.displayName) {
+                                    viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
+                                        row.laborTypeKey = lt.laborTypeKey
+                                        row.nganhNghe = lt.displayName
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text(draft.nganhNghe.isEmpty ? "Thời vụ" : draft.nganhNghe)
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(10)
+                            .background(Color(hex: 0xF8FAFC))
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                    }
+
+                    draftTextField(
+                        label: "Ngày bắt đầu làm việc *",
+                        placeholder: "dd/MM/yyyy",
+                        value: draft.ngayVaoLam
+                    ) { val in
+                        viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.ngayVaoLam = val }
+                    }
+                }
+
+                // 4. Trạng thái làm việc ("Đang làm" | "Đang chờ việc")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Trạng thái làm việc")
                         .font(.caption2.weight(.semibold))
                         .foregroundColor(SemanticColors.textSecondary)
                     Menu {
-                        Button("— Để trống —") {
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.gioiTinh = "" }
-                        }
-                        Button("Nam") {
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.gioiTinh = "Nam" }
-                        }
-                        Button("Nữ") {
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.gioiTinh = "Nữ" }
+                        ForEach(["Đang làm", "Đang chờ việc"], id: \.self) { st in
+                            Button(st) {
+                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.trangThai = st }
+                            }
                         }
                     } label: {
                         HStack {
-                            Text(draft.gioiTinh.isEmpty ? "— Để trống —" : draft.gioiTinh)
+                            Text(draft.trangThai.isEmpty ? "Đang làm" : draft.trangThai)
                                 .font(.caption)
-                                .foregroundColor(draft.gioiTinh.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
+                                .foregroundColor(SemanticColors.textPrimary)
                             Spacer()
                             Image(systemName: "chevron.down")
                                 .font(.caption2)
@@ -608,24 +688,14 @@ struct NewWorkerDraftRowCard: View {
                     }
                 }
 
-                draftTextField(
-                    label: "Số điện thoại",
-                    placeholder: "09...",
-                    value: draft.sdt,
-                    keyboard: .phonePad
-                ) { val in
-                    viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.sdt = val }
-                }
-            }
+                Divider()
 
-            Divider()
+                // 5. Ảnh & giấy tờ đính kèm (Portrait + CCCD Front + CCCD Back + Contract)
+                Text("Ảnh & giấy tờ đính kèm")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(SemanticColors.textPrimary)
 
-            // 6. Ảnh & giấy tờ đính kèm (Portrait + CCCD Front + CCCD Back + Contract)
-            Text("Ảnh & giấy tờ đính kèm")
-                .font(.caption.weight(.bold))
-                .foregroundColor(SemanticColors.textPrimary)
-
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 // 1. Ảnh chân dung (Chụp Camera + Chọn Thư viện + Nút bỏ chọn)
                 VStack(spacing: 6) {
                     HStack(spacing: 4) {
@@ -922,74 +992,74 @@ struct NewWorkerDraftRowCard: View {
                 }
             )
 
-            Divider()
+                Divider()
 
-            // 7. Collapsible Extra Details (matching Android's "Thông tin thêm: địa chỉ, ngày sinh, ngày cấp CCCD, tài khoản ngân hàng và ghi chú")
-            DisclosureGroup(isExpanded: $isExpandedExtraDetails) {
-                VStack(spacing: 10) {
-                    draftTextField(
-                        label: "Địa chỉ thường trú / quê quán",
-                        placeholder: "Nhập địa chỉ...",
-                        value: draft.queQuan
-                    ) { val in
-                        viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.queQuan = val }
-                    }
-
-                    HStack(spacing: 10) {
-                        draftTextField(label: "Ngày sinh", placeholder: "dd/MM/yyyy", value: draft.ngaySinh) { val in
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.ngaySinh = val }
-                        }
-                        draftTextField(label: "Ngày cấp CCCD", placeholder: "dd/MM/yyyy", value: draft.ngayCap) { val in
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.ngayCap = val }
-                        }
-                    }
-
-                    HStack(spacing: 10) {
-                        draftTextField(label: "STK (Số tài khoản)", placeholder: "Nhập STK", value: draft.soTaiKhoan) { val in
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.soTaiKhoan = val }
-                        }
-                        draftTextField(label: "Tên chủ tài khoản", placeholder: "NGUYEN VAN A", value: draft.bankAccountHolder) { val in
-                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.bankAccountHolder = val }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Ngân hàng")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(SemanticColors.textSecondary)
-                        Button {
-                            KeyboardDismissal.dismiss()
-                            showBankSearchSheet = true
-                        } label: {
-                            HStack {
-                                Text(draft.nganHang.isEmpty ? "— Chọn Ngân hàng —" : draft.nganHang)
-                                    .font(.caption)
-                                    .foregroundColor(draft.nganHang.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
-                                Spacer()
-                                Image(systemName: "chevron.down")
-                                    .font(.caption2)
-                                    .foregroundColor(SemanticColors.textMuted)
+                // 6. Collapsible Payment & Note Details
+                DisclosureGroup(isExpanded: $isExpandedExtraDetails) {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 10) {
+                            draftTextField(label: "STK (Số tài khoản)", placeholder: "Nhập STK", value: draft.soTaiKhoan) { val in
+                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.soTaiKhoan = val }
                             }
-                            .padding(10)
-                            .background(Color(hex: 0xF8FAFC))
-                            .cornerRadius(8)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                            )
+                            draftTextField(label: "Tên chủ tài khoản", placeholder: "NGUYEN VAN A", value: draft.bankAccountHolder) { val in
+                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.bankAccountHolder = val }
+                            }
                         }
-                        .buttonStyle(.plain)
-                    }
 
-                    draftTextField(label: "Ghi chú", placeholder: "Ghi chú thêm...", value: draft.ghiChu) { val in
-                        viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.ghiChu = val }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Ngân hàng")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            Button {
+                                KeyboardDismissal.dismiss()
+                                showBankSearchSheet = true
+                            } label: {
+                                HStack {
+                                    Text(draft.nganHang.isEmpty ? "— Chọn Ngân hàng —" : draft.nganHang)
+                                        .font(.caption)
+                                        .foregroundColor(draft.nganHang.isEmpty ? SemanticColors.textMuted : SemanticColors.textPrimary)
+                                    Spacer()
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption2)
+                                        .foregroundColor(SemanticColors.textMuted)
+                                }
+                                .padding(10)
+                                .background(Color(hex: 0xF8FAFC))
+                                .cornerRadius(8)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        draftTextField(label: "Ghi chú", placeholder: "Ghi chú thêm...", value: draft.ghiChu) { val in
+                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.ghiChu = val }
+                        }
                     }
+                    .padding(.top, 8)
+                } label: {
+                    Text("Thông tin thanh toán (tài khoản ngân hàng) & ghi chú")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(theme.primary)
                 }
-                .padding(.top, 8)
-            } label: {
-                Text("Thông tin thêm: địa chỉ, ngày sinh, ngày cấp CCCD, tài khoản ngân hàng và ghi chú")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(theme.primary)
+            }
+
+            if let rowErrorMessage, !rowErrorMessage.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.dangerText)
+                    Text(rowErrorMessage)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SemanticColors.dangerText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SemanticColors.dangerBg)
+                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
             }
         }
         .padding(14)
@@ -1151,6 +1221,223 @@ struct NewWorkerDraftRowCard: View {
         .cornerRadius(6)
     }
 
+    @ViewBuilder
+    private func lookupStatusBanner(theme: MiniBiThemePalette, isLegacyMode: Bool) -> some View {
+        switch draft.lookupStatus {
+        case .loading:
+            HStack(spacing: 8) {
+                ProgressView()
+                    .scaleEffect(0.8)
+                Text("Đang tra cứu hồ sơ gốc theo số CCCD...")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(SemanticColors.textSecondary)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(SemanticColors.surfaceMuted)
+            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+
+        case .existing:
+            let profile = draft.lookupProfile
+            let displayCode = profile?.workerCode ?? draft.workerCode ?? ""
+            let displayName = profile?.displayName ?? draft.hoTen
+            let displayCccd = profile?.nationalId ?? profile?.nationalIdMasked ?? draft.soCccd
+            let displayDob = HrpDateFormatting.isoToDisplay(profile?.dateOfBirth ?? draft.ngaySinh)
+            let displayGender = MiniBiViewModel.workerIdentityGenderToUi(profile?.gender ?? draft.gioiTinh)
+            let displayPhone = profile?.phone ?? draft.sdt
+            let displayAddress = profile?.address ?? draft.queQuan
+            let displayIssued = HrpDateFormatting.isoToDisplay(profile?.nationalIdIssuedAt ?? draft.ngayCap)
+            let displayPlace = profile?.nationalIdIssuedPlace ?? draft.noiCapCccd
+            let activeEpisodes = profile?.activeEpisodes ?? []
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(SemanticColors.successText)
+                    Text("Đã tìm thấy hồ sơ gốc")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(SemanticColors.successText)
+                    if !displayCode.isEmpty {
+                        Text(displayCode)
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.white)
+                            .foregroundColor(SemanticColors.successText)
+                            .clipShape(Capsule())
+                    }
+                    Spacer()
+                    if let ver = draft.profileVersion ?? profile?.version {
+                        Text("v\(ver)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundColor(SemanticColors.textMuted)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(displayName.isEmpty ? "—" : displayName)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(SemanticColors.textPrimary)
+                    Text("CCCD: \(displayCccd) (chỉ đọc)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(SemanticColors.textSecondary)
+                    let metaParts = [
+                        displayDob.isEmpty ? nil : "NS: \(displayDob)",
+                        displayGender.isEmpty ? nil : displayGender,
+                        displayPhone.isEmpty ? nil : "SĐT: \(displayPhone)"
+                    ].compactMap { $0 }
+                    if !metaParts.isEmpty {
+                        Text(metaParts.joined(separator: " · "))
+                            .font(.caption2)
+                            .foregroundColor(SemanticColors.textSecondary)
+                    }
+                    if !displayAddress.isEmpty {
+                        Text("Địa chỉ: \(displayAddress)")
+                            .font(.caption2)
+                            .foregroundColor(SemanticColors.textSecondary)
+                    }
+                    if !displayIssued.isEmpty || !displayPlace.isEmpty {
+                        Text("Cấp CCCD: \([displayIssued, displayPlace].filter { !$0.isEmpty }.joined(separator: " · "))")
+                            .font(.caption2)
+                            .foregroundColor(SemanticColors.textSecondary)
+                    }
+                }
+
+                if !activeEpisodes.isEmpty {
+                    let projNames = activeEpisodes.map { $0.projectName.isEmpty ? $0.employeeCode : $0.projectName }.joined(separator: ", ")
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.caption2)
+                            .foregroundColor(SemanticColors.infoText)
+                        Text("Đang có \(activeEpisodes.count) đợt làm việc: \(projNames)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(SemanticColors.infoText)
+                    }
+                    .padding(7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(SemanticColors.infoBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+
+                if profile?.allowedActions.canIntakeEdit != false {
+                    Button {
+                        HapticsManager.selection()
+                        KeyboardDismissal.dismiss()
+                        viewModel.openIntakeProfileEdit(rowId: draft.rowId)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "pencil")
+                            Text("Sửa thông tin cá nhân")
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white)
+                        .foregroundColor(theme.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(theme.primary.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("intake_edit_profile_button_\(draft.rowId)")
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(SemanticColors.successBg.opacity(0.75))
+            .overlay(
+                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous)
+                    .stroke(SemanticColors.successBorder, lineWidth: 0.8)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+
+        case .notFound:
+            HStack(spacing: 8) {
+                Image(systemName: "person.badge.plus")
+                    .foregroundColor(SemanticColors.infoText)
+                Text("Chưa có hồ sơ gốc — Vui lòng nhập thông tin cá nhân bên dưới để tạo mới.")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(SemanticColors.infoText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(SemanticColors.infoBg)
+            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+
+        case .needsReconciliation:
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .foregroundColor(SemanticColors.warningText)
+                Text(draft.reconciliationMessage ?? viewModel.workerReviewHoldGuidanceMessage())
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(SemanticColors.warningText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(SemanticColors.warningBg)
+            .overlay(
+                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous)
+                    .stroke(SemanticColors.warningBorder, lineWidth: 0.8)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+
+        case .networkError:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .foregroundColor(SemanticColors.dangerText)
+                    Text(draft.lookupErrorMessage ?? "Không thể kết nối máy chủ tra cứu CCCD.")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SemanticColors.dangerText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button {
+                    HapticsManager.selection()
+                    Task { await viewModel.lookupDirectEntryDraftCccd(rowId: draft.rowId, force: true) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("Thử lại tra cứu")
+                    }
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white)
+                    .foregroundColor(SemanticColors.dangerText)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(SemanticColors.dangerBorder, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(SemanticColors.dangerBg)
+            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+
+        case .idle:
+            if isLegacyMode {
+                Text("Đang chạy ở chế độ tương thích máy chủ hiện tại.")
+                    .font(.caption2)
+                    .foregroundColor(SemanticColors.textMuted)
+            } else if let err = draft.lookupErrorMessage, !err.isEmpty {
+                Text(err)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(SemanticColors.dangerText)
+            } else {
+                Text("Nhập đủ 12 chữ số CCCD hoặc quét QR để tra cứu hồ sơ gốc trước khi gắn dự án.")
+                    .font(.caption2)
+                    .foregroundColor(SemanticColors.textSecondary)
+            }
+        }
+    }
+
     private func draftTextField(
         label: String,
         placeholder: String,
@@ -1177,6 +1464,186 @@ struct NewWorkerDraftRowCard: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(SemanticColors.borderSubtle, lineWidth: 1)
             )
+        }
+    }
+}
+
+// MARK: - Step 1b: Intentional Personal Info Edit Sheet (CCCD Strictly Read-Only)
+
+struct IntakeWorkerProfileEditSheet: View {
+    @ObservedObject var viewModel: MiniBiViewModel
+    let draft: NewWorkerEntryDraft
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var input: WorkerProfilePersonalEditInput = WorkerProfilePersonalEditInput()
+    @State private var hasInitializedForm: Bool = false
+
+    var body: some View {
+        let theme = viewModel.selectedTheme
+        let liveDraft = viewModel.newWorkerDraftRows.first(where: { $0.rowId == draft.rowId }) ?? draft
+        let profile = liveDraft.lookupProfile
+        let displayCccd = profile?.nationalId ?? profile?.nationalIdMasked ?? liveDraft.soCccd
+        let displayCode = profile?.workerCode ?? liveDraft.workerCode ?? ""
+        let displayVersion = liveDraft.profileVersion ?? profile?.version ?? 1
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let conflict = viewModel.intakeProfileEditConflictBanner, !conflict.isEmpty {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(SemanticColors.warningText)
+                            Text(conflict)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.warningText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(SemanticColors.warningBg)
+                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                    }
+
+                    if let err = viewModel.intakeProfileEditError, !err.isEmpty {
+                        Text(err)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.dangerBg)
+                            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                    }
+
+                    // Strictly Read-Only CCCD Banner
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Số CCCD (Chỉ đọc tại luồng cấp mới)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            Spacer()
+                            if !displayCode.isEmpty {
+                                Text("\(displayCode) · v\(displayVersion)")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundColor(theme.primary)
+                            }
+                        }
+                        HStack {
+                            Image(systemName: "lock.fill")
+                                .font(.caption)
+                                .foregroundColor(SemanticColors.textMuted)
+                            Text(displayCccd)
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .foregroundColor(SemanticColors.textSecondary)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(SemanticColors.surfaceMuted)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+
+                    intakeField("Họ và tên *", text: $input.displayName)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Giới tính")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                        HStack(spacing: 8) {
+                            ForEach(["Nam", "Nữ", "Khác"], id: \.self) { g in
+                                let selected = input.gender.caseInsensitiveCompare(g) == .orderedSame
+                                Button {
+                                    input.gender = selected ? "" : g
+                                } label: {
+                                    Text(g)
+                                        .font(.caption.weight(selected ? .bold : .medium))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(selected ? theme.primary : SemanticColors.surfaceMuted)
+                                        .foregroundColor(selected ? .white : SemanticColors.textPrimary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    intakeField("Ngày sinh (dd/MM/yyyy)", text: $input.dateOfBirth, placeholder: "VD: 15/08/1995")
+                    intakeField("Số điện thoại", text: $input.phone, placeholder: "09...", keyboard: .phonePad)
+                    intakeField("Địa chỉ / Quê quán", text: $input.address)
+                    intakeField("Ngày cấp CCCD (dd/MM/yyyy)", text: $input.nationalIdIssuedAt, placeholder: "VD: 20/10/2021")
+                    intakeField("Nơi cấp CCCD", text: $input.nationalIdIssuedPlace)
+                }
+                .padding(14)
+            }
+            .background(theme.background)
+            .dismissKeyboardOnTapOutside()
+            .navigationTitle("Sửa thông tin cá nhân")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") {
+                        viewModel.closeIntakeProfileEdit()
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        Task {
+                            let ok = await viewModel.patchIntakeWorkerProfile(rowId: draft.rowId, input: input)
+                            if ok {
+                                viewModel.closeIntakeProfileEdit()
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        if viewModel.intakeProfileEditSaving {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Text("Lưu")
+                                .fontWeight(.bold)
+                        }
+                    }
+                    .disabled(viewModel.intakeProfileEditSaving)
+                }
+            }
+            .onAppear {
+                guard !hasInitializedForm else { return }
+                hasInitializedForm = true
+                input = WorkerProfilePersonalEditInput(
+                    displayName: profile?.displayName ?? liveDraft.hoTen,
+                    dateOfBirth: HrpDateFormatting.isoToDisplay(profile?.dateOfBirth ?? liveDraft.ngaySinh),
+                    gender: MiniBiViewModel.workerIdentityGenderToUi(profile?.gender ?? liveDraft.gioiTinh),
+                    phone: profile?.phone ?? liveDraft.sdt,
+                    address: profile?.address ?? liveDraft.queQuan,
+                    nationalIdIssuedAt: HrpDateFormatting.isoToDisplay(profile?.nationalIdIssuedAt ?? liveDraft.ngayCap),
+                    nationalIdIssuedPlace: profile?.nationalIdIssuedPlace ?? liveDraft.noiCapCccd
+                )
+            }
+        }
+    }
+
+    private func intakeField(
+        _ label: String,
+        text: Binding<String>,
+        placeholder: String = "",
+        keyboard: UIKeyboardType = .default
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(SemanticColors.textSecondary)
+            TextField(placeholder, text: text)
+                .keyboardType(keyboard)
+                .submitLabel(.done)
+                .font(.subheadline)
+                .foregroundColor(SemanticColors.textPrimary)
+                .padding(10)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                )
         }
     }
 }
@@ -1927,9 +2394,13 @@ public struct WorkersScreen: View {
                                 Button {
                                     HapticsManager.lightImpact()
                                     Task {
+                                        let safeExportSearch = (!viewModel.isWorkerIdentityLegacyFallback
+                                            && MiniBiViewModel.extractNationalIdSearchDigits(viewModel.workerSearchQuery) != nil)
+                                            ? ""
+                                            : viewModel.workerSearchQuery
                                         let res = await viewModel.repository.exportWorkersExcel(
                                             scope: viewModel.selectedWorkerScope,
-                                            search: viewModel.workerSearchQuery,
+                                            search: safeExportSearch,
                                             project: viewModel.workerProjectFilter
                                         )
                                         if case .success(let url, _) = res {
@@ -1952,6 +2423,88 @@ public struct WorkersScreen: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 8)
                         .background(Color.white)
+
+                        // Quick Transfer Notification Pill & Deep-Link Filter / Error Banner
+                        if viewModel.unreadTransferNotificationCount > 0
+                            || viewModel.activeTransferDeepLinkEntryId != nil
+                            || viewModel.transferDeepLinkErrorBanner != nil {
+                            VStack(spacing: 6) {
+                                if viewModel.unreadTransferNotificationCount > 0 {
+                                    Button {
+                                        HapticsManager.selection()
+                                        viewModel.isNotificationSheetPresented = true
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "bell.badge.fill")
+                                                .font(.caption.weight(.bold))
+                                            Text("Có \(viewModel.unreadTransferNotificationCount) thông báo điều chuyển nhân sự chưa đọc")
+                                                .font(.caption.weight(.semibold))
+                                                .lineLimit(1)
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption2.weight(.bold))
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(SemanticColors.warningBg)
+                                        .foregroundColor(SemanticColors.warningText)
+                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("workers_transfer_notification_pill")
+                                }
+
+                                if viewModel.activeTransferDeepLinkEntryId != nil {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "arrow.triangle.swap")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundColor(SemanticColors.infoText)
+                                        Text("Đang lọc đợt làm việc từ thông báo điều chuyển")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(SemanticColors.infoText)
+                                        Spacer()
+                                        Button("Xem tất cả") {
+                                            HapticsManager.selection()
+                                            Task { await viewModel.clearTransferDeepLinkFilter() }
+                                        }
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(theme.primary)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(SemanticColors.infoBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                }
+
+                                if let errMsg = viewModel.transferDeepLinkErrorBanner, !errMsg.isEmpty {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Image(systemName: "lock.shield.fill")
+                                            .font(.caption)
+                                            .foregroundColor(SemanticColors.dangerText)
+                                        Text(errMsg)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(SemanticColors.dangerText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer()
+                                        Button {
+                                            viewModel.transferDeepLinkErrorBanner = nil
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.caption2.weight(.bold))
+                                                .foregroundColor(SemanticColors.dangerText)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(SemanticColors.dangerBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 8)
+                            .background(Color.white)
+                        }
 
                         // Source Filter Chips (`Tất cả` / `HRP trực tiếp` / `CTV` / `Vendor`)
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -2029,7 +2582,12 @@ public struct WorkersScreen: View {
                                                 }
                                                 return "Chưa phân dự án"
                                             }()
-                                            let compactStatus = Self.compactWorkerStatusLabel(worker.trangThai)
+                                            let empBadge = HrpWorkerStatusStyle.employment(
+                                                worker.employmentStatusCode.isEmpty ? worker.trangThai : worker.employmentStatusCode
+                                            )
+                                            let confBadge = HrpWorkerStatusStyle.confirmation(worker.intakeConfirmationStatus)
+                                            let workerCodeDisplay = (worker.workerCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                            let episodeCodeDisplay = worker.displayEmployeeCode
 
                                             HStack(spacing: 10) {
                                                 HrpInitialsAvatar(
@@ -2057,6 +2615,23 @@ public struct WorkersScreen: View {
                                                         }
                                                     }
 
+                                                    if !workerCodeDisplay.isEmpty || !episodeCodeDisplay.isEmpty {
+                                                        HStack(spacing: 6) {
+                                                            if !workerCodeDisplay.isEmpty {
+                                                                Text("Mã NLĐ: \(workerCodeDisplay)")
+                                                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                                    .foregroundColor(theme.primary)
+                                                                    .lineLimit(1)
+                                                            }
+                                                            if !episodeCodeDisplay.isEmpty {
+                                                                Text("Mã đợt: \(episodeCodeDisplay)")
+                                                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                                                    .foregroundColor(SemanticColors.textSecondary)
+                                                                    .lineLimit(1)
+                                                            }
+                                                        }
+                                                    }
+
                                                     Text(subtitleText)
                                                         .font(.caption)
                                                         .foregroundColor(SemanticColors.textSecondary)
@@ -2073,14 +2648,26 @@ public struct WorkersScreen: View {
 
                                                 Spacer(minLength: 6)
 
-                                                VStack(alignment: .trailing, spacing: 6) {
-                                                    Text(compactStatus)
+                                                VStack(alignment: .trailing, spacing: 5) {
+                                                    // Badge 1: Employment Status (Đang làm / Đang chờ việc / Đã nghỉ)
+                                                    Text(empBadge.label)
                                                         .font(.caption2.weight(.bold))
                                                         .padding(.horizontal, 7)
                                                         .padding(.vertical, 2.5)
-                                                        .background(worker.trangThai.contains("Đang") ? SemanticColors.successBg : SemanticColors.warningBg)
-                                                        .foregroundColor(worker.trangThai.contains("Đang") ? SemanticColors.successText : SemanticColors.warningText)
+                                                        .background(empBadge.backgroundColor)
+                                                        .foregroundColor(empBadge.textColor)
                                                         .clipShape(Capsule())
+
+                                                    // Badge 2: Intake Confirmation Status (Chờ xác nhận / Đã xác nhận)
+                                                    if let confBadge {
+                                                        Text(confBadge.label)
+                                                            .font(.system(size: 10, weight: .bold))
+                                                            .padding(.horizontal, 7)
+                                                            .padding(.vertical, 2)
+                                                            .background(confBadge.backgroundColor)
+                                                            .foregroundColor(confBadge.textColor)
+                                                            .clipShape(Capsule())
+                                                    }
 
                                                     HStack(spacing: 8) {
                                                         if worker.contractFileUrl != nil {
@@ -2192,6 +2779,7 @@ struct WorkerDetailSheet: View {
     @State private var isLoadingEntryDetail: Bool = false
     @State private var downloadingDocType: String?
     @State private var downloadedShareUrl: URL?
+    @State private var showPrivilegedProfileEditSheet: Bool = false
 
     private func pickNonEmpty(_ candidates: String?...) -> String {
         for candidate in candidates {
@@ -2204,15 +2792,17 @@ struct WorkerDetailSheet: View {
 
     var body: some View {
         let theme = viewModel.selectedTheme
-        let resolvedCode = pickNonEmpty(entryDetail?.maNld, worker.displayEmployeeCode, worker.maNld)
-        let resolvedName = pickNonEmpty(entryDetail?.hoTen, worker.hoTen)
-        let resolvedCccd = pickNonEmpty(entryDetail?.soCccd, worker.soCccd)
-        let resolvedDob = pickNonEmpty(entryDetail?.ngaySinh, worker.ngaySinh)
-        let resolvedGender = pickNonEmpty(entryDetail?.gioiTinh, worker.gioiTinh)
-        let resolvedIssueDate = pickNonEmpty(entryDetail?.ngayCapCccd, worker.ngayCapCccd)
-        let resolvedIssuePlace = pickNonEmpty(entryDetail?.noiCapCccd, worker.noiCapCccd)
-        let resolvedHometown = pickNonEmpty(entryDetail?.queQuan, worker.queQuan)
-        let resolvedPhone = pickNonEmpty(entryDetail?.sdt, worker.sdt)
+        let profileDetail = viewModel.selectedWorkerProfileDetail
+        let resolvedWorkerCode = pickNonEmpty(profileDetail?.workerCode, entryDetail?.workerCode, worker.workerCode)
+        let resolvedEpisodeCode = pickNonEmpty(entryDetail?.employeeCode, entryDetail?.maNld, worker.displayEmployeeCode, worker.maNld)
+        let resolvedName = pickNonEmpty(profileDetail?.displayName, entryDetail?.hoTen, worker.hoTen)
+        let resolvedCccd = pickNonEmpty(profileDetail?.nationalId, profileDetail?.nationalIdMasked, entryDetail?.soCccd, worker.soCccd)
+        let resolvedDob = HrpDateFormatting.isoToDisplay(pickNonEmpty(profileDetail?.dateOfBirth, entryDetail?.ngaySinh, worker.ngaySinh))
+        let resolvedGender = MiniBiViewModel.workerIdentityGenderToUi(pickNonEmpty(profileDetail?.gender, entryDetail?.gioiTinh, worker.gioiTinh))
+        let resolvedIssueDate = HrpDateFormatting.isoToDisplay(pickNonEmpty(profileDetail?.nationalIdIssuedAt, entryDetail?.ngayCapCccd, worker.ngayCapCccd))
+        let resolvedIssuePlace = pickNonEmpty(profileDetail?.nationalIdIssuedPlace, entryDetail?.noiCapCccd, worker.noiCapCccd)
+        let resolvedHometown = pickNonEmpty(profileDetail?.address, entryDetail?.queQuan, worker.queQuan)
+        let resolvedPhone = pickNonEmpty(profileDetail?.phone, entryDetail?.sdt, worker.sdt)
         let resolvedProject = pickNonEmpty(entryDetail?.duAn, worker.duAn)
         let resolvedLaborType = pickNonEmpty(entryDetail?.nganhNghe, worker.nganhNghe)
         let resolvedManager = pickNonEmpty(worker.quanLy)
@@ -2221,12 +2811,18 @@ struct WorkerDetailSheet: View {
         let resolvedCollaboratorName = pickNonEmpty(entryDetail?.resolvedCollaboratorDisplay, worker.resolvedCollaboratorDisplay, resolvedCollaboratorId)
         let resolvedSourceMode = WorkerSourceMode.resolve(providerType: resolvedProviderType, collaboratorId: resolvedCollaboratorId)
         let resolvedRecruiter = pickNonEmpty(entryDetail?.nguoiTuyen, worker.nguoiTuyen)
-        let resolvedStartDate = pickNonEmpty(entryDetail?.ngayVaoLam, worker.ngayVaoLam)
-        let resolvedStatus = pickNonEmpty(entryDetail?.trangThaiLabel, worker.trangThai)
-        let resolvedEffectiveDate = pickNonEmpty(entryDetail?.employmentEffectiveDate, worker.employmentEffectiveDate)
+        let resolvedStartDate = HrpDateFormatting.isoToDisplay(pickNonEmpty(entryDetail?.ngayVaoLam, worker.ngayVaoLam))
+        let rawEmpStatus = pickNonEmpty(entryDetail?.employmentStatus, worker.employmentStatusCode, entryDetail?.trangThaiLabel, worker.trangThai)
+        let empBadge = HrpWorkerStatusStyle.employment(rawEmpStatus)
+        let rawConfStatus = pickNonEmpty(entryDetail?.intakeConfirmationStatus, worker.intakeConfirmationStatus)
+        let confBadge = HrpWorkerStatusStyle.confirmation(rawConfStatus)
+        let resolvedIntakeConfirmedAt = HrpDateFormatting.isoToDisplayDateTime(pickNonEmpty(entryDetail?.intakeConfirmedAt, worker.intakeConfirmedAt))
+        let resolvedEffectiveDate = HrpDateFormatting.isoToDisplay(pickNonEmpty(entryDetail?.employmentEffectiveDate, worker.employmentEffectiveDate))
         let resolvedHolder = pickNonEmpty(entryDetail?.chuTaiKhoan, worker.chuTaiKhoan)
         let resolvedAccount = pickNonEmpty(entryDetail?.soTaiKhoan, worker.soTaiKhoan)
         let resolvedBank = pickNonEmpty(entryDetail?.nganHang, worker.nganHang)
+        let canPrivilegedEditProfile = (profileDetail?.allowedActions.canPrivilegedEdit == true)
+            || (profileDetail?.allowedActions.canPrivilegedEditCccd == true)
 
         let portraitDoc = entryDetail?.documents.first(where: { $0.docType == DirectEntryContract.docTypeWorkerPortrait })
         let portraitPreviewPath = pickNonEmpty(entryDetail?.portraitPreviewPath, portraitDoc?.previewPath)
@@ -2236,19 +2832,83 @@ struct WorkerDetailSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .top, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(resolvedName.isEmpty ? "(\(resolvedCode))" : (resolvedCode.isEmpty ? resolvedName : "\(resolvedName) (\(resolvedCode))"))
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(resolvedName.isEmpty ? "(\(resolvedEpisodeCode))" : resolvedName)
                                     .font(.title3.weight(.bold))
                                     .foregroundColor(SemanticColors.textPrimary)
-                                Text("Dự án: \(resolvedProject.isEmpty ? "—" : resolvedProject) · Trạng thái: \(resolvedStatus.isEmpty ? "—" : resolvedStatus)")
+
+                                HStack(spacing: 6) {
+                                    if !resolvedWorkerCode.isEmpty {
+                                        Text("Mã NLĐ: \(resolvedWorkerCode)")
+                                            .font(.caption2.weight(.bold).monospacedDigit())
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(theme.primaryLight)
+                                            .foregroundColor(theme.primary)
+                                            .clipShape(Capsule())
+                                    }
+                                    if !resolvedEpisodeCode.isEmpty {
+                                        Text("Mã đợt: \(resolvedEpisodeCode)")
+                                            .font(.caption2.weight(.bold).monospacedDigit())
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(SemanticColors.surfaceMuted)
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+
+                                HStack(spacing: 6) {
+                                    Text(empBadge.label)
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(empBadge.backgroundColor)
+                                        .foregroundColor(empBadge.textColor)
+                                        .clipShape(Capsule())
+
+                                    if let confBadge {
+                                        Text(confBadge.label)
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(confBadge.backgroundColor)
+                                            .foregroundColor(confBadge.textColor)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+
+                                Text("Dự án: \(resolvedProject.isEmpty ? "—" : resolvedProject)")
                                     .font(.subheadline)
                                     .foregroundColor(SemanticColors.textSecondary)
                             }
                             Spacer()
-                            if isLoadingEntryDetail {
+                            if isLoadingEntryDetail || viewModel.isLoadingWorkerProfileDetail {
                                 ProgressView()
                                     .scaleEffect(0.85)
                             }
+                        }
+
+                        if canPrivilegedEditProfile, profileDetail != nil {
+                            Button {
+                                HapticsManager.selection()
+                                viewModel.privilegedProfileEditError = nil
+                                viewModel.privilegedProfileEditConflictBanner = nil
+                                showPrivilegedProfileEditSheet = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "shield.lefthalf.filled")
+                                    Text("Sửa hồ sơ gốc (Đặc quyền)")
+                                }
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(theme.primaryLight)
+                                .foregroundColor(theme.primary)
+                                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("worker_detail_privileged_edit_button")
                         }
 
                         if !portraitPreviewPath.isEmpty {
@@ -2267,7 +2927,10 @@ struct WorkerDetailSheet: View {
 
                         Divider()
                         Group {
-                            detailRow("Mã NLĐ", resolvedCode)
+                            if !resolvedWorkerCode.isEmpty {
+                                detailRow("Mã NLĐ (Hồ sơ gốc)", resolvedWorkerCode)
+                            }
+                            detailRow("Mã đợt (Dự án)", resolvedEpisodeCode)
                             detailRow("Họ và tên", resolvedName)
                             detailRow("Số CCCD", resolvedCccd)
                             detailRow("Ngày sinh", resolvedDob)
@@ -2288,7 +2951,10 @@ struct WorkerDetailSheet: View {
                             }
                             detailRow("Người tuyển", resolvedRecruiter)
                             detailRow("Ngày vào làm", resolvedStartDate)
-                            detailRow("Trạng thái", resolvedStatus)
+                            detailRow("Trạng thái làm việc", empBadge.label)
+                            if let confBadge {
+                                detailRow("Xác nhận tiếp nhận", resolvedIntakeConfirmedAt.isEmpty ? confBadge.label : "\(confBadge.label) (\(resolvedIntakeConfirmedAt))")
+                            }
                             if !resolvedEffectiveDate.isEmpty {
                                 detailRow("Ngày hiệu lực", resolvedEffectiveDate)
                             }
@@ -2302,6 +2968,96 @@ struct WorkerDetailSheet: View {
                     }
                     .padding(14)
                     .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
+
+                    // Các đợt làm việc (Episodes) từ hồ sơ gốc Phase 4
+                    if let episodes = profileDetail?.episodes, !episodes.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("Các đợt làm việc (\(episodes.count))")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundColor(theme.primary)
+                                Spacer()
+                            }
+                            ForEach(episodes) { ep in
+                                let epBadge = HrpWorkerStatusStyle.employment(ep.employmentStatus)
+                                HStack(alignment: .top, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(ep.projectName.isEmpty ? ep.projectId : ep.projectName)
+                                            .font(.caption.weight(.bold))
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                        HStack(spacing: 6) {
+                                            if !ep.employeeCode.isEmpty {
+                                                Text(ep.employeeCode)
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundColor(SemanticColors.textSecondary)
+                                            }
+                                            let startDisp = HrpDateFormatting.isoToDisplay(ep.firstWorkDate)
+                                            if !startDisp.isEmpty {
+                                                Text("Bắt đầu: \(startDisp)")
+                                                    .font(.caption2)
+                                                    .foregroundColor(SemanticColors.textMuted)
+                                            }
+                                        }
+                                    }
+                                    Spacer()
+                                    Text(epBadge.label)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(epBadge.backgroundColor)
+                                        .foregroundColor(epBadge.textColor)
+                                        .clipShape(Capsule())
+                                }
+                                .padding(10)
+                                .hrpMutedTile(cornerRadius: HrpDesignTokens.radiusXS)
+                            }
+                        }
+                        .padding(14)
+                        .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
+                    }
+
+                    // Lịch sử chỉnh sửa hồ sơ gốc (Revisions)
+                    if let revisions = profileDetail?.revisions, !revisions.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Lịch sử chỉnh sửa hồ sơ gốc (\(revisions.count))")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(theme.primary)
+
+                            ForEach(revisions) { rev in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("v\(rev.version) · \(rev.sourceFlow.isEmpty ? "Cập nhật" : rev.sourceFlow)")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                        Spacer()
+                                        Text(HrpDateFormatting.isoToDisplayDateTime(rev.createdAt))
+                                            .font(.caption2)
+                                            .foregroundColor(SemanticColors.textMuted)
+                                    }
+                                    if let actor = rev.actorDisplayName, !actor.isEmpty {
+                                        Text("Người sửa: \(actor)")
+                                            .font(.caption2)
+                                            .foregroundColor(SemanticColors.textSecondary)
+                                    }
+                                    if !rev.changedFields.isEmpty {
+                                        Text("Trường thay đổi: \(rev.changedFields.joined(separator: ", "))")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundColor(SemanticColors.textSecondary)
+                                    }
+                                    if let reason = rev.reasonNote, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Text("Lý do: \(reason)")
+                                            .font(.caption2)
+                                            .foregroundColor(theme.primaryDark)
+                                    }
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .hrpMutedTile(cornerRadius: HrpDesignTokens.radiusXS)
+                            }
+                        }
+                        .padding(14)
+                        .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
+                    }
 
                     // Hồ sơ & Ảnh đính kèm
                     VStack(alignment: .leading, spacing: 12) {
@@ -2394,6 +3150,15 @@ struct WorkerDetailSheet: View {
             .task {
                 await loadFullWorkerDetail()
             }
+            .onDisappear {
+                viewModel.clearSelectedWorkerProfileDetail()
+            }
+            .sheet(isPresented: $showPrivilegedProfileEditSheet) {
+                if let profile = viewModel.selectedWorkerProfileDetail {
+                    PrivilegedWorkerProfileEditSheet(viewModel: viewModel, initialProfile: profile)
+                        .hrpSheetPresentation(detents: [.medium, .large])
+                }
+            }
             .sheet(isPresented: Binding(
                 get: { downloadedShareUrl != nil },
                 set: { if !$0 { downloadedShareUrl = nil } }
@@ -2418,6 +3183,11 @@ struct WorkerDetailSheet: View {
         if case .success(let loadedDetail, _) = detailRes {
             entryDetail = loadedDetail
         }
+
+        let resolvedWorkerId = pickNonEmpty(entryDetail?.workerId, worker.workerId)
+        if !resolvedWorkerId.isEmpty {
+            await viewModel.loadWorkerProfileDetail(workerId: resolvedWorkerId, includeRevisions: true)
+        }
     }
 
     @ViewBuilder
@@ -2431,6 +3201,7 @@ struct WorkerDetailSheet: View {
         let previewPath = pickNonEmpty(doc?.previewPath, fallbackPreviewPath)
         let downloadPath = pickNonEmpty(doc?.downloadPath, fallbackDownloadPath, previewPath)
         let hasFile = (doc?.hasFile == true) || !previewPath.isEmpty || !downloadPath.isEmpty
+        let isInherited = !(doc?.inheritedFromEntryId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -2441,6 +3212,20 @@ struct WorkerDetailSheet: View {
                 Text(hasFile ? "Đã có tệp trên hệ thống" : "Chưa có tệp")
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(hasFile ? SemanticColors.successText : SemanticColors.textMuted)
+            }
+
+            if isInherited {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("Kế thừa từ hồ sơ gốc")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(SemanticColors.infoBg)
+                .foregroundColor(SemanticColors.infoText)
+                .clipShape(Capsule())
             }
 
             if !previewPath.isEmpty && docType != DirectEntryContract.docTypeEmploymentContract {
@@ -2540,6 +3325,235 @@ struct WorkerDetailSheet: View {
                 .textSelection(.enabled)
                 .foregroundColor(SemanticColors.textPrimary)
                 .multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+// MARK: - Privileged Worker Profile / CCCD Edit Sheet (`POST /worker-profiles/{workerId}/privileged-edit`)
+
+struct PrivilegedWorkerProfileEditSheet: View {
+    @ObservedObject var viewModel: MiniBiViewModel
+    let initialProfile: WorkerProfileDetail
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var input: WorkerProfilePrivilegedEditInput = WorkerProfilePrivilegedEditInput()
+    @State private var hasInitialized: Bool = false
+
+    var body: some View {
+        let theme = viewModel.selectedTheme
+        let liveProfile = viewModel.selectedWorkerProfileDetail ?? initialProfile
+        let canEditCccd = liveProfile.allowedActions.canPrivilegedEditCccd && !liveProfile.cccdLocked
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("\(liveProfile.workerCode) · v\(liveProfile.version)")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundColor(theme.primary)
+                        Spacer()
+                        if liveProfile.cccdLocked {
+                            Text("CCCD đã khóa theo tài khoản")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(SemanticColors.warningText)
+                        }
+                    }
+
+                    if let conflict = viewModel.privilegedProfileEditConflictBanner, !conflict.isEmpty {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(SemanticColors.warningText)
+                            Text(conflict)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.warningText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(SemanticColors.warningBg)
+                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                    }
+
+                    if let err = viewModel.privilegedProfileEditError, !err.isEmpty {
+                        Text(err)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.dangerBg)
+                            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                    }
+
+                    // Required Reason Field
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Lý do chỉnh sửa đặc quyền *")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(SemanticColors.dangerText)
+                        TextField("Nhập lý do chỉnh sửa hồ sơ gốc (bắt buộc)...", text: $input.reason)
+                            .submitLabel(.done)
+                            .font(.subheadline)
+                            .foregroundColor(SemanticColors.textPrimary)
+                            .padding(10)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(
+                                        input.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                            ? SemanticColors.dangerBorder
+                                            : SemanticColors.borderSubtle,
+                                        lineWidth: 1
+                                    )
+                            )
+                    }
+
+                    privilegedField("Họ và tên *", text: $input.displayName)
+
+                    if canEditCccd {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Số CCCD (12 chữ số)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            TextField("Nhập đủ 12 chữ số CCCD", text: Binding(
+                                get: { input.nationalId },
+                                set: { input.nationalId = String($0.filter { $0.isASCII && $0.isNumber }.prefix(12)) }
+                            ))
+                            .keyboardType(.numberPad)
+                            .submitLabel(.done)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundColor(SemanticColors.textPrimary)
+                            .padding(10)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Số CCCD (Chỉ đọc)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            HStack {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textMuted)
+                                Text(liveProfile.nationalId ?? liveProfile.nationalIdMasked ?? "—")
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundColor(SemanticColors.textSecondary)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.surfaceMuted)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Giới tính")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                        HStack(spacing: 8) {
+                            ForEach(["Nam", "Nữ", "Khác"], id: \.self) { g in
+                                let selected = input.gender.caseInsensitiveCompare(g) == .orderedSame
+                                Button {
+                                    input.gender = selected ? "" : g
+                                } label: {
+                                    Text(g)
+                                        .font(.caption.weight(selected ? .bold : .medium))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(selected ? theme.primary : SemanticColors.surfaceMuted)
+                                        .foregroundColor(selected ? .white : SemanticColors.textPrimary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    privilegedField("Ngày sinh (dd/MM/yyyy)", text: $input.dateOfBirth, placeholder: "VD: 15/08/1995")
+                    privilegedField("Số điện thoại", text: $input.phone, placeholder: "09...", keyboard: .phonePad)
+                    privilegedField("Địa chỉ / Quê quán", text: $input.address)
+                    privilegedField("Ngày cấp CCCD (dd/MM/yyyy)", text: $input.nationalIdIssuedAt, placeholder: "VD: 20/10/2021")
+                    privilegedField("Nơi cấp CCCD", text: $input.nationalIdIssuedPlace)
+                }
+                .padding(14)
+            }
+            .background(theme.background)
+            .dismissKeyboardOnTapOutside()
+            .navigationTitle("Sửa hồ sơ gốc (Đặc quyền)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        Task {
+                            let ok = await viewModel.submitPrivilegedWorkerProfileEdit(
+                                workerId: liveProfile.workerId,
+                                expectedVersion: liveProfile.version,
+                                baseline: liveProfile,
+                                input: input
+                            )
+                            if ok {
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        if viewModel.privilegedProfileEditSaving {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Text("Lưu")
+                                .fontWeight(.bold)
+                        }
+                    }
+                    .disabled(viewModel.privilegedProfileEditSaving)
+                }
+            }
+            .onAppear {
+                guard !hasInitialized else { return }
+                hasInitialized = true
+                input = WorkerProfilePrivilegedEditInput(
+                    displayName: liveProfile.displayName,
+                    nationalId: liveProfile.nationalId ?? "",
+                    dateOfBirth: HrpDateFormatting.isoToDisplay(liveProfile.dateOfBirth),
+                    gender: MiniBiViewModel.workerIdentityGenderToUi(liveProfile.gender),
+                    phone: liveProfile.phone ?? "",
+                    address: liveProfile.address ?? "",
+                    nationalIdIssuedAt: HrpDateFormatting.isoToDisplay(liveProfile.nationalIdIssuedAt),
+                    nationalIdIssuedPlace: liveProfile.nationalIdIssuedPlace ?? "",
+                    reason: ""
+                )
+            }
+        }
+    }
+
+    private func privilegedField(
+        _ label: String,
+        text: Binding<String>,
+        placeholder: String = "",
+        keyboard: UIKeyboardType = .default
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(SemanticColors.textSecondary)
+            TextField(placeholder, text: text)
+                .keyboardType(keyboard)
+                .submitLabel(.done)
+                .font(.subheadline)
+                .foregroundColor(SemanticColors.textPrimary)
+                .padding(10)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                )
         }
     }
 }
