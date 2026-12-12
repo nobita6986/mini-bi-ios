@@ -14100,7 +14100,7 @@ final class HRPBTests: XCTestCase {
 
         // 6. RBAC: CRM_AGENT forces pool_view=MINE, hides vendor source, strips CLOSED_NO_CONVERT & DNC; BoD makes 0 /leads* calls
         MockURLProtocol.resetRecordedUrls()
-        let agentLeadsRes = await crm.fetchLeads(query: CrmLeadsQuery(poolView: .unassignedPool), isAgentOnly: true)
+        let agentLeadsRes = await crm.fetchLeads(query: CrmLeadsQuery(poolView: .commonPool), isAgentOnly: true)
         guard case .success(let agentLeadsPage, _) = agentLeadsRes else { XCTFail("Expected agent fetchLeads to succeed"); return }
         let agentLeadsUrl = try XCTUnwrap(MockURLProtocol.recordedRequests().last?.url)
         XCTAssertTrue(agentLeadsUrl.contains("pool_view=MINE"), "CRM_AGENT MUST force pool_view=MINE")
@@ -14112,7 +14112,7 @@ final class HRPBTests: XCTestCase {
             careCycleId: cycleId,
             expectedVersion: 1,
             channel: .call,
-            outcome: .answeredInterested,
+            outcome: .connectedInterested,
             nextStage: .closedNoConvert,
             markDoNotContact: true,
             isAgentOnly: true
