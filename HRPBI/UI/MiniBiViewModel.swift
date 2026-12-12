@@ -981,7 +981,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func reloadBulletins(notifyNewItems: Bool = false) {
-        guard currentUser?.isPartner != true else {
+        guard isAuthenticated, let user = currentUser, !user.isPartner else {
             bulletinUnreadTotal = 0
             syncBulletinAppBadge()
             return
@@ -1012,7 +1012,7 @@ public final class MiniBiViewModel: ObservableObject {
         reset: Bool = true,
         notifyNewItems: Bool = false
     ) async {
-        guard currentUser?.isPartner != true else {
+        guard isAuthenticated, let user = currentUser, !user.isPartner else {
             bulletinItems = []
             bulletinUnreadTotal = 0
             bulletinNextCursor = nil
@@ -1106,7 +1106,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func loadBulletinDetail(bulletinId: String) async {
-        guard currentUser?.isPartner != true else { return }
+        guard isAuthenticated, let user = currentUser, !user.isPartner else { return }
         let cleanId = bulletinId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else { return }
         if let localMatch = bulletinItems.first(where: { $0.id == cleanId }) {
@@ -1176,7 +1176,7 @@ public final class MiniBiViewModel: ObservableObject {
 
     /// Opens the Bulletin sheet and navigates directly to the specified bulletin detail (if matched).
     public func openBulletinFromNotification(bulletinId: String) {
-        guard currentUser?.isPartner != true else { return }
+        guard isAuthenticated, let user = currentUser, !user.isPartner else { return }
         let cleanId = bulletinId.trimmingCharacters(in: .whitespacesAndNewlines)
         selectedBulletinCategory = .all
         if !cleanId.isEmpty {
@@ -2529,7 +2529,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func refreshNotifications() async {
-        guard currentUser?.isPartner != true else {
+        guard isAuthenticated, let user = currentUser, !user.isPartner else {
             notifications = []
             unreadNotificationCount = 0
             return
@@ -2545,7 +2545,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func markAllNotificationsRead() async {
-        guard currentUser?.isPartner != true else { return }
+        guard isAuthenticated, let user = currentUser, !user.isPartner else { return }
         _ = await notificationService.markAllAsRead()
         for i in notifications.indices {
             notifications[i].isRead = true
@@ -2554,7 +2554,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func handleNotificationTap(_ item: AppNotificationItem) async {
-        guard currentUser?.isPartner != true else { return }
+        guard isAuthenticated, let user = currentUser, !user.isPartner else { return }
         if !item.isRead {
             _ = await notificationService.markAsRead(notificationId: item.id)
             if let idx = notifications.firstIndex(where: { $0.id == item.id }) {
