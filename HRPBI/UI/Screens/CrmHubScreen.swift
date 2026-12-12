@@ -3162,24 +3162,8 @@ private struct CrmLeadDetailSheet: View {
             }
 
             // Offboarding history (strictly hide Vendor source metadata for isAgentOnly!)
-            if detail.cycle.offboardingLastProjectName != nil || detail.cycle.offboardingLastOffDate != nil {
-                var offParts: [String] = []
-                if let lp = detail.cycle.offboardingLastProjectName, !lp.isEmpty { offParts.append(lp) }
-                if let offDate = detail.cycle.offboardingLastOffDate, !offDate.isEmpty {
-                    offParts.append("Nghỉ \(HrpDateFormatting.isoToDisplay(offDate))")
-                }
-                if let days = detail.cycle.daysSinceOff {
-                    offParts.append("\(days) ngày trước")
-                }
-                if !isAgentOnly, let origin = detail.cycle.offboardingOriginKind {
-                    offParts.append(CrmLabels.offboardingOriginLabel(origin))
-                }
-                if !isAgentOnly, let partner = detail.cycle.offboardingPartnerName, !partner.isEmpty {
-                    offParts.append(partner)
-                }
-                if !offParts.isEmpty {
-                    detailMetaRow(icon: "clock.arrow.circlepath", title: "Lịch sử nghỉ việc", value: offParts.joined(separator: " · "))
-                }
+            if let summary = offboardingSummary(detail, isAgentOnly: isAgentOnly) {
+                detailMetaRow(icon: "clock.arrow.circlepath", title: "Lịch sử nghỉ việc", value: summary)
             }
 
             // Sources list
@@ -3533,6 +3517,29 @@ private struct CrmLeadDetailSheet: View {
                 .foregroundColor(SemanticColors.textPrimary)
                 .multilineTextAlignment(.trailing)
         }
+    }
+
+    private func offboardingSummary(_ detail: CrmCareCycleDetail, isAgentOnly: Bool) -> String? {
+        guard detail.cycle.offboardingLastProjectName != nil || detail.cycle.offboardingLastOffDate != nil else {
+            return nil
+        }
+        var offParts: [String] = []
+        if let lp = detail.cycle.offboardingLastProjectName, !lp.isEmpty {
+            offParts.append(lp)
+        }
+        if let offDate = detail.cycle.offboardingLastOffDate, !offDate.isEmpty {
+            offParts.append("Nghỉ \(HrpDateFormatting.isoToDisplay(offDate))")
+        }
+        if let days = detail.cycle.daysSinceOff {
+            offParts.append("\(days) ngày trước")
+        }
+        if !isAgentOnly, let origin = detail.cycle.offboardingOriginKind {
+            offParts.append(CrmLabels.offboardingOriginLabel(origin))
+        }
+        if !isAgentOnly, let partner = detail.cycle.offboardingPartnerName, !partner.isEmpty {
+            offParts.append(partner)
+        }
+        return offParts.isEmpty ? nil : offParts.joined(separator: " · ")
     }
 }
 
