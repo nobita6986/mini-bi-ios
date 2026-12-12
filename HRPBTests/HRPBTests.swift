@@ -7671,6 +7671,10 @@ final class HRPBTests: XCTestCase {
             publicJobsService: publicJobsService,
             partnerFinanceService: PartnerFinanceService(httpClient: client)
         )
+        // Re-apply explicit test baseUrl after MiniBiViewModel.init (which resets httpClient to resolvedEnv.defaultBaseUrl)
+        if let baseUrl {
+            _ = client.setBaseUrl(baseUrl)
+        }
         let cleanup = {
             try? FileManager.default.removeItem(at: tempDir)
             isolatedDefaults?.removePersistentDomain(forName: suiteName)
@@ -13105,6 +13109,7 @@ final class HRPBTests: XCTestCase {
 
         let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat1.auth", baseUrl: cat1BaseUrl)
         defer { ctx.cleanup() }
+        XCTAssertEqual(ctx.client.baseUrl, cat1BaseUrl)
         let vm = ctx.viewModel
         let repo = ctx.repository
         let cookieUrl = URL(string: "\(ctx.client.baseUrl)/api/auth/login")!
@@ -13671,6 +13676,7 @@ final class HRPBTests: XCTestCase {
             homeService: prodHome,
             crmService: CrmService(httpClient: prodClient)
         )
+        _ = prodClient.setBaseUrl("https://bi.hrpartner.vn")
         prodVm.currentUser = MiniBiUser(id: "hrp-home-1", username: "hrp.home", fullName: "Trần Quản Lý")
         prodVm.isAuthenticated = true
         prodVm.dismissBanner()
