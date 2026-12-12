@@ -7620,7 +7620,8 @@ final class HRPBTests: XCTestCase {
     @MainActor
     private func makeIsolatedAppContext(
         scopePrefix: String,
-        useMockPublicJobsService: Bool = false
+        useMockPublicJobsService: Bool = false,
+        baseUrl: String? = nil
     ) -> (
         client: BackendHttpClient,
         repository: MiniBiRepository,
@@ -7630,7 +7631,7 @@ final class HRPBTests: XCTestCase {
         testDefaults: UserDefaults,
         cleanup: () -> Void
     ) {
-        let client = makeMockHttpClient()
+        let client = baseUrl.map { makeMockHttpClientForHost($0) } ?? makeMockHttpClient()
         let keychain = KeychainStore(serviceName: "com.aistudio.minibi.\(scopePrefix).\(UUID().uuidString)")
         let suiteName = "com.aistudio.minibi.\(scopePrefix).\(UUID().uuidString)"
         let isolatedDefaults = UserDefaults(suiteName: suiteName)
@@ -7678,14 +7679,14 @@ final class HRPBTests: XCTestCase {
     }
 
     @MainActor
-    private func makeIsolatedPartnerTestContext() -> (
+    private func makeIsolatedPartnerTestContext(baseUrl: String? = nil) -> (
         client: BackendHttpClient,
         repository: MiniBiRepository,
         viewModel: MiniBiViewModel,
         reminderManager: TaskReminderManager,
         cleanup: () -> Void
     ) {
-        let ctx = makeIsolatedAppContext(scopePrefix: "partner.shell", useMockPublicJobsService: false)
+        let ctx = makeIsolatedAppContext(scopePrefix: "partner.shell", useMockPublicJobsService: false, baseUrl: baseUrl)
         return (ctx.client, ctx.repository, ctx.viewModel, ctx.reminderManager, ctx.cleanup)
     }
 
@@ -7868,7 +7869,8 @@ final class HRPBTests: XCTestCase {
             return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
         }
 
-        let ctx = makeIsolatedPartnerTestContext()
+        let isoBaseUrl = "https://partner-iso-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let ctx = makeIsolatedPartnerTestContext(baseUrl: isoBaseUrl)
         defer {
             ctx.cleanup()
             MockURLProtocol.resetRecordedUrls()
@@ -7906,8 +7908,8 @@ final class HRPBTests: XCTestCase {
         }
         XCTAssertTrue(ctvUser.isCollaboratorPartner)
 
-        let repoUrls = MockURLProtocol.recordedUrls()
-        XCTAssertEqual(repoUrls.count, 2)
+        let repoUrls = Self.recordedUrls(forBaseUrl: isoBaseUrl)
+        XCTAssertEqual(repoUrls.count, 2, "Expected 2 auth requests on \(isoBaseUrl); got \(repoUrls)")
         XCTAssertTrue(repoUrls.contains(where: { $0.contains("/api/auth/login") }))
         XCTAssertTrue(repoUrls.contains(where: { $0.contains("/api/auth/session") }))
         for prefix in forbiddenPrefixes {
@@ -7931,7 +7933,7 @@ final class HRPBTests: XCTestCase {
         await viewModel.loadCrmAccess()
         try await Task.sleep(nanoseconds: 150_000_000)
 
-        let vmUrls = MockURLProtocol.recordedUrls()
+        let vmUrls = Self.recordedUrls(forBaseUrl: isoBaseUrl)
         for prefix in forbiddenPrefixes {
             XCTAssertFalse(
                 vmUrls.contains(where: { $0.contains(prefix) }),
@@ -7957,7 +7959,7 @@ final class HRPBTests: XCTestCase {
         await viewModel.loadCrmAccess()
         try await Task.sleep(nanoseconds: 100_000_000)
 
-        let ctvVmUrls = MockURLProtocol.recordedUrls()
+        let ctvVmUrls = Self.recordedUrls(forBaseUrl: isoBaseUrl)
         for prefix in forbiddenPrefixes {
             XCTAssertFalse(
                 ctvVmUrls.contains(where: { $0.contains(prefix) }),
@@ -11529,6 +11531,14 @@ final class HRPBTests: XCTestCase {
         )
     }
 
+    private static func recordedUrls(forBaseUrl baseUrl: String) -> [String] {
+        MockURLProtocol.recordedUrls().filter { $0.hasPrefix(baseUrl) }
+    }
+
+    private static func recordedRequests(forBaseUrl baseUrl: String) -> [RecordedMockRequest] {
+        MockURLProtocol.recordedRequests().filter { $0.url.hasPrefix(baseUrl) }
+    }
+
     @MainActor
     func testPhase4CccdLookupLeadingZeroStaleTaskCancellationAndNetworkErrorNeverNotFound() async throws {
         DirectEntryService.resetCapabilityCache()
@@ -13003,6 +13013,7 @@ final class HRPBTests: XCTestCase {
 
     @MainActor
     func testV117Category1_AuthPartnerClosureLoginModeFailClosedAndPostLogin403() async throws {
+        let cat1BaseUrl = "https://v117-cat1-\(UUID().uuidString.prefix(8).lowercased()).test"
         var capturedLoginBodies: [[String: Any]] = []
         var authSessionActorMode = "partner" // "partner" | "hrp"
         var authLoginActorMode = "partner"   // "partner" | "hrp"
@@ -13012,7 +13023,7 @@ final class HRPBTests: XCTestCase {
         MockURLProtocol.requestHandler = { req in
             let url = req.url!
             let path = url.path
-            if path == "/api/auth/login" {
+            if url.absoluteString.hasPrefix(cat1BaseUrl), path == "/api/auth/login" {
                 if let data = req.httpBody,
                    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     capturedLoginBodies.append(json)
@@ -13092,7 +13103,7 @@ final class HRPBTests: XCTestCase {
             return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
         }
 
-        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat1.auth")
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat1.auth", baseUrl: cat1BaseUrl)
         defer { ctx.cleanup() }
         let vm = ctx.viewModel
         let repo = ctx.repository
@@ -13124,9 +13135,12 @@ final class HRPBTests: XCTestCase {
         XCTAssertNil(vm.currentUser)
         XCTAssertFalse(ctx.client.cookieStore.hasSessionCookie(), "Partner cookie must be wiped on fail-closed bootstrap")
         XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
-        let bootstrapUrls = MockURLProtocol.recordedUrls()
-        XCTAssertTrue(bootstrapUrls.contains(where: { $0.contains("/api/auth/logout") }), "Best-effort POST /api/auth/logout must fire")
-        XCTAssertFalse(bootstrapUrls.contains(where: { $0.contains("/api/home/") || $0.contains("/api/hrp-profiles/") || $0.contains("/api/crm/") }))
+        let bootstrapUrls = Self.recordedUrls(forBaseUrl: cat1BaseUrl)
+        XCTAssertTrue(bootstrapUrls.contains(where: { $0.contains("/api/auth/logout") }), "Best-effort POST /api/auth/logout must fire; got \(bootstrapUrls)")
+        XCTAssertFalse(
+            bootstrapUrls.contains(where: { $0.contains("/api/home/") || $0.contains("/api/hrp-profiles/") || $0.contains("/api/crm/") }),
+            "Fail-closed partner bootstrap must NEVER call /api/home, /api/hrp-profiles, or /api/crm; got \(bootstrapUrls)"
+        )
 
         // 3. Fail-closed on performLogin when /api/auth/login returns actor.partner_account != nil (always sends login_mode:"hrp")
         MockURLProtocol.resetRecordedUrls()
@@ -13141,9 +13155,12 @@ final class HRPBTests: XCTestCase {
         XCTAssertNil(vm.currentUser)
         XCTAssertFalse(ctx.client.cookieStore.hasSessionCookie())
         XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
-        let partnerLoginUrls = MockURLProtocol.recordedUrls()
-        XCTAssertTrue(partnerLoginUrls.contains(where: { $0.contains("/api/auth/logout") }))
-        XCTAssertFalse(partnerLoginUrls.contains(where: { $0.contains("/api/home/") || $0.contains("/api/hrp-profiles/") || $0.contains("/api/crm/") }))
+        let partnerLoginUrls = Self.recordedUrls(forBaseUrl: cat1BaseUrl)
+        XCTAssertTrue(partnerLoginUrls.contains(where: { $0.contains("/api/auth/logout") }), "Best-effort POST /api/auth/logout must fire; got \(partnerLoginUrls)")
+        XCTAssertFalse(
+            partnerLoginUrls.contains(where: { $0.contains("/api/home/") || $0.contains("/api/hrp-profiles/") || $0.contains("/api/crm/") }),
+            "Fail-closed partner login must NEVER call /api/home, /api/hrp-profiles, or /api/crm; got \(partnerLoginUrls)"
+        )
 
         // 4. HRP login succeeds with login_mode:"hrp", then post-login 403 ACCOUNT_NOT_AVAILABLE & AUTH_LOGIN_MODE_MISMATCH auto-sign out
         authLoginActorMode = "hrp"
@@ -13241,7 +13258,8 @@ final class HRPBTests: XCTestCase {
             return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
         }
 
-        let client = makeMockHttpClient()
+        let cat2BaseUrl = "https://v117-cat2-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let client = makeMockHttpClientForHost(cat2BaseUrl)
         let directEntry = DirectEntryService(httpClient: client)
 
         // 2. Form 1: PATCH /api/direct-entry/worker-profiles/{id} — blank or masked input on masked baseline OMITS "phone" key
@@ -13255,7 +13273,7 @@ final class HRPBTests: XCTestCase {
             originalPhoneMasked: true
         )
         if case .failure(let msg, _, _, _) = patchBlankRes { XCTFail("Expected PATCH blank-on-masked to succeed: \(msg)") }
-        let patchBlankReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let patchBlankReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat2BaseUrl).last)
         let patchBlankBody = try XCTUnwrap(Self.parseJsonDictionary(patchBlankReq.bodyString))
         let patchBlankInner = try XCTUnwrap(patchBlankBody["patch"] as? [String: Any])
         XCTAssertNil(patchBlankInner["phone"], "PATCH worker-profile MUST omit 'phone' key when blank on masked baseline")
@@ -13270,7 +13288,7 @@ final class HRPBTests: XCTestCase {
             originalPhoneMasked: true
         )
         if case .failure(let msg, _, _, _) = patchMaskedRes { XCTFail("Expected PATCH masked-on-masked to succeed: \(msg)") }
-        let patchMaskedBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        let patchMaskedBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat2BaseUrl).last).bodyString))
         let patchMaskedInner = try XCTUnwrap(patchMaskedBody["patch"] as? [String: Any])
         XCTAssertNil(patchMaskedInner["phone"], "PATCH worker-profile MUST omit 'phone' key when masked string passed on masked baseline")
 
@@ -13290,7 +13308,8 @@ final class HRPBTests: XCTestCase {
         }
         XCTAssertEqual(patchErrStatus, 400)
         XCTAssertEqual(patchErrCode, "WORKER_PHONE_INVALID")
-        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty)
+        let patchStarUrls = Self.recordedUrls(forBaseUrl: cat2BaseUrl)
+        XCTAssertTrue(patchStarUrls.isEmpty, "Unmasked '*' phone must fail locally with 0 HTTP calls; got \(patchStarUrls)")
 
         // 3. Form 2: POST /api/direct-entry/worker-profiles/{id}/privileged-edit — omits "phone" on masked baseline; rejects unmasked "*"
         MockURLProtocol.resetRecordedUrls()
@@ -13304,7 +13323,7 @@ final class HRPBTests: XCTestCase {
             originalPhoneMasked: true
         )
         if case .failure(let msg, _, _, _) = privProfileRes { XCTFail("Expected privileged-edit profile to succeed: \(msg)") }
-        let privProfileBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        let privProfileBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat2BaseUrl).last).bodyString))
         let privProfilePatch = try XCTUnwrap(privProfileBody["patch"] as? [String: Any])
         XCTAssertNil(privProfilePatch["phone"], "Privileged profile edit MUST omit 'phone' key when blank on masked baseline")
 
@@ -13323,7 +13342,8 @@ final class HRPBTests: XCTestCase {
             return
         }
         XCTAssertEqual(privProfileErrCode, "WORKER_PHONE_INVALID")
-        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty)
+        let privProfileStarUrls = Self.recordedUrls(forBaseUrl: cat2BaseUrl)
+        XCTAssertTrue(privProfileStarUrls.isEmpty, "Privileged profile edit with unmasked '*' must fire 0 HTTP calls; got \(privProfileStarUrls)")
 
         // 4. Form 3: POST /api/direct-entry/change-requests — strictly sends ["state": "omitted"] for masked phone
         var crInput = DirectEntryService.buildDirectEditFormInput(from: entryWithOmittedFlag)
@@ -13339,7 +13359,7 @@ final class HRPBTests: XCTestCase {
             idempotencyKey: UUID().uuidString.lowercased()
         )
         if case .failure(let msg, _, _, _) = crRes { XCTFail("Expected change-request to succeed: \(msg)") }
-        let crReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let crReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat2BaseUrl).last)
         let crBody = try XCTUnwrap(Self.parseJsonDictionary(crReq.bodyString))
         let crItems = try XCTUnwrap(crBody["items"] as? [[String: Any]])
         let crProposal = try XCTUnwrap(crItems.first?["proposal"] as? [String: Any])
@@ -13386,7 +13406,7 @@ final class HRPBTests: XCTestCase {
             originalPhoneMasked: true
         )
         if case .failure(let msg, _, _, _) = privEntryRes { XCTFail("Expected entry privileged-edit to succeed: \(msg)") }
-        let privEntryReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let privEntryReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat2BaseUrl).last)
         let privEntryBody = try XCTUnwrap(Self.parseJsonDictionary(privEntryReq.bodyString))
         let privEntryPatchSent = try XCTUnwrap(privEntryBody["patch"] as? [String: Any])
         let privEntryWdSent = try XCTUnwrap(privEntryPatchSent["worker_details"] as? [String: Any])
@@ -13985,7 +14005,8 @@ final class HRPBTests: XCTestCase {
             return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
         }
 
-        let client = makeMockHttpClient()
+        let cat5BaseUrl = "https://v117-cat5-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let client = makeMockHttpClientForHost(cat5BaseUrl)
         let crm = CrmService(httpClient: client)
         let directEntry = DirectEntryService(httpClient: client)
 
@@ -14006,7 +14027,7 @@ final class HRPBTests: XCTestCase {
         MockURLProtocol.resetRecordedUrls()
         let linkedRes = await crm.convertTier1(careCycleId: cycleId, targetProjectId: projectId, useLinkedWorkerCccd: true, cccd: "001234567890")
         if case .failure(let msg, _, _, _) = linkedRes { XCTFail("Linked convert-tier1 failed: \(msg)") }
-        let linkedReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let linkedReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last)
         XCTAssertTrue(linkedReq.url.contains("/api/crm/leads/\(cycleId)/convert-tier1"))
         XCTAssertFalse(linkedReq.url.contains("/convert-cccd"))
         XCTAssertNotNil(Self.headerValue(linkedReq.headers, name: "Idempotency-Key"))
@@ -14019,7 +14040,7 @@ final class HRPBTests: XCTestCase {
         MockURLProtocol.resetRecordedUrls()
         let manualRes = await crm.convertTier1(careCycleId: cycleId, targetProjectId: projectId, useLinkedWorkerCccd: false, cccd: "001234567890", displayName: "Nguyễn Leading Zero")
         if case .failure(let msg, _, _, _) = manualRes { XCTFail("Manual convert-tier1 failed: \(msg)") }
-        let manualBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        let manualBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last).bodyString))
         XCTAssertEqual(manualBody["cccd"] as? String, "001234567890", "Leading-0 12-digit CCCD must be preserved")
         XCTAssertEqual(manualBody["display_name"] as? String, "Nguyễn Leading Zero")
         XCTAssertNil(manualBody["idempotency_key"])
@@ -14027,7 +14048,7 @@ final class HRPBTests: XCTestCase {
         // 3. POST-only /appointments (no PATCH!), create omits appointment_id, update requires appointment_id + expected_version >= 1
         MockURLProtocol.resetRecordedUrls()
         _ = await crm.saveAppointment(careCycleId: cycleId, scheduledAt: "2026-11-06T09:00:00+07:00")
-        let createApptReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let createApptReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last)
         XCTAssertEqual(createApptReq.method, "POST")
         let createApptBody = try XCTUnwrap(Self.parseJsonDictionary(createApptReq.bodyString))
         XCTAssertNil(createApptBody["appointment_id"])
@@ -14039,7 +14060,7 @@ final class HRPBTests: XCTestCase {
 
         MockURLProtocol.resetRecordedUrls()
         _ = await crm.saveAppointment(careCycleId: cycleId, appointmentId: apptId, expectedVersion: 1, scheduledAt: "2026-11-06T10:00:00+07:00")
-        let updateApptReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let updateApptReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last)
         XCTAssertEqual(updateApptReq.method, "POST")
         let updateApptBody = try XCTUnwrap(Self.parseJsonDictionary(updateApptReq.bodyString))
         XCTAssertEqual(updateApptBody["appointment_id"] as? String, apptId)
@@ -14048,7 +14069,7 @@ final class HRPBTests: XCTestCase {
         // 4. GET /api/crm/handoffs ONLY emits optional project_id (NEVER status/page/page_size)
         MockURLProtocol.resetRecordedUrls()
         _ = await crm.fetchHandoffs(projectId: projectId)
-        let handoffReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let handoffReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last)
         let handoffQuery = URLComponents(string: handoffReq.url)?.queryItems ?? []
         XCTAssertEqual(handoffQuery.map(\.name), ["project_id"])
         XCTAssertEqual(handoffQuery.first?.value, projectId)
@@ -14059,14 +14080,14 @@ final class HRPBTests: XCTestCase {
         // 5. resolveDispute, qlda-respond, acknowledge-mismatch, recheck-dispute, GET /disputes flat total, DELETE /presets
         MockURLProtocol.resetRecordedUrls()
         _ = await crm.resolveDispute(disputeId: disputeId, expectedVersion: 1, decision: .approveClaimant, note: "Xác nhận chứng cứ hợp lệ")
-        let resolveApproveBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        let resolveApproveBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last).bodyString))
         XCTAssertEqual(resolveApproveBody["decision"] as? String, "APPROVE_CLAIMANT")
         XCTAssertNotEqual(resolveApproveBody["decision"] as? String, "APPROVED_FOR_CLAIMANT")
         XCTAssertNil(resolveApproveBody["idempotency_key"])
 
         MockURLProtocol.resetRecordedUrls()
         _ = await crm.resolveDispute(disputeId: disputeId, expectedVersion: 1, decision: .reject, note: "Không đủ căn cứ ghi công")
-        let resolveRejectBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        let resolveRejectBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last).bodyString))
         XCTAssertEqual(resolveRejectBody["decision"] as? String, "REJECT")
         XCTAssertNotEqual(resolveRejectBody["decision"] as? String, "REJECTED")
 
@@ -14086,12 +14107,12 @@ final class HRPBTests: XCTestCase {
         guard case .success(let disputesPage, _) = disputesRes else { XCTFail("Expected GET /api/crm/disputes to succeed"); return }
         XCTAssertEqual(disputesPage.total, 2, "Must parse flat total from GET /api/crm/disputes")
         XCTAssertEqual(disputesPage.items.map(\.projectId), [projectId], "projectId filters client-side")
-        let disputesReqUrl = try XCTUnwrap(MockURLProtocol.recordedRequests().last?.url)
+        let disputesReqUrl = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last?.url)
         XCTAssertFalse(disputesReqUrl.contains("project_id="))
 
         MockURLProtocol.resetRecordedUrls()
         _ = await crm.deletePreset(presetId: presetId, expectedVersion: 2)
-        let delPresetReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let delPresetReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last)
         XCTAssertEqual(delPresetReq.method, "DELETE")
         XCTAssertTrue(delPresetReq.url.contains("/api/crm/presets/\(presetId)?expected_version=2"))
         XCTAssertTrue(delPresetReq.bodyString.isEmpty, "DELETE preset must send empty body")
@@ -14102,7 +14123,7 @@ final class HRPBTests: XCTestCase {
         MockURLProtocol.resetRecordedUrls()
         let agentLeadsRes = await crm.fetchLeads(query: CrmLeadsQuery(poolView: .commonPool), isAgentOnly: true)
         guard case .success(let agentLeadsPage, _) = agentLeadsRes else { XCTFail("Expected agent fetchLeads to succeed"); return }
-        let agentLeadsUrl = try XCTUnwrap(MockURLProtocol.recordedRequests().last?.url)
+        let agentLeadsUrl = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last?.url)
         XCTAssertTrue(agentLeadsUrl.contains("pool_view=MINE"), "CRM_AGENT MUST force pool_view=MINE")
         XCTAssertNil(agentLeadsPage.items.first?.offboardingPartnerName, "CRM_AGENT must hide vendor source metadata")
         XCTAssertNotEqual(agentLeadsPage.items.first?.offboardingOriginKind, .vendor)
@@ -14117,11 +14138,12 @@ final class HRPBTests: XCTestCase {
             markDoNotContact: true,
             isAgentOnly: true
         )
-        let agentAttemptBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        let agentAttemptBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last).bodyString))
         XCTAssertNil(agentAttemptBody["new_stage"], "CRM_AGENT must strip CLOSED_NO_CONVERT")
         XCTAssertEqual(agentAttemptBody["mark_do_not_contact"] as? Bool, false, "CRM_AGENT must strip DNC")
 
-        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat5.bod")
+        let bodBaseUrl = "https://v117-cat5-bod-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat5.bod", baseUrl: bodBaseUrl)
         defer { ctx.cleanup() }
         let bodVm = ctx.viewModel
         bodVm.currentUser = MiniBiUser(id: "bod-1", username: "bod.exec", fullName: "Giám Đốc")
@@ -14130,7 +14152,8 @@ final class HRPBTests: XCTestCase {
         XCTAssertTrue(bodVm.crmAccess.isPureBodViewer)
         MockURLProtocol.resetRecordedUrls()
         await bodVm.loadCrmLeads(reset: true)
-        XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/crm/leads") }), "Pure BoD viewer MUST make 0 /leads* calls")
+        let bodUrls = Self.recordedUrls(forBaseUrl: bodBaseUrl)
+        XCTAssertFalse(bodUrls.contains(where: { $0.contains("/api/crm/leads") }), "Pure BoD viewer MUST make 0 /leads* calls; got \(bodUrls)")
         XCTAssertTrue(bodVm.crmLeads.isEmpty)
 
         // 7. z.strictObject routes: ZERO "idempotency_key" in JSON body + ZERO of the 10 forbidden authority headers
@@ -14141,13 +14164,13 @@ final class HRPBTests: XCTestCase {
         _ = await crm.lookupDisputes(phoneOrCccd: "0987654321")
         _ = await directEntry.submitTemporaryLoanDecision(targetEntryId: targetEntryId, decision: "APPROVE", note: "OK", idempotencyKey: UUID().uuidString.lowercased())
 
-        let strictRequests = MockURLProtocol.recordedRequests().filter {
+        let strictRequests = Self.recordedRequests(forBaseUrl: cat5BaseUrl).filter {
             $0.url.contains("/api/crm/notifications")
                 || $0.url.contains("/api/crm/leads/phone-check")
                 || $0.url.contains("/api/crm/disputes/lookup")
                 || $0.url.contains("/temporary-loan/decision")
         }
-        XCTAssertEqual(strictRequests.count, 5)
+        XCTAssertEqual(strictRequests.count, 5, "Expected 5 z.strictObject requests on \(cat5BaseUrl); got \(strictRequests.map(\.url))")
         for req in strictRequests {
             let bodyDict = try XCTUnwrap(Self.parseJsonDictionary(req.bodyString))
             XCTAssertNil(bodyDict["idempotency_key"], "z.strictObject route \(req.url) MUST NOT include idempotency_key in JSON body")
@@ -14274,7 +14297,8 @@ final class HRPBTests: XCTestCase {
             return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
         }
 
-        let client = makeMockHttpClient()
+        let cat6BaseUrl = "https://v117-cat6-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let client = makeMockHttpClientForHost(cat6BaseUrl)
         let directEntry = DirectEntryService(httpClient: client)
 
         // 1. attachWorkerProfileToProject TEMPORARY_LOAN validation: internal HRP only & active ON status
@@ -14307,7 +14331,8 @@ final class HRPBTests: XCTestCase {
         )
         guard case .failure(_, _, let offCode, _) = offStatusRes else { XCTFail("Expected LOAN_REQUIRES_ACTIVE_STATUS"); return }
         XCTAssertEqual(offCode, "LOAN_REQUIRES_ACTIVE_STATUS")
-        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty)
+        let loanValidationUrls = Self.recordedUrls(forBaseUrl: cat6BaseUrl)
+        XCTAssertTrue(loanValidationUrls.isEmpty, "Invalid TEMPORARY_LOAN attach must fail locally with 0 HTTP calls; got \(loanValidationUrls)")
 
         // Valid TEMPORARY_LOAN attach emits exact fields & parses all 7 Temporary Loan fields (NO loan_status)
         let attachRes = await directEntry.attachWorkerProfileToProject(
@@ -14323,7 +14348,7 @@ final class HRPBTests: XCTestCase {
             idempotencyKey: UUID().uuidString.lowercased()
         )
         guard case .success(let attachResult, _) = attachRes else { XCTFail("Expected TEMPORARY_LOAN attach to succeed"); return }
-        let attachBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        let attachBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat6BaseUrl).last).bodyString))
         XCTAssertEqual(attachBody["assignment_kind"] as? String, "TEMPORARY_LOAN")
         XCTAssertEqual(attachBody["loan_home_entry_id"] as? String, homeEntryId)
         XCTAssertTrue(attachResult.isTemporaryLoan)
@@ -14376,7 +14401,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(decResult.decision, "APPROVE")
         XCTAssertEqual(decResult.targetEntryId, targetEntryId)
         XCTAssertEqual(decResult.duplicateKpiSuppressed, true)
-        let decReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let decReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat6BaseUrl).last)
         XCTAssertEqual(decReq.method, "POST")
         XCTAssertTrue(decReq.url.contains("/api/direct-entry/entries/\(targetEntryId)/temporary-loan/decision"))
         XCTAssertEqual(Self.headerValue(decReq.headers, name: "Idempotency-Key"), "loan-idem-key-001")
@@ -14507,7 +14532,8 @@ final class HRPBTests: XCTestCase {
         }
         XCTAssertEqual(reopenStatus, 400)
         XCTAssertEqual(reopenCode, "WORKER_EDIT_REASON_REQUIRED")
-        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty)
+        let reopenUrls = Self.recordedUrls(forBaseUrl: cat6BaseUrl)
+        XCTAssertTrue(reopenUrls.isEmpty, "Reopening OFF -> ON without reason must fail locally with 0 HTTP calls; got \(reopenUrls)")
 
         let reopenWithReason = await directEntry.submitPrivilegedEdit(
             entryId: homeEntryId,
