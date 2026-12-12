@@ -9,10 +9,18 @@ final class HRPBTests: XCTestCase {
     override func setUp() {
         super.setUp()
         DirectEntryService.resetCapabilityCache()
+        HomeService.resetCapabilityCache()
+        CrmService.resetCapabilityCache()
+        MockURLProtocol.requestHandler = nil
+        MockURLProtocol.resetRecordedUrls()
     }
 
     override func tearDown() {
+        MockURLProtocol.requestHandler = nil
+        MockURLProtocol.resetRecordedUrls()
         DirectEntryService.resetCapabilityCache()
+        HomeService.resetCapabilityCache()
+        CrmService.resetCapabilityCache()
         super.tearDown()
     }
 
@@ -1104,15 +1112,16 @@ final class HRPBTests: XCTestCase {
             URLQueryItem(name: "to", value: "2026-10-27")
         ])
 
-        // Navigation menu order: Tổng quan - Báo cáo - Chấm công - Nhân sự - Tuyển dụng (Cấp mới moved inside Nhân sự)
+        // Navigation menu order: Tổng quan - Báo cáo - Công & Phép - NLĐ - Tuyển dụng (Cấp mới moved inside NLĐ)
         XCTAssertEqual(
             MiniBiNavDestination.mainMenuDestinations,
             [.dashboard, .workReports, .attendance, .workers, .recruitment]
         )
         XCTAssertEqual(
             MiniBiNavDestination.mainMenuDestinations.map(\.titleVi),
-            ["Tổng quan", "Báo cáo", "Chấm công", "Nhân sự", "Tuyển dụng"]
+            ["Tổng quan", "Báo cáo", "Công & Phép", "NLĐ", "Tuyển dụng"]
         )
+        XCTAssertEqual(MiniBiNavDestination.crm.titleVi, "CRM")
         XCTAssertFalse(MiniBiNavDestination.mainMenuDestinations.contains(.newEntry))
         XCTAssertTrue(MiniBiNavDestination.allCases.contains(.newEntry))
         XCTAssertEqual(MiniBiNavDestination.recruitment.screenTitleVi, "Tin tuyển dụng")
@@ -4022,9 +4031,11 @@ final class HRPBTests: XCTestCase {
         _ = await vm.syncAttendanceTimeAnchorOnly(force: false, isAutomatic: true)
         XCTAssertEqual(vm.currentDestination, .recruitment)
 
-        // 3. Switching to `.dashboard` loads Dashboard data lazily on demand
+        // 3. Switching to `.dashboard` loads Home summary first (`.mySpace`), and deep reporting loads lazily on demand
         vm.navigateTo(.dashboard)
         XCTAssertEqual(vm.currentDestination, .dashboard)
+        try await waitForRecordedUrl(containing: "/api/home/summary")
+        vm.setOverviewDisplayMode(.deepReporting)
         try await waitForRecordedUrl(containing: "/api/direct-entry/workers")
         await vm.performLogout()
     }
@@ -7466,7 +7477,7 @@ final class HRPBTests: XCTestCase {
 
     @MainActor
     func testLoginPayload_HRP_NoLoginMode() async throws {
-        // HRP login: body must have ONLY "email" + "password" — no "login_mode"
+        // BREAKING #1 (v1.1.7): HRP login ALWAYS sends explicit "login_mode": "hrp"
         var capturedBody: [String: Any]? = nil
         MockURLProtocol.resetRecordedUrls()
         MockURLProtocol.requestHandler = { req in
@@ -7483,16 +7494,15 @@ final class HRPBTests: XCTestCase {
         let client = makeMockHttpClient()
         let repo = MiniBiRepository(httpClient: client, keychain: KeychainStore(serviceName: "com.aistudio.minibi.partnertest1.\(UUID().uuidString)"))
         _ = await repo.login(identifier: "hrp@example.com", password: "pass123")
-        // Verify no login_mode in body
         XCTAssertNotNil(capturedBody, "Login body must be captured")
-        XCTAssertNotNil(capturedBody?["email"])
+        XCTAssertEqual(capturedBody?["email"] as? String, "hrp@example.com")
         XCTAssertNotNil(capturedBody?["password"])
-        XCTAssertNil(capturedBody?["login_mode"], "HRP login must NOT send login_mode")
+        XCTAssertEqual(capturedBody?["login_mode"] as? String, "hrp", "v1.1.7 login must ALWAYS send login_mode: hrp")
     }
 
     @MainActor
     func testLoginPayload_Partner_HasLoginMode() async throws {
-        // Partner login: body must include "login_mode": "partner"
+        // BREAKING #1 (v1.1.7): Partner portal is closed — even if legacy loginMode:"partner" is passed, wire payload forces "login_mode": "hrp"
         var capturedBody: [String: Any]? = nil
         MockURLProtocol.resetRecordedUrls()
         MockURLProtocol.requestHandler = { req in
@@ -7509,7 +7519,7 @@ final class HRPBTests: XCTestCase {
         let client = makeMockHttpClient()
         let repo = MiniBiRepository(httpClient: client, keychain: KeychainStore(serviceName: "com.aistudio.minibi.partnertest2.\(UUID().uuidString)"))
         _ = await repo.login(identifier: "VND001", password: "pass123", loginMode: "partner")
-        XCTAssertEqual(capturedBody?["login_mode"] as? String, "partner", "Partner login must send login_mode: partner")
+        XCTAssertEqual(capturedBody?["login_mode"] as? String, "hrp", "Partner login mode is closed; client must force login_mode: hrp")
         XCTAssertEqual(capturedBody?["email"] as? String, "VND001")
     }
 
@@ -7799,54 +7809,19 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vendorNoName.topBarDisplayName, "VND002")
         XCTAssertEqual(hrpHandleFallback.topBarDisplayName, "hrp.handle")
 
-        func assertUnifiedHeaderPreserved(expectedDisplayName: String, contextLabel: String) {
-            XCTAssertEqual(viewModel.currentDestination, .partnerPortal, contextLabel)
-            XCTAssertFalse(viewModel.shouldShowTopBarBulletinAndReminder, contextLabel)
-            XCTAssertFalse(viewModel.environmentConfig.appBrandBadgeText.isEmpty, contextLabel)
-            XCTAssertEqual(viewModel.environmentConfig.appBrandBadgeText, "BI", contextLabel)
-            XCTAssertEqual(viewModel.headerUserDisplayName, expectedDisplayName, contextLabel)
-        }
+        // BREAKING #1 (v1.1.7): Partner/CTV sessions are fail-closed on establishment and return to Login with AUTH_LOGIN_MODE_MISMATCH
+        let expectedClosureMessage = BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"]
 
         viewModel.onAuthenticatedSessionEstablished(user: vendorWithName)
-        XCTAssertEqual(viewModel.selectedPartnerTab, .overview)
-        XCTAssertNil(viewModel.selectedPartnerAccountSubSection)
-        XCTAssertEqual(viewModel.visiblePartnerTabs.count, 5)
-        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Vendor initial session")
+        XCTAssertFalse(viewModel.isAuthenticated)
+        XCTAssertNil(viewModel.currentUser)
+        XCTAssertEqual(viewModel.loginErrorMessage, expectedClosureMessage)
 
-        for tab in [PartnerPortalTab.workers, .finance, .recruitment, .account] {
-            viewModel.selectPartnerTab(tab)
-            XCTAssertEqual(viewModel.selectedPartnerTab, tab)
-            XCTAssertNil(viewModel.selectedPartnerAccountSubSection)
-            assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Vendor tab \(tab.rawValue)")
-        }
-
-        viewModel.openPartnerAccountSubSection(.profile)
-        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
-        XCTAssertEqual(viewModel.selectedPartnerAccountSubSection, .profile)
-        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Partner profile sub-section")
-
-        viewModel.openPartnerAccountSubSection(.changePassword)
-        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
-        XCTAssertEqual(viewModel.selectedPartnerAccountSubSection, .changePassword)
-        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Partner change password sub-section")
-
-        viewModel.closePartnerAccountSubSection()
-        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
-        XCTAssertNil(viewModel.selectedPartnerAccountSubSection)
-        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Close partner sub-section")
-
-        viewModel.openPartnerAccountSubSection(.profile)
-        XCTAssertEqual(viewModel.selectedPartnerAccountSubSection, .profile)
-        viewModel.selectPartnerTab(.account)
-        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
-        XCTAssertNil(viewModel.selectedPartnerAccountSubSection, "Re-tapping account tab should return to account root")
-        assertUnifiedHeaderPreserved(expectedDisplayName: "Công ty TNHH An Phát", contextLabel: "Re-tap account tab")
-
-        // Partner code fallback when fullName is empty
         viewModel.onAuthenticatedSessionEstablished(user: vendorNoName)
-        assertUnifiedHeaderPreserved(expectedDisplayName: "VND002", contextLabel: "Vendor partnerCode fallback")
+        XCTAssertFalse(viewModel.isAuthenticated)
+        XCTAssertNil(viewModel.currentUser)
+        XCTAssertEqual(viewModel.loginErrorMessage, expectedClosureMessage)
 
-        // CTV role restrictions & non-partner destination guard
         let ctvUser = MiniBiUser(
             id: "ctv-hdr-1",
             username: "ctv001",
@@ -7859,28 +7834,16 @@ final class HRPBTests: XCTestCase {
             )
         )
         viewModel.onAuthenticatedSessionEstablished(user: ctvUser)
-        XCTAssertEqual(viewModel.selectedPartnerTab, .recruitment)
-        XCTAssertEqual(viewModel.visiblePartnerTabs, [.recruitment, .account])
-        assertUnifiedHeaderPreserved(expectedDisplayName: "CTV Trần Thị Hoa", contextLabel: "CTV initial session")
+        XCTAssertFalse(viewModel.isAuthenticated)
+        XCTAssertNil(viewModel.currentUser)
+        XCTAssertEqual(viewModel.loginErrorMessage, expectedClosureMessage)
 
-        for forbiddenTab in [PartnerPortalTab.overview, .workers, .finance] {
-            viewModel.selectPartnerTab(forbiddenTab)
-            XCTAssertEqual(viewModel.selectedPartnerTab, .recruitment, "CTV must not switch to \(forbiddenTab.rawValue)")
-        }
-
-        viewModel.selectPartnerTab(.account)
-        XCTAssertEqual(viewModel.selectedPartnerTab, .account)
-        assertUnifiedHeaderPreserved(expectedDisplayName: "CTV Trần Thị Hoa", contextLabel: "CTV account tab")
-
-        for forbiddenDest in [MiniBiNavDestination.dashboard, .attendance, .workers, .workReports, .recruitment, .newEntry] {
-            viewModel.navigateTo(forbiddenDest)
-            XCTAssertEqual(viewModel.currentDestination, .partnerPortal, "Partner must not navigate to \(forbiddenDest.rawValue)")
-        }
-
-        // Verify HRP contrast keeps bulletin + reminder top bar controls visible
+        // Verify HRP contrast keeps bulletin + reminder top bar controls visible and brand badge intact
         viewModel.currentUser = hrpHandleFallback
         viewModel.isAuthenticated = true
         XCTAssertTrue(viewModel.shouldShowTopBarBulletinAndReminder)
+        XCTAssertEqual(viewModel.environmentConfig.appBrandBadgeText, "BI")
+        XCTAssertEqual(viewModel.headerUserDisplayName, "hrp.handle")
     }
 
     @MainActor
@@ -7914,6 +7877,9 @@ final class HRPBTests: XCTestCase {
         let viewModel = ctx.viewModel
 
         let forbiddenPrefixes = [
+            "/api/home/",
+            "/api/hrp-profiles/",
+            "/api/crm/",
             "/api/direct-entry/",
             "/api/attendance/",
             "/api/work-reports/",
@@ -7925,17 +7891,17 @@ final class HRPBTests: XCTestCase {
             "/api/salary-advance/"
         ]
 
-        // 1. Repository login(loginMode: "partner") + fetchCurrentUser() for Vendor & CTV must hit ONLY auth endpoints
+        // 1. Repository login + fetchCurrentUser for Partner actors hit ONLY auth endpoints (and force login_mode: "hrp")
         let loginRes = await repo.login(identifier: "VND-ISO", password: "secret", loginMode: "partner")
         guard case .success(let vendorUser, _) = loginRes else {
-            XCTFail("Expected partner login to succeed")
+            XCTFail("Expected repository login parsing to succeed")
             return
         }
         XCTAssertTrue(vendorUser.isVendorPartner)
 
         let sessionRes = await repo.fetchCurrentUser()
         guard case .success(let ctvUser, _) = sessionRes else {
-            XCTFail("Expected partner session fetch to succeed")
+            XCTFail("Expected repository session parsing to succeed")
             return
         }
         XCTAssertTrue(ctvUser.isCollaboratorPartner)
@@ -7947,54 +7913,58 @@ final class HRPBTests: XCTestCase {
         for prefix in forbiddenPrefixes {
             XCTAssertFalse(
                 repoUrls.contains(where: { $0.contains(prefix) }),
-                "Partner auth/session must NEVER call internal HRP endpoint \(prefix); got \(repoUrls)"
+                "Partner auth/session must NEVER call internal endpoint \(prefix); got \(repoUrls)"
             )
         }
 
-        // 2. MiniBiViewModel session establishment + guarded HRP actions must fire ZERO internal HRP endpoints
+        // 2. BREAKING #1: MiniBiViewModel fails closed on Partner session — best-effort /api/auth/logout ONLY, 0 internal/home/crm calls
         MockURLProtocol.resetRecordedUrls()
         viewModel.onAuthenticatedSessionEstablished(user: vendorUser)
+        XCTAssertFalse(viewModel.isAuthenticated)
+        XCTAssertNil(viewModel.currentUser)
+        XCTAssertEqual(viewModel.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
         viewModel.reloadBulletins(notifyNewItems: true)
         await viewModel.refreshNotifications()
         viewModel.openBulletinFromNotification(bulletinId: "b-test-1")
         await viewModel.loadRecruitmentPosts(reset: true)
-        viewModel.selectPartnerTab(.workers)
-        viewModel.selectPartnerTab(.finance)
-        viewModel.selectPartnerTab(.recruitment)
-        viewModel.selectPartnerTab(.account)
+        await viewModel.loadHomeSummary()
+        await viewModel.loadCrmAccess()
         try await Task.sleep(nanoseconds: 150_000_000)
 
         let vmUrls = MockURLProtocol.recordedUrls()
         for prefix in forbiddenPrefixes {
             XCTAssertFalse(
                 vmUrls.contains(where: { $0.contains(prefix) }),
-                "Partner ViewModel session must NEVER call internal HRP endpoint \(prefix); got \(vmUrls)"
+                "Rejected Partner session must NEVER call internal/home/crm endpoint \(prefix); got \(vmUrls)"
             )
         }
-        XCTAssertEqual(vmUrls, [], "No network calls should be triggered during partner shell/tab switching or guarded HRP actions")
+        XCTAssertTrue(vmUrls.allSatisfy { $0.contains("/api/auth/logout") }, "Only best-effort /api/auth/logout may fire; got \(vmUrls)")
         XCTAssertEqual(viewModel.bulletinUnreadTotal, 0)
         XCTAssertTrue(viewModel.notifications.isEmpty)
         XCTAssertEqual(viewModel.unreadNotificationCount, 0)
         XCTAssertFalse(viewModel.isBulletinSheetPresented)
         XCTAssertEqual(ctx.reminderManager.lastSyncedAppBadgeCount, 0)
 
-        // 3. Repeat ViewModel isolation check for CTV session
+        // 3. Repeat fail-closed isolation check for CTV session
         MockURLProtocol.resetRecordedUrls()
         viewModel.onAuthenticatedSessionEstablished(user: ctvUser)
+        XCTAssertFalse(viewModel.isAuthenticated)
+        XCTAssertNil(viewModel.currentUser)
         viewModel.reloadBulletins(notifyNewItems: true)
         await viewModel.refreshNotifications()
         await viewModel.loadRecruitmentPosts(reset: true)
-        viewModel.selectPartnerTab(.account)
+        await viewModel.loadHomeSummary()
+        await viewModel.loadCrmAccess()
         try await Task.sleep(nanoseconds: 100_000_000)
 
         let ctvVmUrls = MockURLProtocol.recordedUrls()
         for prefix in forbiddenPrefixes {
             XCTAssertFalse(
                 ctvVmUrls.contains(where: { $0.contains(prefix) }),
-                "CTV Partner ViewModel session must NEVER call internal HRP endpoint \(prefix); got \(ctvVmUrls)"
+                "Rejected CTV Partner session must NEVER call internal/home/crm endpoint \(prefix); got \(ctvVmUrls)"
             )
         }
-        XCTAssertEqual(ctvVmUrls, [])
+        XCTAssertTrue(ctvVmUrls.allSatisfy { $0.contains("/api/auth/logout") }, "Only best-effort /api/auth/logout may fire; got \(ctvVmUrls)")
     }
 
     // MARK: - Public Jobs Portal & Quick Apply Tests (PR #63)
@@ -8761,12 +8731,13 @@ final class HRPBTests: XCTestCase {
         defer { ctx.cleanup() }
         let vm = ctx.viewModel
 
-        // 1. Unauthenticated app entry opens directly into LoginScreen with only HRP & Vendor / CTV options
+        // 1. Unauthenticated app entry opens directly into LoginScreen with strictly HRP-only login (Partner/CTV closed in v1.1.7)
         XCTAssertFalse(vm.isAuthenticated)
         XCTAssertNil(vm.currentUser)
         XCTAssertNil(vm.pendingLoginMode)
-        XCTAssertEqual(LoginAccountType.allCases, [.hrp, .partner])
-        XCTAssertEqual(LoginAccountType.allCases.map(\.rawValue), ["HRP", "Vendor / CTV"])
+        XCTAssertEqual(LoginAccountType.allCases, [.hrp])
+        XCTAssertEqual(LoginAccountType.allCases.map(\.rawValue), ["HRP"])
+        XCTAssertFalse(LoginAccountType.allCases.map(\.rawValue).contains("Vendor / CTV"))
         XCTAssertFalse(LoginAccountType.allCases.map(\.rawValue).contains("NLĐ"))
 
         // 2. HrpCompanyProfileData matches company-profile.ts verbatim
@@ -8786,7 +8757,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(HrpCompanyProfileData.aboutSections.flatMap(\.paragraphs).count, 6)
         XCTAssertEqual(HrpCompanyProfileData.services.count, 5)
 
-        // 3. Partner Vendor & CTV .recruitment tabs remain intact and logout returns to unauthenticated LoginScreen
+        // 3. BREAKING #1: Partner Vendor & CTV sessions fail closed and return to unauthenticated LoginScreen
         let vendorUser = MiniBiUser(
             id: "partner-vendor-pr63",
             username: "vnd063",
@@ -8799,11 +8770,9 @@ final class HRPBTests: XCTestCase {
             )
         )
         vm.onAuthenticatedSessionEstablished(user: vendorUser)
-        XCTAssertEqual(vm.currentDestination, .partnerPortal)
-        XCTAssertEqual(vm.visiblePartnerTabs, [.overview, .workers, .finance, .recruitment, .account])
-        XCTAssertEqual(vm.selectedPartnerTab, .overview)
-        vm.selectPartnerTab(.recruitment)
-        XCTAssertEqual(vm.selectedPartnerTab, .recruitment)
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
 
         let ctvUser = MiniBiUser(
             id: "partner-ctv-pr63",
@@ -8817,13 +8786,9 @@ final class HRPBTests: XCTestCase {
             )
         )
         vm.onAuthenticatedSessionEstablished(user: ctvUser)
-        XCTAssertEqual(vm.currentDestination, .partnerPortal)
-        XCTAssertEqual(vm.visiblePartnerTabs, [.recruitment, .account])
-        XCTAssertEqual(vm.selectedPartnerTab, .recruitment)
-
-        await vm.performLogout()
         XCTAssertFalse(vm.isAuthenticated)
         XCTAssertNil(vm.currentUser)
+        XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
 
         // 4. HRP internal destinations remain 100% unchanged
         let hrpUser = MiniBiUser(
@@ -9079,7 +9044,11 @@ final class HRPBTests: XCTestCase {
                 mustChangePassword: false
             )
         )
+        // BREAKING #1: partner session establishment fails closed; set direct state to exercise finance filter reset contract
         vm.onAuthenticatedSessionEstablished(user: vendorUser)
+        XCTAssertFalse(vm.isAuthenticated)
+        vm.currentUser = vendorUser
+        vm.isAuthenticated = true
         vm.selectedPartnerFinanceSubTab = .transactions
 
         await vm.loadPartnerFinanceTransactions(page: 3, force: true)
@@ -9738,6 +9707,9 @@ final class HRPBTests: XCTestCase {
         // --- 2. 401 UNAUTHENTICATED wipes financial state, resets auth, sets expired-session message ---
         router.setActiveVendor(id: "vnd-A", name: "Vendor A")
         vm.onAuthenticatedSessionEstablished(user: vendorA)
+        XCTAssertFalse(vm.isAuthenticated, "BREAKING #1: Partner session establishment must fail closed")
+        vm.currentUser = vendorA
+        vm.isAuthenticated = true
         XCTAssertTrue(vm.canAccessPartnerFinance)
         await vm.loadPartnerFinanceOverview(force: true)
         await vm.loadPartnerFinanceTransactions(page: 1, force: true)
@@ -9761,7 +9733,8 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.loginErrorMessage, "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
 
         // --- 3. 403 (PARTNER_FORBIDDEN / ACCOUNT_PENDING_ACTIVATION), 404 (NOT_FOUND), 503 (PARTNER_UNAVAILABLE) vs 200 Empty ---
-        vm.onAuthenticatedSessionEstablished(user: vendorA)
+        vm.currentUser = vendorA
+        vm.isAuthenticated = true
 
         router.setNextOverviewOverride(
             statusCode: 403,
@@ -9841,7 +9814,8 @@ final class HRPBTests: XCTestCase {
 
         // --- 5. Vendor A -> Vendor B isolation & logout cleanup ---
         router.setActiveVendor(id: "vnd-A", name: "Vendor A")
-        vm.onAuthenticatedSessionEstablished(user: vendorA)
+        vm.currentUser = vendorA
+        vm.isAuthenticated = true
         await vm.loadPartnerFinanceOverview(force: true)
         await vm.loadPartnerFinanceTransactions(page: 1, force: true)
         await vm.loadPartnerFinanceMonthlyReport(force: true)
@@ -9850,9 +9824,10 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.partnerFinanceMonthlyReport?.vendor.vendorId, "vnd-A")
         XCTAssertFalse(vm.partnerFinanceAvailableProjects.isEmpty)
 
-        // Switching to Vendor B immediately wipes ALL Vendor A financial models
+        // Switching to Vendor B via onAuthenticatedSessionEstablished fails closed and immediately wipes ALL Vendor A financial models
         router.setActiveVendor(id: "vnd-B", name: "Vendor B")
         vm.onAuthenticatedSessionEstablished(user: vendorB)
+        XCTAssertFalse(vm.isAuthenticated)
         XCTAssertNil(vm.partnerFinanceOverview)
         XCTAssertNil(vm.partnerFinanceTransactionsPage)
         XCTAssertNil(vm.partnerFinanceMonthlyReport)
@@ -9862,6 +9837,8 @@ final class HRPBTests: XCTestCase {
         XCTAssertFalse(vm.hasLoadedPartnerFinanceMonthly)
 
         // Load Vendor B, then performLogout() wipes ALL Vendor B financial models cleanly
+        vm.currentUser = vendorB
+        vm.isAuthenticated = true
         await vm.loadPartnerFinanceOverview(force: true)
         XCTAssertEqual(vm.partnerFinanceOverview?.vendor.vendorId, "vnd-B")
         await vm.performLogout()
@@ -9877,7 +9854,7 @@ final class HRPBTests: XCTestCase {
 
     @MainActor
     func testSavedLoginAccountsSeparatedBetweenHrpAndPartner() async throws {
-        // 1. Repository isolation, independent 5-account quotas, and cross-bucket delete safety
+        // 1. BREAKING #1 (v1.1.7): HRP bucket preserves up to 5 accounts; Partner saves are refused and .partner bucket is always empty
         let keychain = KeychainStore(serviceName: "com.aistudio.minibi.savedsep.\(UUID().uuidString)")
         let repo = MiniBiRepository(httpClient: makeMockHttpClient(), keychain: keychain)
 
@@ -9901,57 +9878,40 @@ final class HRPBTests: XCTestCase {
         let hrpAccounts = repo.getSavedLoginAccounts(accountKind: .hrp)
         let partnerAccounts = repo.getSavedLoginAccounts(accountKind: .partner)
         XCTAssertEqual(hrpAccounts.count, 5)
-        XCTAssertEqual(partnerAccounts.count, 5)
+        XCTAssertTrue(partnerAccounts.isEmpty, "Partner accounts must never be saved or returned after v1.1.7 closure")
         XCTAssertTrue(hrpAccounts.allSatisfy { $0.accountKind == .hrp && $0.password.hasPrefix("hrp_pass_") })
-        XCTAssertTrue(partnerAccounts.allSatisfy { $0.accountKind == .partner && $0.password.hasPrefix("vnd_pass_") })
         XCTAssertFalse(hrpAccounts.contains { $0.identifier == "shared_01" })
-        XCTAssertFalse(partnerAccounts.contains { $0.identifier == "shared_01" })
 
-        // Deleting shared_06 from partner must NOT delete shared_06 from HRP
+        // Deleting from .partner does not affect HRP accounts
         repo.removeSavedLoginAccount(identifier: "shared_06", accountKind: .partner)
-        XCTAssertEqual(repo.getSavedLoginAccounts(accountKind: .partner).count, 4)
+        XCTAssertTrue(repo.getSavedLoginAccounts(accountKind: .partner).isEmpty)
         XCTAssertEqual(repo.getSavedLoginAccounts(accountKind: .hrp).count, 5)
         XCTAssertTrue(repo.getSavedLoginAccounts(accountKind: .hrp).contains { $0.identifier == "shared_06" })
 
-        // Distinct Identifiable IDs across buckets even with matching identifier
         let hrpSameId = try XCTUnwrap(repo.getSavedLoginAccounts(accountKind: .hrp).first(where: { $0.identifier == "shared_05" }))
-        let partnerSameId = try XCTUnwrap(repo.getSavedLoginAccounts(accountKind: .partner).first(where: { $0.identifier == "shared_05" }))
-        XCTAssertNotEqual(hrpSameId.id, partnerSameId.id)
         XCTAssertEqual(hrpSameId.id, "hrp::shared_05")
-        XCTAssertEqual(partnerSameId.id, "partner::shared_05")
 
-        // 2. Legacy untagged JSON migration & duplicate cleanup without harming explicit HRP accounts
+        // 2. Legacy Partner entries (Vendor/CTV/accountType:"PARTNER" + saved_partner_login_accounts_v1) are filtered out & purged
         let legacyKeychain = KeychainStore(serviceName: "com.aistudio.minibi.legacysep.\(UUID().uuidString)")
         let legacyPayload: [[String: Any]] = [
             ["identifier": "vnd_legacy", "password": "p1", "displayName": "Vendor Cũ", "role": "Vendor", "updatedAtEpochMs": 300],
             ["identifier": "ctv_legacy", "password": "p2", "displayName": "CTV Cũ", "role": "CTV", "updatedAtEpochMs": 200],
-            ["identifier": "vnd_untagged_nhansu", "password": "p3", "displayName": "Vendor Role Sai", "role": "Nhân sự", "updatedAtEpochMs": 150],
+            ["identifier": "partner_typed", "password": "p3", "displayName": "Partner Typed", "role": "Nhân sự", "accountType": "PARTNER", "updatedAtEpochMs": 150],
             ["identifier": "hrp_explicit", "password": "p4", "displayName": "HRP Chính", "role": "Nhân sự", "updatedAtEpochMs": 100, "accountKind": "hrp"]
         ]
         legacyKeychain.setData(try JSONSerialization.data(withJSONObject: legacyPayload), forKey: "saved_login_accounts_v1")
+        let legacyPartnerBucket: [[String: Any]] = [
+            ["identifier": "vnd_bucket", "password": "p9", "displayName": "Vendor Bucket", "role": "Vendor", "accountKind": "partner", "updatedAtEpochMs": 400]
+        ]
+        legacyKeychain.setData(try JSONSerialization.data(withJSONObject: legacyPartnerBucket), forKey: "saved_partner_login_accounts_v1")
         let legacyRepo = MiniBiRepository(httpClient: makeMockHttpClient(), keychain: legacyKeychain)
 
-        let migratedPartner = legacyRepo.getSavedLoginAccounts(accountKind: .partner)
-        XCTAssertEqual(migratedPartner.map(\.identifier), ["vnd_legacy", "ctv_legacy"])
+        XCTAssertTrue(legacyRepo.getSavedLoginAccounts(accountKind: .partner).isEmpty)
         let remainingHrp = legacyRepo.getSavedLoginAccounts(accountKind: .hrp)
-        XCTAssertEqual(remainingHrp.map(\.identifier), ["vnd_untagged_nhansu", "hrp_explicit"])
+        XCTAssertEqual(remainingHrp.map(\.identifier), ["hrp_explicit"])
+        XCTAssertNil(legacyKeychain.getData(forKey: "saved_partner_login_accounts_v1"), "Legacy partner Keychain bucket must be purged")
 
-        // Re-saving vnd_untagged_nhansu as .partner removes the legacy untagged entry from HRP without touching hrp_explicit
-        legacyRepo.saveLoginAccount(
-            identifier: "vnd_untagged_nhansu",
-            password: "p3_new",
-            displayName: "Vendor Mới",
-            role: "Vendor",
-            accountKind: .partner
-        )
-        // Also saving an account with explicit "hrp" kind sharing same id later must remain intact in HRP
-        legacyRepo.saveLoginAccount(
-            identifier: "hrp_explicit",
-            password: "p4",
-            displayName: "HRP Chính",
-            role: "Nhân sự",
-            accountKind: .hrp
-        )
+        // Attempting to save a .partner account with the same identifier must NOT overwrite or touch hrp_explicit
         legacyRepo.saveLoginAccount(
             identifier: "hrp_explicit",
             password: "p4_partner",
@@ -9959,12 +9919,13 @@ final class HRPBTests: XCTestCase {
             role: "Vendor",
             accountKind: .partner
         )
-        let postMigrationHrp = legacyRepo.getSavedLoginAccounts(accountKind: .hrp)
-        XCTAssertEqual(postMigrationHrp.map(\.identifier), ["hrp_explicit"])
-        XCTAssertEqual(postMigrationHrp.first?.password, "p4")
+        let postRefusalHrp = legacyRepo.getSavedLoginAccounts(accountKind: .hrp)
+        XCTAssertEqual(postRefusalHrp.map(\.identifier), ["hrp_explicit"])
+        XCTAssertEqual(postRefusalHrp.first?.password, "p4")
 
-        // 3. ViewModel end-to-end: Login, remember flags, quickLoginWithSavedAccount (login_mode), removeSavedAccount, performLogout
+        // 3. ViewModel end-to-end: Login always sends login_mode:"hrp", rejects partner actors fail-closed, blocks saved .partner quick-login
         var capturedLoginBodies: [[String: Any]] = []
+        var forcePartnerActorOnNextLogin = false
         MockURLProtocol.resetRecordedUrls()
         MockURLProtocol.requestHandler = { req in
             let path = req.url?.path ?? ""
@@ -9975,15 +9936,13 @@ final class HRPBTests: XCTestCase {
                     parsedBody = json
                     capturedLoginBodies.append(json)
                 }
-                let loginMode = parsedBody["login_mode"] as? String
                 let email = (parsedBody["email"] as? String) ?? ""
-                if loginMode == "partner" {
-                    let kind = email.uppercased().hasPrefix("CTV") ? "COLLABORATOR" : "VENDOR"
+                if forcePartnerActorOnNextLogin {
                     return Self.makeJsonResponse(
                         req,
                         statusCode: 200,
                         json: """
-                        {"ok":true,"actor":{"app_user_id":"partner-\(email)","username":"\(email)","display_name":"Đối tác \(email)","partner_account":{"partner_kind":"\(kind)","partner_code":"\(email)","account_state":"ACTIVE","must_change_password":false}}}
+                        {"ok":true,"actor":{"app_user_id":"partner-\(email)","username":"\(email)","display_name":"Đối tác \(email)","partner_account":{"partner_kind":"VENDOR","partner_code":"\(email)","account_state":"ACTIVE","must_change_password":false}}}
                         """
                     )
                 } else {
@@ -10009,11 +9968,10 @@ final class HRPBTests: XCTestCase {
         }
         let vm = ctx.viewModel
 
+        XCTAssertEqual(LoginAccountType.allCases, [.hrp])
         XCTAssertEqual(LoginAccountType.hrp.savedAccountKind, .hrp)
-        XCTAssertEqual(LoginAccountType.partner.savedAccountKind, .partner)
 
-        // Login HRP -> stored strictly in savedAccounts (HRP)
-        vm.pendingLoginMode = nil
+        // Login HRP -> sends login_mode:"hrp" and stores in HRP bucket
         vm.rememberLoginChecked = true
         vm.loginIdentifierInput = "hrp.user01"
         vm.loginPasswordInput = "hrpSecret1"
@@ -10021,62 +9979,48 @@ final class HRPBTests: XCTestCase {
         XCTAssertTrue(vm.isAuthenticated)
         XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
         XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
-        XCTAssertNil(capturedLoginBodies.last?["login_mode"])
+        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "hrp")
 
         await vm.performLogout()
         XCTAssertFalse(vm.isAuthenticated)
         XCTAssertNil(vm.pendingLoginMode)
         XCTAssertEqual(vm.loginIdentifierInput, "hrp.user01")
 
-        // Login Vendor with rememberPartnerLoginChecked == false -> NOT saved in either bucket
-        vm.pendingLoginMode = "partner"
-        vm.rememberPartnerLoginChecked = false
-        vm.loginIdentifierInput = "VND_TEMP"
-        vm.loginPasswordInput = "tempPass"
-        await vm.performLogin()
-        XCTAssertTrue(vm.isAuthenticated)
-        XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
-        XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
-        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "partner")
-
-        await vm.performLogout()
-        XCTAssertEqual(vm.pendingLoginMode, "partner")
-        XCTAssertEqual(vm.loginIdentifierInput, "")
-
-        // Login Vendor with rememberPartnerLoginChecked == true -> stored strictly in savedPartnerAccounts
-        vm.pendingLoginMode = "partner"
-        vm.rememberPartnerLoginChecked = true
+        // Server returning partner_account during login -> fail-closed, NOT saved, AUTH_LOGIN_MODE_MISMATCH
+        forcePartnerActorOnNextLogin = true
         vm.loginIdentifierInput = "VND001"
         vm.loginPasswordInput = "vndSecret1"
         await vm.performLogin()
-        XCTAssertTrue(vm.isAuthenticated)
-        XCTAssertEqual(vm.savedAccounts(for: .partner).map(\.identifier), ["VND001"])
-        XCTAssertEqual(vm.savedAccounts(for: .partner).first?.role, "Vendor")
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "hrp")
+        XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
+        XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
         XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
+        forcePartnerActorOnNextLogin = false
 
-        await vm.performLogout()
-        XCTAssertEqual(vm.pendingLoginMode, "partner")
-        XCTAssertEqual(vm.loginIdentifierInput, "VND001")
-
-        // Quick-login using saved HRP account from ViewModel -> clears login_mode
+        // Quick-login using saved HRP account -> sends login_mode:"hrp" and succeeds
         let savedHrp = try XCTUnwrap(vm.savedAccounts(for: .hrp).first)
         await vm.quickLoginWithSavedAccount(savedHrp)
         XCTAssertTrue(vm.isAuthenticated)
         XCTAssertFalse(vm.currentUser?.isPartner ?? true)
-        XCTAssertNil(capturedLoginBodies.last?["login_mode"])
+        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "hrp")
         await vm.performLogout()
 
-        // Quick-login using saved Partner account -> sets login_mode = "partner"
-        let savedPartner = try XCTUnwrap(vm.savedAccounts(for: .partner).first)
-        await vm.quickLoginWithSavedAccount(savedPartner)
-        XCTAssertTrue(vm.isAuthenticated)
-        XCTAssertTrue(vm.currentUser?.isVendorPartner ?? false)
-        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "partner")
-        await vm.performLogout()
-
-        // Removing partner saved account does not touch HRP saved account
-        vm.removeSavedAccount(savedPartner)
-        XCTAssertTrue(vm.savedAccounts(for: .partner).isEmpty)
+        // Quick-login with a legacy .partner account -> refused client-side with 0 login requests
+        let loginCountBefore = capturedLoginBodies.count
+        let legacyPartnerSaved = SavedLoginAccount(
+            identifier: "VND001",
+            password: "vndSecret1",
+            displayName: "Vendor Cũ",
+            role: "Vendor",
+            updatedAtEpochMs: 123,
+            accountKind: .partner
+        )
+        await vm.quickLoginWithSavedAccount(legacyPartnerSaved)
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertEqual(capturedLoginBodies.count, loginCountBefore)
+        XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
         XCTAssertEqual(vm.savedAccounts(for: .hrp).map(\.identifier), ["hrp.user01"])
     }
 
@@ -11003,14 +10947,27 @@ final class HRPBTests: XCTestCase {
             "fetchCurrentUser must send newly rotated Set-Cookie after password change"
         )
 
+        // BREAKING #1: If /api/auth/session unexpectedly returns a Partner actor after change-password, fail closed & wipe session
         refreshedUserRole = "PARTNER"
-        let okPartnerRes = await vm.submitChangePassword(
+        let partnerRefreshedRes = await vm.submitChangePassword(
             currentPassword: "newPass1234",
             newPassword: "partnerPass99",
             confirmPassword: "partnerPass99"
         )
-        XCTAssertEqual(okPartnerRes, .success)
-        XCTAssertTrue(vm.currentUser?.isVendorPartner == true)
+        XCTAssertEqual(partnerRefreshedRes, .sessionExpired)
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
+        XCTAssertNil(vm.repository.httpClient.cookieStore.cookieHeader(for: initialCookieUrl))
+
+        // Restore HRP session for 401 session-expired checks
+        refreshedUserRole = "USER"
+        vm.currentUser = hrpUser
+        vm.isAuthenticated = true
+        vm.repository.httpClient.cookieStore.saveFromResponseHeaders(
+            ["Set-Cookie": "sb-access-token=rotated-token-v2; Path=/; HttpOnly"],
+            for: initialCookieUrl
+        )
 
         // 4. 401 UNAUTHENTICATED and 401 AUTH_UNAUTHENTICATED clear session and return to Login
         changePasswordMode = "unauthenticated"
@@ -13038,5 +12995,1617 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(uatResult.profile?.workerCode, "NLD-2026-000999")
         XCTAssertTrue(prodService.isWorkerIdentityUnavailable, "bi.hrpartner.vn remains cached unavailable")
         XCTAssertFalse(uatService.isWorkerIdentityUnavailable, "bi.x-ai.click remains available")
+    }
+
+    // MARK: - v1.1.7 Parity Test Suite (All 7 Required Categories)
+
+    // MARK: Category 1 — Auth Partner Closure (BREAKING #1)
+
+    @MainActor
+    func testV117Category1_AuthPartnerClosureLoginModeFailClosedAndPostLogin403() async throws {
+        var capturedLoginBodies: [[String: Any]] = []
+        var authSessionActorMode = "partner" // "partner" | "hrp"
+        var authLoginActorMode = "partner"   // "partner" | "hrp"
+        var homeResponseMode = "ok"          // "ok" | "403_account_not_available" | "403_login_mode_mismatch"
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let path = url.path
+            if path == "/api/auth/login" {
+                if let data = req.httpBody,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    capturedLoginBodies.append(json)
+                }
+                if authLoginActorMode == "partner" {
+                    let resp = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "application/json",
+                            "Set-Cookie": "sb-access-token=partner-cookie-should-wipe; Path=/; HttpOnly"
+                        ]
+                    )!
+                    let body = #"{"ok":true,"actor":{"app_user_id":"vnd-closed-1","username":"VND999","display_name":"Vendor Closed","partner_account":{"partner_kind":"VENDOR","partner_code":"VND999","account_state":"ACTIVE","must_change_password":false}}}"#
+                    return (resp, Data(body.utf8))
+                } else {
+                    let resp = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "application/json",
+                            "Set-Cookie": "sb-access-token=hrp-token-v1; Path=/; HttpOnly"
+                        ]
+                    )!
+                    let body = #"{"ok":true,"actor":{"app_user_id":"hrp-v117-1","username":"hrp.v117","display_name":"Nguyễn Nội Bộ","role":"USER","role_label":"Nhân sự","permissions":["entry_read","attendance_read"],"allowed_worker_tabs":["managed"]}}"#
+                    return (resp, Data(body.utf8))
+                }
+            }
+            if path == "/api/auth/session" || path == "/api/auth/me" {
+                if authSessionActorMode == "partner" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: #"{"ok":true,"actor":{"app_user_id":"ctv-closed-1","username":"CTV888","display_name":"CTV Closed","partner_account":{"partner_kind":"COLLABORATOR","partner_code":"CTV888","account_state":"ACTIVE","must_change_password":false}}}"#
+                    )
+                } else {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: #"{"ok":true,"actor":{"app_user_id":"hrp-v117-1","username":"hrp.v117","display_name":"Nguyễn Nội Bộ","role":"USER","role_label":"Nhân sự","permissions":["entry_read","attendance_read"],"allowed_worker_tabs":["managed"]}}"#
+                    )
+                }
+            }
+            if path == "/api/auth/change-password" {
+                let resp = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Type": "application/json",
+                        "Set-Cookie": "sb-access-token=hrp-token-rotated; Path=/; HttpOnly"
+                    ]
+                )!
+                return (resp, Data(#"{"ok":true}"#.utf8))
+            }
+            if path == "/api/auth/logout" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+            }
+            if path == "/api/home/summary" {
+                if homeResponseMode == "403_account_not_available" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 403,
+                        json: #"{"ok":false,"error":{"code":"ACCOUNT_NOT_AVAILABLE","message":"Account disabled"}}"#
+                    )
+                }
+                if homeResponseMode == "403_login_mode_mismatch" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 403,
+                        json: #"{"ok":false,"error":{"code":"AUTH_LOGIN_MODE_MISMATCH","message":"Wrong mode"}}"#
+                    )
+                }
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat1.auth")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        let repo = ctx.repository
+        let cookieUrl = URL(string: "\(ctx.client.baseUrl)/api/auth/login")!
+
+        // 1. Saved login accounts filter legacy PARTNER entries & refuse saving .partner
+        let legacyRaw: [[String: Any]] = [
+            ["identifier": "vnd_old", "password": "pw1", "displayName": "Vendor Cũ", "role": "Vendor", "accountType": "PARTNER", "updatedAtEpochMs": 200],
+            ["identifier": "hrp_ok", "password": "pw2", "displayName": "HRP Ok", "role": "Nhân sự", "accountKind": "hrp", "updatedAtEpochMs": 100]
+        ]
+        repo.keychain.setData(try JSONSerialization.data(withJSONObject: legacyRaw), forKey: "saved_login_accounts_v1")
+        repo.keychain.setData(try JSONSerialization.data(withJSONObject: legacyRaw), forKey: "saved_partner_login_accounts_v1")
+        repo.saveLoginAccount(identifier: "vnd_new", password: "pw3", displayName: "Vendor Mới", role: "Vendor", accountKind: .partner)
+        XCTAssertTrue(repo.getSavedLoginAccounts(accountKind: .partner).isEmpty)
+        XCTAssertEqual(repo.getSavedLoginAccounts(accountKind: .hrp).map(\.identifier), ["hrp_ok"])
+        XCTAssertNil(repo.keychain.getData(forKey: "saved_partner_login_accounts_v1"))
+
+        // 2. Fail-closed on bootstrapSession when /api/auth/session returns actor.partner_account != nil
+        ctx.client.cookieStore.saveFromResponseHeaders(
+            ["Set-Cookie": "sb-access-token=stale-partner-cookie; Path=/; HttpOnly"],
+            for: cookieUrl
+        )
+        XCTAssertTrue(ctx.client.cookieStore.hasSessionCookie())
+        MockURLProtocol.resetRecordedUrls()
+        authSessionActorMode = "partner"
+        await vm.bootstrapSession()
+
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertFalse(ctx.client.cookieStore.hasSessionCookie(), "Partner cookie must be wiped on fail-closed bootstrap")
+        XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
+        let bootstrapUrls = MockURLProtocol.recordedUrls()
+        XCTAssertTrue(bootstrapUrls.contains(where: { $0.contains("/api/auth/logout") }), "Best-effort POST /api/auth/logout must fire")
+        XCTAssertFalse(bootstrapUrls.contains(where: { $0.contains("/api/home/") || $0.contains("/api/hrp-profiles/") || $0.contains("/api/crm/") }))
+
+        // 3. Fail-closed on performLogin when /api/auth/login returns actor.partner_account != nil (always sends login_mode:"hrp")
+        MockURLProtocol.resetRecordedUrls()
+        capturedLoginBodies.removeAll()
+        authLoginActorMode = "partner"
+        vm.loginIdentifierInput = "VND999"
+        vm.loginPasswordInput = "partnerPass123"
+        await vm.performLogin()
+
+        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "hrp")
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertFalse(ctx.client.cookieStore.hasSessionCookie())
+        XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
+        let partnerLoginUrls = MockURLProtocol.recordedUrls()
+        XCTAssertTrue(partnerLoginUrls.contains(where: { $0.contains("/api/auth/logout") }))
+        XCTAssertFalse(partnerLoginUrls.contains(where: { $0.contains("/api/home/") || $0.contains("/api/hrp-profiles/") || $0.contains("/api/crm/") }))
+
+        // 4. HRP login succeeds with login_mode:"hrp", then post-login 403 ACCOUNT_NOT_AVAILABLE & AUTH_LOGIN_MODE_MISMATCH auto-sign out
+        authLoginActorMode = "hrp"
+        authSessionActorMode = "hrp"
+        vm.loginIdentifierInput = "hrp.v117"
+        vm.loginPasswordInput = "hrpPass1234"
+        await vm.performLogin()
+        XCTAssertEqual(capturedLoginBodies.last?["login_mode"] as? String, "hrp")
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertEqual(vm.currentUser?.id, "hrp-v117-1")
+
+        // HRP submitChangePassword continues to work cleanly
+        let cpRes = await vm.submitChangePassword(currentPassword: "hrpPass1234", newPassword: "hrpNewPass99", confirmPassword: "hrpNewPass99")
+        XCTAssertEqual(cpRes, .success)
+        XCTAssertTrue(vm.isAuthenticated)
+        XCTAssertEqual(vm.currentUser?.id, "hrp-v117-1")
+
+        // Post-login 403 ACCOUNT_NOT_AVAILABLE auto-signs out to Login
+        homeResponseMode = "403_account_not_available"
+        await vm.loadHomeSummary(fresh: true)
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertFalse(ctx.client.cookieStore.hasSessionCookie())
+        XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["ACCOUNT_NOT_AVAILABLE"])
+
+        // Post-login 403 AUTH_LOGIN_MODE_MISMATCH auto-signs out to Login
+        vm.currentUser = MiniBiUser(id: "hrp-v117-1", username: "hrp.v117", fullName: "Nguyễn Nội Bộ")
+        vm.isAuthenticated = true
+        ctx.client.cookieStore.saveFromResponseHeaders(["Set-Cookie": "sb-access-token=hrp-token-v2; Path=/; HttpOnly"], for: cookieUrl)
+        homeResponseMode = "403_login_mode_mismatch"
+        await vm.loadHomeSummary(fresh: true)
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertNil(vm.currentUser)
+        XCTAssertFalse(ctx.client.cookieStore.hasSessionCookie())
+        XCTAssertEqual(vm.loginErrorMessage, BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"])
+    }
+
+    // MARK: Category 2 — Masked Phone PII Protection Across ALL 4 Edit Forms + CRM Dial Guard
+
+    @MainActor
+    func testV117Category2_MaskedPhonePiiProtectionAcrossAllFourEditFormsAndCrmDial() async throws {
+        // 1. HrpMaskedPhone detection & formatting (including omitted phone_masked on /entries/[id] and /worker-profiles/search)
+        XCTAssertTrue(HrpMaskedPhone.isMasked("09****4567", phoneMaskedFlag: false))
+        XCTAssertTrue(HrpMaskedPhone.isMasked("0987654321", phoneMaskedFlag: true))
+        XCTAssertTrue(HrpMaskedPhone.isMasked("****", phoneMaskedFlag: false))
+        XCTAssertFalse(HrpMaskedPhone.isMasked("0987654321", phoneMaskedFlag: false))
+        XCTAssertEqual(
+            HrpMaskedPhone.readOnlyDisplay("09****4567", phoneMaskedFlag: false),
+            "09****4567 (đã ẩn một phần)"
+        )
+        XCTAssertEqual(
+            HrpMaskedPhone.readOnlyDisplay("0987654321", phoneMaskedFlag: false),
+            "0987654321"
+        )
+
+        let entryWithOmittedFlag = DirectEntryService.parseWorkerEntryDetail([
+            "entry_id": "entry-masked-1",
+            "display_name": "Nguyễn Văn Ẩn",
+            "phone": "09****4567",
+            "version": 3
+        ])
+        XCTAssertTrue(entryWithOmittedFlag.phoneMasked, "/entries/[id] without phone_masked must still detect '*' masked phone")
+
+        let searchHitWithOmittedFlag = DirectEntryService.parseWorkerSearchHit([
+            "worker_id": "worker-masked-1",
+            "display_name": "Nguyễn Văn Ẩn",
+            "phone": "09****4567"
+        ])
+        XCTAssertTrue(searchHitWithOmittedFlag.phoneMasked, "/worker-profiles/search without phone_masked must still detect '*' masked phone")
+
+        // Open direct-edit form input starts with blank phone on masked baseline
+        let editInputFromMasked = DirectEntryService.buildDirectEditFormInput(from: entryWithOmittedFlag)
+        XCTAssertEqual(editInputFromMasked.phone, "")
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path.contains("/api/direct-entry/worker-profiles/") {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"worker_id":"worker-masked-1","version":4,"changed_fields":["display_name"],"profile":{"worker_id":"worker-masked-1","worker_code":"NLD-2026-000111","display_name":"Nguyễn Văn Ẩn","phone":"09****4567","phone_masked":true,"version":4}}"#
+                )
+            }
+            if path == "/api/direct-entry/change-requests" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"change_request":{"id":"cr-1"}}"#)
+            }
+            if path.contains("/privileged-edit") {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"entry":{"entry_id":"entry-masked-1","display_name":"Nguyễn Văn Ẩn","phone":"09****4567","version":4}}"#
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+        }
+
+        let client = makeMockHttpClient()
+        let directEntry = DirectEntryService(httpClient: client)
+
+        // 2. Form 1: PATCH /api/direct-entry/worker-profiles/{id} — blank or masked input on masked baseline OMITS "phone" key
+        MockURLProtocol.resetRecordedUrls()
+        let patchBlankRes = await directEntry.patchWorkerProfile(
+            workerId: "worker-masked-1",
+            expectedVersion: 3,
+            patch: ["display_name": "Nguyễn Văn Ẩn Mới", "phone": ""],
+            idempotencyKey: UUID().uuidString.lowercased(),
+            originalPhone: "09****4567",
+            originalPhoneMasked: true
+        )
+        if case .failure(let msg, _, _, _) = patchBlankRes { XCTFail("Expected PATCH blank-on-masked to succeed: \(msg)") }
+        let patchBlankReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let patchBlankBody = try XCTUnwrap(Self.parseJsonDictionary(patchBlankReq.bodyString))
+        let patchBlankInner = try XCTUnwrap(patchBlankBody["patch"] as? [String: Any])
+        XCTAssertNil(patchBlankInner["phone"], "PATCH worker-profile MUST omit 'phone' key when blank on masked baseline")
+
+        MockURLProtocol.resetRecordedUrls()
+        let patchMaskedRes = await directEntry.patchWorkerProfile(
+            workerId: "worker-masked-1",
+            expectedVersion: 3,
+            patch: ["display_name": "Nguyễn Văn Ẩn Mới", "phone": "09****4567"],
+            idempotencyKey: UUID().uuidString.lowercased(),
+            originalPhone: "09****4567",
+            originalPhoneMasked: true
+        )
+        if case .failure(let msg, _, _, _) = patchMaskedRes { XCTFail("Expected PATCH masked-on-masked to succeed: \(msg)") }
+        let patchMaskedBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        let patchMaskedInner = try XCTUnwrap(patchMaskedBody["patch"] as? [String: Any])
+        XCTAssertNil(patchMaskedInner["phone"], "PATCH worker-profile MUST omit 'phone' key when masked string passed on masked baseline")
+
+        // Unmasked baseline receiving "*" MUST fail locally with WORKER_PHONE_INVALID (0 HTTP calls)
+        MockURLProtocol.resetRecordedUrls()
+        let patchInvalidStar = await directEntry.patchWorkerProfile(
+            workerId: "worker-masked-1",
+            expectedVersion: 3,
+            patch: ["phone": "09****4567"],
+            idempotencyKey: UUID().uuidString.lowercased(),
+            originalPhone: "0987654321",
+            originalPhoneMasked: false
+        )
+        guard case .failure(_, let patchErrStatus, let patchErrCode, _) = patchInvalidStar else {
+            XCTFail("Expected WORKER_PHONE_INVALID on unmasked '*' phone")
+            return
+        }
+        XCTAssertEqual(patchErrStatus, 400)
+        XCTAssertEqual(patchErrCode, "WORKER_PHONE_INVALID")
+        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty)
+
+        // 3. Form 2: POST /api/direct-entry/worker-profiles/{id}/privileged-edit — omits "phone" on masked baseline; rejects unmasked "*"
+        MockURLProtocol.resetRecordedUrls()
+        let privProfileRes = await directEntry.privilegedEditWorkerProfile(
+            workerId: "worker-masked-1",
+            expectedVersion: 3,
+            patch: ["display_name": "Nguyễn Văn Privileged", "phone": ""],
+            reason: "Cập nhật họ tên đúng CCCD",
+            idempotencyKey: UUID().uuidString.lowercased(),
+            originalPhone: "09****4567",
+            originalPhoneMasked: true
+        )
+        if case .failure(let msg, _, _, _) = privProfileRes { XCTFail("Expected privileged-edit profile to succeed: \(msg)") }
+        let privProfileBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        let privProfilePatch = try XCTUnwrap(privProfileBody["patch"] as? [String: Any])
+        XCTAssertNil(privProfilePatch["phone"], "Privileged profile edit MUST omit 'phone' key when blank on masked baseline")
+
+        MockURLProtocol.resetRecordedUrls()
+        let privProfileStarFail = await directEntry.privilegedEditWorkerProfile(
+            workerId: "worker-masked-1",
+            expectedVersion: 3,
+            patch: ["phone": "09****4567"],
+            reason: "Thử nhập dấu sao",
+            idempotencyKey: UUID().uuidString.lowercased(),
+            originalPhone: "0987654321",
+            originalPhoneMasked: false
+        )
+        guard case .failure(_, _, let privProfileErrCode, _) = privProfileStarFail else {
+            XCTFail("Expected WORKER_PHONE_INVALID on privileged profile edit with unmasked '*'")
+            return
+        }
+        XCTAssertEqual(privProfileErrCode, "WORKER_PHONE_INVALID")
+        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty)
+
+        // 4. Form 3: POST /api/direct-entry/change-requests — strictly sends ["state": "omitted"] for masked phone
+        var crInput = DirectEntryService.buildDirectEditFormInput(from: entryWithOmittedFlag)
+        crInput.displayName = "Nguyễn Văn Đề Xuất"
+        crInput.phone = ""
+        MockURLProtocol.resetRecordedUrls()
+        let crRes = await directEntry.submitChangeRequest(
+            entryId: "entry-masked-1",
+            expectedVersion: 3,
+            baseline: entryWithOmittedFlag,
+            input: crInput,
+            reason: "Cập nhật họ tên theo giấy tờ",
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        if case .failure(let msg, _, _, _) = crRes { XCTFail("Expected change-request to succeed: \(msg)") }
+        let crReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let crBody = try XCTUnwrap(Self.parseJsonDictionary(crReq.bodyString))
+        let crItems = try XCTUnwrap(crBody["items"] as? [[String: Any]])
+        let crProposal = try XCTUnwrap(crItems.first?["proposal"] as? [String: Any])
+        let crWd = try XCTUnwrap(crProposal["worker_details"] as? [String: Any])
+        let crPhoneObj = try XCTUnwrap(crWd["phone"] as? [String: Any])
+        XCTAssertEqual(crPhoneObj["state"] as? String, "omitted")
+        XCTAssertNil(crPhoneObj["value"])
+
+        // Even if input carries the masked string "09****4567", change-request still sends ["state": "omitted"]
+        crInput.phone = "09****4567"
+        let crPayloadMasked = DirectEntryService.buildChangeRequestPayload(
+            entryId: "entry-masked-1",
+            expectedVersion: 3,
+            baseline: entryWithOmittedFlag,
+            input: crInput,
+            reason: "Cập nhật họ tên theo giấy tờ",
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        guard case .success(let crPayloadDict, _) = crPayloadMasked,
+              let crItems2 = crPayloadDict["items"] as? [[String: Any]],
+              let crProposal2 = crItems2.first?["proposal"] as? [String: Any],
+              let crWd2 = crProposal2["worker_details"] as? [String: Any],
+              let crPhone2 = crWd2["phone"] as? [String: Any] else {
+            XCTFail("Expected change-request payload with omitted phone")
+            return
+        }
+        XCTAssertEqual(crPhone2["state"] as? String, "omitted")
+
+        // 5. Form 4: POST /api/direct-entry/entries/{id}/privileged-edit — strictly sends ["state": "omitted"]
+        MockURLProtocol.resetRecordedUrls()
+        let privEntryPatch: [String: Any] = [
+            "worker_details": [
+                "display_name": "Nguyễn Văn Direct",
+                "phone": ["state": "intentionally_blank"]
+            ]
+        ]
+        let privEntryRes = await directEntry.submitPrivilegedEdit(
+            entryId: "entry-masked-1",
+            expectedEntryVersion: 3,
+            patch: privEntryPatch,
+            reason: "Sửa tên hồ sơ",
+            originalEmploymentStatus: "ON",
+            originalPhone: "09****4567",
+            originalPhoneMasked: true
+        )
+        if case .failure(let msg, _, _, _) = privEntryRes { XCTFail("Expected entry privileged-edit to succeed: \(msg)") }
+        let privEntryReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let privEntryBody = try XCTUnwrap(Self.parseJsonDictionary(privEntryReq.bodyString))
+        let privEntryPatchSent = try XCTUnwrap(privEntryBody["patch"] as? [String: Any])
+        let privEntryWdSent = try XCTUnwrap(privEntryPatchSent["worker_details"] as? [String: Any])
+        let privEntryPhoneSent = try XCTUnwrap(privEntryWdSent["phone"] as? [String: Any])
+        XCTAssertEqual(privEntryPhoneSent["state"] as? String, "omitted")
+
+        // 6. startCrmPhoneCall refuses dialing masked phone (both phoneMasked flag & '*')
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat2.dial")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(id: "hrp-dial-1", username: "crm.agent", fullName: "CRM Agent")
+        vm.isAuthenticated = true
+        vm.crmAccess = CrmAccessContext(canAccess: true, roles: [.crmAgent], canOperateLeads: true)
+
+        let maskedLead = CrmCareCycleItem(
+            careCycleId: "11111111-2222-4333-8444-555555555501",
+            fullName: "Ứng viên Ẩn SĐT",
+            primaryPhone: "09****4567",
+            phoneMasked: true
+        )
+        vm.startCrmPhoneCall(lead: maskedLead, phone: "09****4567")
+        XCTAssertNil(vm.crmPendingDialSession, "startCrmPhoneCall MUST refuse dialing a masked phone")
+
+        let unmaskedLead = CrmCareCycleItem(
+            careCycleId: "11111111-2222-4333-8444-555555555502",
+            fullName: "Ứng viên Rõ SĐT",
+            primaryPhone: "0987654321",
+            phoneMasked: false
+        )
+        vm.startCrmPhoneCall(lead: unmaskedLead, phone: "0987654321")
+        XCTAssertEqual(vm.crmPendingDialSession?.careCycleId, unmaskedLead.careCycleId)
+        XCTAssertEqual(vm.crmPendingDialSession?.phoneNumber, "0987654321")
+    }
+
+    // MARK: Category 3 — Home Summary + Card 0 + Smart Quick-Launch + 503 Maintenance + dd/MM/yyyy
+
+    @MainActor
+    func testV117Category3_HomeSummaryCard0QuickLaunch503MaintenanceAndDateFormatting() async throws {
+        // 1. Stub rejection: `{ "ok": true, "data": {} }` MUST fail cleanly
+        let stubResult = HomeService.parseHomeSummaryResponse(["ok": true, "data": [:]])
+        guard case .failure(_, _, let stubCode, _) = stubResult else {
+            XCTFail("Expected empty stub home summary to be rejected")
+            return
+        }
+        XCTAssertEqual(stubCode, "HOME_SUMMARY_INVALID")
+
+        // 2. Full GET /api/home/summary + ?fresh=1 + Ranking (P0 -> card_bod_0pii 10_000 -> P1 -> P2) + card_attendance_self NEVER quiet + dd/MM/yyyy
+        let fullSummaryJson = """
+        {
+          "ok": true,
+          "data": {
+            "generated_at": "2026-11-05T08:30:00.000+07:00",
+            "today_vn": "2026-11-05",
+            "actor": {
+              "app_user_id": "hrp-home-1",
+              "display_name": "Trần Quản Lý",
+              "employee_code": "HRP0042"
+            },
+            "capabilities": {
+              "has_recruitment_reporting_scope": true,
+              "can_operate_crm": true,
+              "can_direct_entry": true,
+              "can_review_work_reports": true,
+              "can_view_bod_0pii": true,
+              "can_view_admin": true,
+              "can_access_leave": true,
+              "allowed_worker_tabs": ["managed", "recruited"]
+            },
+            "cards_status": {
+              "profile_banner": "ok",
+              "card_crm_operate": "ok",
+              "card_recruit_ops": "ok",
+              "card_manager_people": "ok",
+              "card_attendance_self": "ok",
+              "card_admin": "ok",
+              "card_bod_0pii": "ok"
+            },
+            "profile_banner": {
+              "profile_state": "LINKED",
+              "read_only": true,
+              "href": "/profile",
+              "missing_fields": ["phone", "address"],
+              "employee_code": "HRP0042",
+              "job_title": "Trưởng nhóm"
+            },
+            "card_crm_operate": {
+              "overdue_count": 2,
+              "due_today_count": 1,
+              "sla_breached_count": 0,
+              "mismatch_or_dispute_count": 0,
+              "today_appointments_count": 0,
+              "total_active_count": 3,
+              "items": []
+            },
+            "card_recruit_ops": {
+              "pending_confirmation_count": 3,
+              "transfer_unread_count": 0,
+              "cccd_needs_review_count": 0,
+              "my_open_posts_count": 0,
+              "pending_items": []
+            },
+            "card_manager_people": {
+              "can_review_work_reports": true,
+              "work_report_pending_count": 0,
+              "leave_pending_count": 0,
+              "explanation_pending_count": 0,
+              "work_report_pending_items": [
+                {
+                  "obligation_id": "ob-mgr-1",
+                  "submission_id": "sub-mgr-1",
+                  "template_name": "Báo cáo ngày",
+                  "assignee_name": "Nguyễn Văn A",
+                  "period_key": "2026-11-05",
+                  "submitted_at": "2026-11-05T17:15:00.000+07:00",
+                  "is_late": false,
+                  "version": 1
+                }
+              ]
+            },
+            "card_attendance_self": {
+              "today_vn": "2026-11-05",
+              "today_checkin": { "checked_in": true, "checkin_count": 1 },
+              "month_attendance": { "year_month": "2026-11", "checked_in_days": 5 },
+              "leave": { "pending_requests_count": 0 },
+              "my_explanations": { "today_eligible_missing_or_late_count": 0 },
+              "my_work_reports": {
+                "active_count": 0,
+                "overdue_count": 0,
+                "rejected_count": 0,
+                "items": [
+                  {
+                    "obligation_id": "ob-self-1",
+                    "template_name": "Báo cáo cá nhân",
+                    "period_key": "2026-11-05",
+                    "due_at": "2026-11-05T18:00:00.000+07:00",
+                    "submission_state": "SUBMITTED",
+                    "is_overdue": false
+                  }
+                ]
+              },
+              "bulletins": { "unread_count": 0, "items": [] }
+            },
+            "card_admin": {
+              "maintenance": { "bi_enabled": false, "portal_enabled": false },
+              "open_review_holds_count": 0
+            },
+            "card_bod_0pii": {
+              "strict_zero_pii": true,
+              "workforce_3_channels": {
+                "hired_30d_total": 120,
+                "working_on_count": 500,
+                "waiting_pending_count": 12,
+                "off_total_count": 30,
+                "channels": []
+              }
+            }
+          }
+        }
+        """
+
+        let dynamicMaintenanceMsg = "Hệ thống đang bảo trì nâng cấp dữ liệu đến 22:30."
+        var homeMode = "ok"       // "ok" | "503"
+        var profileMode = "profile" // "profile" | "wrong_data_key" | "404"
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let host = url.host ?? ""
+            let path = url.path
+            if host == "bi.hrpartner.vn" && path == "/api/home/summary" {
+                let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/html; charset=utf-8"])!
+                return (resp, Data("<!doctype html><html><body>404 Not Found</body></html>".utf8))
+            }
+            if path == "/api/home/summary" {
+                if homeMode == "503" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 503,
+                        json: #"{"ok":false,"error":{"code":"MAINTENANCE_MODE","message":"Hệ thống đang bảo trì nâng cấp dữ liệu đến 22:30."}}"#
+                    )
+                }
+                return Self.makeJsonResponse(req, statusCode: 200, json: fullSummaryJson)
+            }
+            if path == "/api/hrp-profiles/me" {
+                if profileMode == "404" {
+                    return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false,"error":{"code":"NOT_FOUND"}}"#)
+                }
+                if profileMode == "wrong_data_key" {
+                    return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"person":{"full_name":"Sai Key"}}}"#)
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "profile": {
+                        "profile_state": "LINKED",
+                        "viewer_mode": "SELF",
+                        "read_only": true,
+                        "person": {
+                          "person_id": "per-42",
+                          "employee_code": "HRP0042",
+                          "full_name": "Trần Quản Lý",
+                          "phone": "0988112233",
+                          "job_title": "Trưởng nhóm",
+                          "missing_fields": ["address"]
+                        }
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/public/jobs" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 503,
+                    json: #"{"ok":false,"error":{"code":"MAINTENANCE_MODE","message":"Hệ thống đang bảo trì nâng cấp dữ liệu đến 22:30."}}"#
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let uatClient = makeMockHttpClientForHost("https://bi.x-ai.click")
+        let uatHome = HomeService(httpClient: uatClient)
+        let summaryRes = await uatHome.fetchHomeSummary(fresh: true)
+        guard case .success(let summary, _) = summaryRes else {
+            XCTFail("Expected fresh HomeSummaryPayload to parse cleanly")
+            return
+        }
+        XCTAssertTrue(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/home/summary?fresh=1") }))
+        XCTAssertEqual(summary.todayDisplay, "05/11/2026")
+        XCTAssertEqual(summary.cardManagerPeople?.workReportPendingItems.first?.periodKeyDisplay, "05/11/2026")
+        XCTAssertEqual(summary.cardAttendanceSelf?.myWorkReports.items.first?.periodKeyDisplay, "05/11/2026")
+
+        let ranked = HomeService.rankHomeCards(summary)
+        let rankedIds = ranked.map(\.id)
+        let p0Idx = try XCTUnwrap(rankedIds.firstIndex(of: .cardCrmOperate))
+        let bodIdx = try XCTUnwrap(rankedIds.firstIndex(of: .cardBod0Pii))
+        let p1Idx = try XCTUnwrap(rankedIds.firstIndex(of: .cardRecruitOps))
+        let attIdx = try XCTUnwrap(rankedIds.firstIndex(of: .cardAttendanceSelf))
+        let adminIdx = try XCTUnwrap(rankedIds.firstIndex(of: .cardAdmin))
+        XCTAssertLessThan(p0Idx, bodIdx, "P0 card must rank before card_bod_0pii")
+        XCTAssertLessThan(bodIdx, p1Idx, "card_bod_0pii (10_000) must rank before P1 cards")
+        XCTAssertLessThan(p1Idx, attIdx, "P1 card must rank before P2 cards")
+        XCTAssertLessThan(p1Idx, adminIdx, "P1 card must rank before P2 quiet cards")
+        XCTAssertEqual(ranked[bodIdx].priorityScore, 10_000)
+
+        let sections = HomeService.partitionCardsForMobile(ranked)
+        XCTAssertTrue(sections.primary.contains(where: { $0.id == .cardAttendanceSelf }), "card_attendance_self must NEVER collapse into quiet section")
+        XCTAssertFalse(sections.quietCollapsed.contains(where: { $0.id == .cardAttendanceSelf }))
+        XCTAssertTrue(sections.quietCollapsed.contains(where: { $0.id == .cardAdmin }))
+
+        // 3. 404 text/html fallback on prod host sets homeSummaryUnavailableForHost with 0 error banner; other hosts unaffected
+        let prodClient = makeMockHttpClientForHost("https://bi.hrpartner.vn")
+        let prodHome = HomeService(httpClient: prodClient)
+        let prodRepo = MiniBiRepository(httpClient: prodClient, keychain: KeychainStore(serviceName: "com.aistudio.minibi.v117.home404.\(UUID().uuidString)"))
+        let prodVm = MiniBiViewModel(
+            repository: prodRepo,
+            directEntryService: DirectEntryService(httpClient: prodClient),
+            workReportsService: WorkReportsAndReportingService(httpClient: prodClient),
+            homeService: prodHome,
+            crmService: CrmService(httpClient: prodClient)
+        )
+        prodVm.currentUser = MiniBiUser(id: "hrp-home-1", username: "hrp.home", fullName: "Trần Quản Lý")
+        prodVm.isAuthenticated = true
+        prodVm.dismissBanner()
+        await prodVm.loadHomeSummary()
+        XCTAssertTrue(prodHome.homeSummaryUnavailableForHost)
+        XCTAssertTrue(prodVm.isHomeSummaryUnavailable)
+        XCTAssertNil(prodVm.homeError)
+        XCTAssertNil(prodVm.bannerMessage, "404 rollout fallback MUST emit 0 error banner")
+        XCTAssertFalse(uatHome.homeSummaryUnavailableForHost, "Other host bi.x-ai.click MUST remain unaffected")
+
+        // 4. 503 MAINTENANCE_MODE surfaces server's dynamic message verbatim on BOTH HomeService (BackendHttpClient) and PublicJobsPortalService
+        homeMode = "503"
+        let maintHomeRes = await uatHome.fetchHomeSummary(fresh: true)
+        guard case .failure(let maintHomeMsg, let maintHomeStatus, let maintHomeCode, _) = maintHomeRes else {
+            XCTFail("Expected 503 maintenance failure on HomeService")
+            return
+        }
+        XCTAssertEqual(maintHomeStatus, 503)
+        XCTAssertEqual(maintHomeCode, "MAINTENANCE_MODE")
+        XCTAssertEqual(maintHomeMsg, dynamicMaintenanceMsg, "503 MAINTENANCE_MODE must surface server message verbatim on HomeService")
+
+        let maintSuite = "com.aistudio.minibi.v117.maint.\(UUID().uuidString)"
+        let maintDefaults = try XCTUnwrap(UserDefaults(suiteName: maintSuite))
+        defer { maintDefaults.removePersistentDomain(forName: maintSuite) }
+        let publicJobsSvc = PublicJobsPortalService(defaults: maintDefaults, protocolClasses: [MockURLProtocol.self])
+        do {
+            _ = try await publicJobsSvc.fetchJobs()
+            XCTFail("Expected 503 maintenance error on PublicJobsPortalService")
+        } catch let err as PublicQuickApplyError {
+            XCTAssertEqual(err.statusCode, 503)
+            XCTAssertEqual(err.messageVi, dynamicMaintenanceMsg, "503 MAINTENANCE_MODE must surface server message verbatim on PublicJobsPortalService")
+        }
+
+        // 5. GET /api/hrp-profiles/me reads top-level "profile" key (NOT "data") & falls back to profile_banner on 404
+        profileMode = "wrong_data_key"
+        let wrongKeyRes = await uatHome.fetchMyHrpProfile()
+        guard case .failure(_, _, let wrongKeyCode, _) = wrongKeyRes else {
+            XCTFail("Expected /api/hrp-profiles/me with only 'data' key to fail")
+            return
+        }
+        XCTAssertEqual(wrongKeyCode, "HRP_PROFILE_INVALID")
+
+        profileMode = "profile"
+        let profileRes = await uatHome.fetchMyHrpProfile()
+        guard case .success(let profile, _) = profileRes else {
+            XCTFail("Expected /api/hrp-profiles/me reading top-level 'profile' key to succeed")
+            return
+        }
+        XCTAssertEqual(profile.displayName, "Trần Quản Lý")
+        XCTAssertEqual(profile.employeeCode, "HRP0042")
+        XCTAssertTrue(profile.readOnly)
+        XCTAssertFalse(profile.isFallbackFromBanner)
+
+        profileMode = "404"
+        let fallbackRes = await uatHome.fetchMyHrpProfileWithBannerFallback(
+            banner: summary.profileBanner,
+            actor: summary.actor
+        )
+        guard case .success(let fallbackProfile, _) = fallbackRes else {
+            XCTFail("Expected /api/hrp-profiles/me 404 to fall back cleanly to profile_banner")
+            return
+        }
+        XCTAssertTrue(fallbackProfile.isFallbackFromBanner)
+        XCTAssertEqual(fallbackProfile.employeeCode, "HRP0042")
+        XCTAssertEqual(fallbackProfile.missingFields, ["phone", "address"])
+
+        // 6. HomeQuickLaunchStore: hashed non-PII key, max 5 slots, max 2 pins, 14-day half-life, 30s dedupe, Zero-Leak RBAC
+        let qlSuite = "com.aistudio.minibi.v117.ql.\(UUID().uuidString)"
+        let qlDefaults = try XCTUnwrap(UserDefaults(suiteName: qlSuite))
+        defer { qlDefaults.removePersistentDomain(forName: qlSuite) }
+
+        let userId = "user-pii-secret-0987654321@hrpartner.vn"
+        let key = HomeQuickLaunchStore.storageKey(for: userId)
+        XCTAssertTrue(key.hasPrefix("bi:home-ql:v1:"))
+        let hexSuffix = String(key.dropFirst("bi:home-ql:v1:".count))
+        XCTAssertEqual(hexSuffix.count, 16)
+        XCTAssertTrue(hexSuffix.allSatisfy { ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") })
+        XCTAssertFalse(key.contains("0987654321"))
+        XCTAssertFalse(key.contains("hrpartner"))
+
+        // 14-day half-life decay + 0.01 prune check
+        let halfDecayed = HomeQuickLaunchStore.computeDecayedScore(score: 1.0, elapsedMs: 1_209_600_000.0)
+        XCTAssertEqual(halfDecayed, 0.5, accuracy: 1e-9)
+        let ancientDecayed = HomeQuickLaunchStore.computeDecayedScore(score: 1.0, elapsedMs: 1_209_600_000.0 * 10.0)
+        XCTAssertLessThan(ancientDecayed, HomeQuickLaunchStore.pruneThreshold)
+
+        // 30s dedupe + max 2 pins + max 5 slots
+        let t0 = Date(timeIntervalSince1970: 1_762_300_000)
+        let store = HomeQuickLaunchStore(appUserId: userId, userDefaults: qlDefaults, now: { t0 })
+        XCTAssertTrue(store.recordLaunch(id: "leave", now: t0))
+        XCTAssertFalse(store.recordLaunch(id: "leave", now: t0.addingTimeInterval(10)), "Launch within 30s must be deduped")
+        XCTAssertTrue(store.recordLaunch(id: "leave", now: t0.addingTimeInterval(31)), "Launch after 30s must increment score")
+
+        XCTAssertTrue(store.togglePin(id: "leave"))
+        XCTAssertTrue(store.togglePin(id: "work-reports"))
+        XCTAssertFalse(store.togglePin(id: "crm-leads"), "3rd pin MUST be rejected (max 2 pins)")
+        XCTAssertEqual(store.pinnedIds().count, 2)
+
+        let fullCaps = HomeCapabilitiesSummary(
+            hasRecruitmentReportingScope: true,
+            isFullAdmin: true,
+            isBod: true,
+            canOperateCrm: true,
+            canManageCrm: true,
+            canResolveCrmDisputes: true,
+            canAdminCrm: true,
+            canViewCrmBodAnalytics: true,
+            canDirectEntry: true,
+            isProjectManager: true,
+            canApproveLeaveAndExplanations: true,
+            canReviewWorkReports: true,
+            canViewAttendanceReport: true,
+            canViewLeaveAdmin: true,
+            canViewVendorFinance: true,
+            canViewBod0Pii: true,
+            canViewAdmin: true,
+            hasWorkReportObligations: true,
+            canAccessLeave: true,
+            allowedWorkerTabs: ["all"]
+        )
+        let resolved = store.resolvedSlots(
+            capabilities: fullCaps,
+            activeCardIds: HomeCardId.allCases,
+            now: t0.addingTimeInterval(35)
+        )
+        XCTAssertLessThanOrEqual(resolved.count, 5)
+        XCTAssertEqual(resolved.count, 5)
+
+        // Zero-Leak RBAC blocking forbidden paths & entryIds
+        for forbiddenPath in ["/", "/crm", "/crm/re-engagement", "/finance/opening-balance"] {
+            XCTAssertTrue(HomeQuickLaunchStore.isForbiddenPath(forbiddenPath), "Forbidden path must be blocked: \(forbiddenPath)")
+        }
+        XCTAssertTrue(HomeQuickLaunchStore.isForbiddenEntryId("crm-today"))
+        let zeroLeakFiltered = HomeQuickLaunchStore.filterZeroLeakEntries(
+            capabilities: fullCaps,
+            serverAllowedEntries: [
+                HomeQuickLaunchNavEntry(id: "home", label: "Trang chủ", path: "/"),
+                HomeQuickLaunchNavEntry(id: "crm-today", label: "CRM Today", path: "/crm"),
+                HomeQuickLaunchNavEntry(id: "crm-re", label: "Re-engage", path: "/crm/re-engagement"),
+                HomeQuickLaunchNavEntry(id: "open-bal", label: "Opening", path: "/finance/opening-balance"),
+                HomeQuickLaunchNavEntry(id: "leave", label: "Nghỉ phép", path: "/leave")
+            ]
+        )
+        XCTAssertEqual(zeroLeakFiltered.map(\.entryId), ["leave"])
+    }
+
+    // MARK: Category 4 — 5-Slot Bottom Bar + Default Landing + 3s Banner Auto-Dismiss
+
+    @MainActor
+    func testV117Category4_FiveSlotBottomBarDefaultLandingAndBannerAutoDismiss() async throws {
+        // 1. 5-tab non-CRM: Công & Phép (.attendance) ALWAYS at index 2 (middle)
+        let fiveTabAllowed: [MiniBiNavDestination] = [.dashboard, .workReports, .attendance, .workers, .recruitment]
+        let nonCrmLayout = MiniBiNavDestination.resolveBottomBarSlots(allowed: fiveTabAllowed, hasCrmAccess: false)
+        XCTAssertEqual(
+            nonCrmLayout.primarySlots,
+            [
+                .destination(.dashboard),
+                .destination(.workers),
+                .destination(.attendance),
+                .destination(.workReports),
+                .destination(.recruitment)
+            ]
+        )
+        XCTAssertEqual(nonCrmLayout.primarySlots[2], .destination(.attendance))
+        XCTAssertEqual(MiniBiNavDestination.attendance.titleVi, "Công & Phép")
+        XCTAssertEqual(MiniBiNavDestination.workers.titleVi, "NLĐ")
+        XCTAssertTrue(nonCrmLayout.overflowDestinations.isEmpty)
+
+        // 2. >5-tab CRM: Công & Phép (.attendance) ALWAYS at index 2 (middle), slot 4 = .more, overflow = [Báo cáo, Tuyển dụng]
+        let crmAllowed = MiniBiNavDestination.allMainMenuDestinations
+        let crmLayout = MiniBiNavDestination.resolveBottomBarSlots(allowed: crmAllowed, hasCrmAccess: true)
+        XCTAssertEqual(
+            crmLayout.primarySlots,
+            [
+                .destination(.dashboard),
+                .destination(.crm),
+                .destination(.attendance),
+                .destination(.workers),
+                .more
+            ]
+        )
+        XCTAssertEqual(crmLayout.primarySlots[2], .destination(.attendance))
+        XCTAssertEqual(crmLayout.overflowDestinations, [.workReports, .recruitment])
+
+        // 3. Default landing destination is ALWAYS .attendance when allowed
+        XCTAssertEqual(MiniBiNavDestination.resolveDefaultLandingDestination(allowed: fiveTabAllowed), .attendance)
+        XCTAssertEqual(MiniBiNavDestination.resolveDefaultLandingDestination(allowed: crmAllowed), .attendance)
+
+        // 4. Banner auto-dismisses cleanly, survives in-place updateGreetingBannerIfVisible without hanging, and cancels cleanly on replacement
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat4.banner")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        XCTAssertEqual(vm.bannerAutoDismissDurationNanoseconds, 3_000_000_000)
+
+        vm.bannerAutoDismissDurationNanoseconds = 80_000_000 // 80ms for deterministic test speed
+        vm.showBanner("Xin chào hrp.staff")
+        XCTAssertEqual(vm.bannerMessage, "Xin chào hrp.staff")
+
+        vm.updateGreetingBannerIfVisible("Xin chào Nguyễn Văn A")
+        XCTAssertEqual(vm.bannerMessage, "Xin chào Nguyễn Văn A")
+
+        try await Task.sleep(nanoseconds: 160_000_000)
+        XCTAssertNil(vm.bannerMessage, "Greeting banner updated in-place MUST still auto-dismiss without hanging")
+
+        // Replacing banner cancels prior timer cleanly
+        vm.bannerAutoDismissDurationNanoseconds = 140_000_000 // 140ms
+        vm.showBanner("Thông báo A")
+        try await Task.sleep(nanoseconds: 70_000_000)
+        vm.showBanner("Thông báo B")
+        try await Task.sleep(nanoseconds: 90_000_000)
+        XCTAssertEqual(vm.bannerMessage, "Thông báo B", "Prior banner A timer must have been cancelled and must NOT dismiss banner B early")
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertNil(vm.bannerMessage, "Banner B must auto-dismiss after its own window")
+    }
+
+    // MARK: Category 5 — CRM PR #99 Contract + Header-Only Idempotency-Key + RBAC + 0 Forbidden Strings
+
+    @MainActor
+    func testV117Category5_CrmPr99ContractStrictIdempotencyRbacAndZeroForbiddenStrings() async throws {
+        let cycleId = "11111111-2222-4333-8444-555555555511"
+        let apptId = "22222222-3333-4444-8555-666666666622"
+        let disputeId = "33333333-4444-4555-8666-777777777733"
+        let presetId = "44444444-5555-4666-8777-888888888844"
+        let notifId = "55555555-6666-4777-8888-999999999955"
+        let targetEntryId = "66666666-7777-4888-8999-aaaaaaaaaa66"
+        let projectId = "PRJ_LUXSHARE_BG"
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path.hasSuffix("/convert-tier1") {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"conversion_id":"conv-1","care_cycle_id":"\#(cycleId)","worker_id":"w-1","worker_code":"NLD-001","status":"PENDING_PROJECT_INTAKE","target_project_id":"\#(projectId)"}}"#
+                )
+            }
+            if path.hasSuffix("/appointments") {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"appointment_id":"\#(apptId)","care_cycle_id":"\#(cycleId)","version":2}}"#
+                )
+            }
+            if path == "/api/crm/handoffs" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"total_count":1,"items":[{"conversion_id":"conv-1","care_cycle_id":"\#(cycleId)","worker_id":"w-1","worker_code":"NLD-001","full_name":"Ứng viên A","target_project_id":"\#(projectId)","target_project_name":"Luxshare BG","advisor_display_name":"TVV 1","created_at":"2026-11-05T08:00:00Z"}],"qlda_disputes_count":0,"qlda_disputes":[]}}"#
+                )
+            }
+            if path == "/api/crm/disputes" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "page": 1,
+                        "page_size": 20,
+                        "total": 2,
+                        "items": [
+                          {"dispute_id":"\(disputeId)","entry_id":"e-1","project_id":"\(projectId)","project_name":"Luxshare BG","status":"OPEN","version":1,"created_at":"2026-11-05T08:00:00Z"},
+                          {"dispute_id":"77777777-8888-4999-8aaa-bbbbbbbbbb77","entry_id":"e-2","project_id":"PRJ_OTHER","project_name":"Other","status":"OPEN","version":1,"created_at":"2026-11-05T08:00:00Z"}
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+            if path.hasSuffix("/resolve") {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"dispute_id":"\#(disputeId)","status":"APPROVED_FOR_CLAIMANT","version":2}}"#)
+            }
+            if path.hasSuffix("/qlda-respond") {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"dispute_id":"\#(disputeId)","qlda_response_status":"DECLINED","version":2}}"#)
+            }
+            if path.hasSuffix("/acknowledge-mismatch") {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"care_cycle_id":"\#(cycleId)","acknowledged":true}}"#)
+            }
+            if path.hasSuffix("/recheck-dispute") {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"settled":false,"outcome":"STILL_PENDING","care_cycle_id":"\#(cycleId)"}}"#)
+            }
+            if path.hasPrefix("/api/crm/presets/") {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"preset_id":"\#(presetId)","deleted":true,"version":2}}"#)
+            }
+            if path == "/api/crm/leads" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "page": 1,
+                        "page_size": 20,
+                        "total": 1,
+                        "items": [
+                          {
+                            "care_cycle_id": "\(cycleId)",
+                            "contact_id": "ct-1",
+                            "full_name": "Ứng viên Vendor",
+                            "primary_phone": "0912345678",
+                            "queue_state": "ASSIGNED",
+                            "stage": "CONTACTING",
+                            "offboarding_origin_kind": "VENDOR",
+                            "offboarding_partner_name": "Công ty Đối Tác Mật",
+                            "version": 1,
+                            "created_at": "2026-11-05T08:00:00Z"
+                          }
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+            if path.hasSuffix("/attempts") {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"attempt_id":"att-1","care_cycle_id":"\#(cycleId)","version":2}}"#)
+            }
+            if path == "/api/crm/notifications" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"updated_count":1,"unread_count":0}}"#)
+            }
+            if path == "/api/crm/leads/phone-check" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"existing_crm":{"exists":false}}}"#)
+            }
+            if path == "/api/crm/disputes/lookup" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"items":[]}}"#)
+            }
+            if path.hasSuffix("/temporary-loan/decision") {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"decision":"APPROVE","changed":true,"replayed":false,"target_entry_id":"\#(targetEntryId)"}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let client = makeMockHttpClient()
+        let crm = CrmService(httpClient: client)
+        let directEntry = DirectEntryService(httpClient: client)
+
+        // 1. CrmStage.pendingIntake exact label & quick-move lock
+        XCTAssertEqual(CrmStage.pendingIntake.labelVi, "Chờ dự án tiếp nhận")
+        XCTAssertTrue(CrmStage.pendingIntake.isQuickMoveLocked)
+        XCTAssertEqual(CrmStage.kanbanStages, [.new, .contacting, .interviewScheduled, .pendingIntake])
+
+        // 2. POST /api/crm/leads/{id}/convert-tier1 (never /convert-cccd)
+        let missingProj = await crm.convertTier1(careCycleId: cycleId, targetProjectId: "   ", useLinkedWorkerCccd: true)
+        guard case .failure(_, _, let projErrCode, _) = missingProj else { XCTFail("Expected TARGET_PROJECT_REQUIRED"); return }
+        XCTAssertEqual(projErrCode, "TARGET_PROJECT_REQUIRED")
+
+        let missingNameManual = await crm.convertTier1(careCycleId: cycleId, targetProjectId: projectId, useLinkedWorkerCccd: false, cccd: "001234567890", displayName: "   ")
+        guard case .failure(_, _, let nameErrCode, _) = missingNameManual else { XCTFail("Expected WORKER_DISPLAY_NAME_INVALID"); return }
+        XCTAssertEqual(nameErrCode, "WORKER_DISPLAY_NAME_INVALID")
+
+        MockURLProtocol.resetRecordedUrls()
+        let linkedRes = await crm.convertTier1(careCycleId: cycleId, targetProjectId: projectId, useLinkedWorkerCccd: true, cccd: "001234567890")
+        if case .failure(let msg, _, _, _) = linkedRes { XCTFail("Linked convert-tier1 failed: \(msg)") }
+        let linkedReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        XCTAssertTrue(linkedReq.url.contains("/api/crm/leads/\(cycleId)/convert-tier1"))
+        XCTAssertFalse(linkedReq.url.contains("/convert-cccd"))
+        XCTAssertNotNil(Self.headerValue(linkedReq.headers, name: "Idempotency-Key"))
+        let linkedBody = try XCTUnwrap(Self.parseJsonDictionary(linkedReq.bodyString))
+        XCTAssertEqual(linkedBody["target_project_id"] as? String, projectId)
+        XCTAssertEqual(linkedBody["use_linked_worker_cccd"] as? Bool, true)
+        XCTAssertNil(linkedBody["cccd"], "use_linked_worker_cccd: true MUST omit cccd")
+        XCTAssertNil(linkedBody["idempotency_key"])
+
+        MockURLProtocol.resetRecordedUrls()
+        let manualRes = await crm.convertTier1(careCycleId: cycleId, targetProjectId: projectId, useLinkedWorkerCccd: false, cccd: "001234567890", displayName: "Nguyễn Leading Zero")
+        if case .failure(let msg, _, _, _) = manualRes { XCTFail("Manual convert-tier1 failed: \(msg)") }
+        let manualBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        XCTAssertEqual(manualBody["cccd"] as? String, "001234567890", "Leading-0 12-digit CCCD must be preserved")
+        XCTAssertEqual(manualBody["display_name"] as? String, "Nguyễn Leading Zero")
+        XCTAssertNil(manualBody["idempotency_key"])
+
+        // 3. POST-only /appointments (no PATCH!), create omits appointment_id, update requires appointment_id + expected_version >= 1
+        MockURLProtocol.resetRecordedUrls()
+        _ = await crm.saveAppointment(careCycleId: cycleId, scheduledAt: "2026-11-06T09:00:00+07:00")
+        let createApptReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        XCTAssertEqual(createApptReq.method, "POST")
+        let createApptBody = try XCTUnwrap(Self.parseJsonDictionary(createApptReq.bodyString))
+        XCTAssertNil(createApptBody["appointment_id"])
+        XCTAssertNil(createApptBody["expected_version"])
+        XCTAssertNil(createApptBody["idempotency_key"])
+
+        let updateApptNoVer = await crm.saveAppointment(careCycleId: cycleId, appointmentId: apptId, expectedVersion: nil, scheduledAt: "2026-11-06T10:00:00+07:00")
+        if case .success = updateApptNoVer { XCTFail("Update appointment without expected_version >= 1 must fail") }
+
+        MockURLProtocol.resetRecordedUrls()
+        _ = await crm.saveAppointment(careCycleId: cycleId, appointmentId: apptId, expectedVersion: 1, scheduledAt: "2026-11-06T10:00:00+07:00")
+        let updateApptReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        XCTAssertEqual(updateApptReq.method, "POST")
+        let updateApptBody = try XCTUnwrap(Self.parseJsonDictionary(updateApptReq.bodyString))
+        XCTAssertEqual(updateApptBody["appointment_id"] as? String, apptId)
+        XCTAssertEqual(updateApptBody["expected_version"] as? Int, 1)
+
+        // 4. GET /api/crm/handoffs ONLY emits optional project_id (NEVER status/page/page_size)
+        MockURLProtocol.resetRecordedUrls()
+        _ = await crm.fetchHandoffs(projectId: projectId)
+        let handoffReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        let handoffQuery = URLComponents(string: handoffReq.url)?.queryItems ?? []
+        XCTAssertEqual(handoffQuery.map(\.name), ["project_id"])
+        XCTAssertEqual(handoffQuery.first?.value, projectId)
+        XCTAssertFalse(handoffReq.url.contains("status="))
+        XCTAssertFalse(handoffReq.url.contains("page="))
+        XCTAssertFalse(handoffReq.url.contains("page_size="))
+
+        // 5. resolveDispute, qlda-respond, acknowledge-mismatch, recheck-dispute, GET /disputes flat total, DELETE /presets
+        MockURLProtocol.resetRecordedUrls()
+        _ = await crm.resolveDispute(disputeId: disputeId, expectedVersion: 1, decision: .approveClaimant, note: "Xác nhận chứng cứ hợp lệ")
+        let resolveApproveBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        XCTAssertEqual(resolveApproveBody["decision"] as? String, "APPROVE_CLAIMANT")
+        XCTAssertNotEqual(resolveApproveBody["decision"] as? String, "APPROVED_FOR_CLAIMANT")
+        XCTAssertNil(resolveApproveBody["idempotency_key"])
+
+        MockURLProtocol.resetRecordedUrls()
+        _ = await crm.resolveDispute(disputeId: disputeId, expectedVersion: 1, decision: .reject, note: "Không đủ căn cứ ghi công")
+        let resolveRejectBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        XCTAssertEqual(resolveRejectBody["decision"] as? String, "REJECT")
+        XCTAssertNotEqual(resolveRejectBody["decision"] as? String, "REJECTED")
+
+        let qldaShortDecline = await crm.qldaRespondDispute(disputeId: disputeId, decision: .declined, note: "ok")
+        if case .success = qldaShortDecline { XCTFail("qlda-respond DECLINED must enforce note length 3..1000") }
+        let qldaValidDecline = await crm.qldaRespondDispute(disputeId: disputeId, decision: .declined, note: "Đã đối chiếu chấm công")
+        if case .failure(let msg, _, _, _) = qldaValidDecline { XCTFail("Valid qlda-respond failed: \(msg)") }
+
+        let ackRes = await crm.acknowledgeMismatch(careCycleId: cycleId, note: "Đã kiểm tra")
+        if case .failure(let msg, _, _, _) = ackRes { XCTFail("acknowledge-mismatch failed: \(msg)") }
+
+        let recheckRes = await crm.recheckDispute(careCycleId: cycleId)
+        if case .failure(let msg, _, _, _) = recheckRes { XCTFail("recheck-dispute failed: \(msg)") }
+
+        MockURLProtocol.resetRecordedUrls()
+        let disputesRes = await crm.fetchDisputes(page: 1, pageSize: 20, status: .open, projectId: projectId)
+        guard case .success(let disputesPage, _) = disputesRes else { XCTFail("Expected GET /api/crm/disputes to succeed"); return }
+        XCTAssertEqual(disputesPage.total, 2, "Must parse flat total from GET /api/crm/disputes")
+        XCTAssertEqual(disputesPage.items.map(\.projectId), [projectId], "projectId filters client-side")
+        let disputesReqUrl = try XCTUnwrap(MockURLProtocol.recordedRequests().last?.url)
+        XCTAssertFalse(disputesReqUrl.contains("project_id="))
+
+        MockURLProtocol.resetRecordedUrls()
+        _ = await crm.deletePreset(presetId: presetId, expectedVersion: 2)
+        let delPresetReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        XCTAssertEqual(delPresetReq.method, "DELETE")
+        XCTAssertTrue(delPresetReq.url.contains("/api/crm/presets/\(presetId)?expected_version=2"))
+        XCTAssertTrue(delPresetReq.bodyString.isEmpty, "DELETE preset must send empty body")
+        XCTAssertNil(Self.headerValue(delPresetReq.headers, name: "Content-Type"), "Bodyless DELETE MUST omit Content-Type header")
+        XCTAssertNotNil(Self.headerValue(delPresetReq.headers, name: "Idempotency-Key"))
+
+        // 6. RBAC: CRM_AGENT forces pool_view=MINE, hides vendor source, strips CLOSED_NO_CONVERT & DNC; BoD makes 0 /leads* calls
+        MockURLProtocol.resetRecordedUrls()
+        let agentLeadsRes = await crm.fetchLeads(query: CrmLeadsQuery(poolView: .unassignedPool), isAgentOnly: true)
+        guard case .success(let agentLeadsPage, _) = agentLeadsRes else { XCTFail("Expected agent fetchLeads to succeed"); return }
+        let agentLeadsUrl = try XCTUnwrap(MockURLProtocol.recordedRequests().last?.url)
+        XCTAssertTrue(agentLeadsUrl.contains("pool_view=MINE"), "CRM_AGENT MUST force pool_view=MINE")
+        XCTAssertNil(agentLeadsPage.items.first?.offboardingPartnerName, "CRM_AGENT must hide vendor source metadata")
+        XCTAssertNotEqual(agentLeadsPage.items.first?.offboardingOriginKind, .vendor)
+
+        MockURLProtocol.resetRecordedUrls()
+        _ = await crm.logAttempt(
+            careCycleId: cycleId,
+            expectedVersion: 1,
+            channel: .call,
+            outcome: .answeredInterested,
+            nextStage: .closedNoConvert,
+            markDoNotContact: true,
+            isAgentOnly: true
+        )
+        let agentAttemptBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        XCTAssertNil(agentAttemptBody["new_stage"], "CRM_AGENT must strip CLOSED_NO_CONVERT")
+        XCTAssertEqual(agentAttemptBody["mark_do_not_contact"] as? Bool, false, "CRM_AGENT must strip DNC")
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat5.bod")
+        defer { ctx.cleanup() }
+        let bodVm = ctx.viewModel
+        bodVm.currentUser = MiniBiUser(id: "bod-1", username: "bod.exec", fullName: "Giám Đốc")
+        bodVm.isAuthenticated = true
+        bodVm.crmAccess = CrmAccessContext(canAccess: true, roles: [.crmBodViewer], canViewBodAnalytics: true)
+        XCTAssertTrue(bodVm.crmAccess.isPureBodViewer)
+        MockURLProtocol.resetRecordedUrls()
+        await bodVm.loadCrmLeads(reset: true)
+        XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/api/crm/leads") }), "Pure BoD viewer MUST make 0 /leads* calls")
+        XCTAssertTrue(bodVm.crmLeads.isEmpty)
+
+        // 7. z.strictObject routes: ZERO "idempotency_key" in JSON body + ZERO of the 10 forbidden authority headers
+        MockURLProtocol.resetRecordedUrls()
+        _ = await crm.markNotificationsRead(notificationIds: [notifId])
+        _ = await crm.markAllNotificationsRead()
+        _ = await crm.checkPhone(phone: "0987654321")
+        _ = await crm.lookupDisputes(phoneOrCccd: "0987654321")
+        _ = await directEntry.submitTemporaryLoanDecision(targetEntryId: targetEntryId, decision: "APPROVE", note: "OK", idempotencyKey: UUID().uuidString.lowercased())
+
+        let strictRequests = MockURLProtocol.recordedRequests().filter {
+            $0.url.contains("/api/crm/notifications")
+                || $0.url.contains("/api/crm/leads/phone-check")
+                || $0.url.contains("/api/crm/disputes/lookup")
+                || $0.url.contains("/temporary-loan/decision")
+        }
+        XCTAssertEqual(strictRequests.count, 5)
+        for req in strictRequests {
+            let bodyDict = try XCTUnwrap(Self.parseJsonDictionary(req.bodyString))
+            XCTAssertNil(bodyDict["idempotency_key"], "z.strictObject route \(req.url) MUST NOT include idempotency_key in JSON body")
+            if req.url.contains("/temporary-loan/decision") {
+                XCTAssertNotNil(Self.headerValue(req.headers, name: "Idempotency-Key"))
+            }
+        }
+
+        // All 10 forbidden authority headers are stripped by BackendHttpClient
+        XCTAssertEqual(BackendHttpClient.forbiddenAuthorityHeaders.count, 10)
+        var pollutedHeaders: [String: String] = ["Idempotency-Key": "safe-idem-key-1"]
+        for forbidden in BackendHttpClient.forbiddenAuthorityHeaders {
+            pollutedHeaders[forbidden] = "spoofed-value"
+        }
+        let sanitized = BackendHttpClient.sanitizeAdditionalHeaders(pollutedHeaders, method: "POST", hasBody: true)
+        XCTAssertEqual(sanitized["Idempotency-Key"], "safe-idem-key-1")
+        for forbidden in BackendHttpClient.forbiddenAuthorityHeaders {
+            XCTAssertNil(sanitized[forbidden], "Forbidden authority header \(forbidden) MUST be stripped")
+        }
+        let reqWithSanitized = try XCTUnwrap(client.makeRequest(method: "POST", path: "/api/crm/leads/phone-check", jsonBody: ["phone": "0987654321"], additionalHeaders: pollutedHeaders))
+        for forbidden in BackendHttpClient.forbiddenAuthorityHeaders {
+            XCTAssertNil(Self.headerValue(reqWithSanitized.allHTTPHeaderFields ?? [:], name: forbidden))
+        }
+
+        // 8. Automated Forbidden Copy check across CrmLabels, HomeLabels, HomeBusinessCardId, and MiniBiNavDestination
+        XCTAssertFalse(CrmLabels.allUserFacingLabels.isEmpty)
+        for label in CrmLabels.allUserFacingLabels {
+            XCTAssertEqual(HrpForbiddenCopyList.violations(in: label), [], "Forbidden copy leaked in CrmLabels: '\(label)'")
+        }
+        let homeCopySamples: [String] = [
+            HomeLabels.readOnlyProfileNotice,
+            HomeLabels.openOnWebAction,
+            HomeLabels.quietSectionHeading,
+            HomeLabels.overviewModeHomeLabel,
+            HomeLabels.overviewModeReportingLabel,
+            HomeLabels.recruitIssueLabel("TEMPORARY_LOAN_NOTIFICATION"),
+            HomeLabels.recruitIssueLabel("TRANSFER_NOTIFICATION"),
+            HomeLabels.crmStageLabel("PENDING_INTAKE"),
+            HomeLabels.employmentStatusLabel("UNCONFIRMED"),
+            HomeLabels.qldaDisputeResponseStatusLabel("DECLINED"),
+            HomeLabels.bodChannelLabel("hrp_direct")
+        ] + HomeBusinessCardId.allCases.map(\.titleVi) + MiniBiNavDestination.allCases.map(\.titleVi)
+        for sample in homeCopySamples {
+            XCTAssertEqual(HrpForbiddenCopyList.violations(in: sample), [], "Forbidden copy leaked in UI copy: '\(sample)'")
+        }
+    }
+
+    // MARK: Category 6 — Temporary Loan PR #101 + PR #104 Forward-Compat
+
+    @MainActor
+    func testV117Category6_TemporaryLoanPr101AndPr104ForwardCompat() async throws {
+        let workerId = "11111111-2222-4333-8444-555555555601"
+        let homeEntryId = "22222222-3333-4444-8555-666666666602"
+        let targetEntryId = "33333333-4444-4555-8666-777777777603"
+
+        var loanDecisionReturn404 = false
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/direct-entry/worker-profiles/\(workerId)/projects" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "worker_id": "\(workerId)",
+                      "worker_code": "NLD-2026-000555",
+                      "entry_id": "\(targetEntryId)",
+                      "employee_code": "TMP001",
+                      "project_id": "PRJ_TARGET",
+                      "first_work_date": "2026-11-05",
+                      "intake_confirmation_status": "PENDING",
+                      "assignment_kind": "TEMPORARY_LOAN",
+                      "loan_home_entry_id": "\(homeEntryId)",
+                      "loan_home_project_name": "Dự án Gốc Alpha",
+                      "counts_for_recruitment_kpi": false,
+                      "active_loan_out_project_name": "Dự án Đích Beta",
+                      "pending_loan_target_entry_id": "\(targetEntryId)",
+                      "pending_loan_target_project_name": "Dự án Đích Beta"
+                    }
+                    """
+                )
+            }
+            if path == "/api/direct-entry/entries/\(targetEntryId)/temporary-loan/decision" {
+                if loanDecisionReturn404 {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 404,
+                        json: #"{"ok":false,"error":{"code":"LOAN_TARGET_NOT_FOUND","message":"Not found"}}"#
+                    )
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "decision": "APPROVE",
+                      "changed": true,
+                      "replayed": false,
+                      "target_entry_id": "\(targetEntryId)",
+                      "home_entry_id": "\(homeEntryId)",
+                      "home_project_name": "Dự án Gốc Alpha",
+                      "target_project_name": "Dự án Đích Beta",
+                      "intake_confirmation_status": "CONFIRMED",
+                      "counts_for_recruitment_kpi": false,
+                      "duplicate_kpi_suppressed": true,
+                      "notifications_resolved_count": 1
+                    }
+                    """
+                )
+            }
+            if path.contains("/privileged-edit") {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"entry":{"entry_id":"\#(homeEntryId)","display_name":"NLĐ Reopen","employment_status":"ON","version":3}}"#
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let client = makeMockHttpClient()
+        let directEntry = DirectEntryService(httpClient: client)
+
+        // 1. attachWorkerProfileToProject TEMPORARY_LOAN validation: internal HRP only & active ON status
+        let nonInternalRes = await directEntry.attachWorkerProfileToProject(
+            workerId: workerId,
+            projectId: "PRJ_TARGET",
+            firstWorkDate: "2026-11-05",
+            recruiterId: "rec-1",
+            laborType: "TEMPORARY",
+            providerType: "vendor",
+            employmentStatus: "ON",
+            assignmentKind: "TEMPORARY_LOAN",
+            loanHomeEntryId: homeEntryId,
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        guard case .failure(_, _, let nonIntCode, _) = nonInternalRes else { XCTFail("Expected LOAN_INTERNAL_HRP_ONLY"); return }
+        XCTAssertEqual(nonIntCode, "LOAN_INTERNAL_HRP_ONLY")
+
+        let offStatusRes = await directEntry.attachWorkerProfileToProject(
+            workerId: workerId,
+            projectId: "PRJ_TARGET",
+            firstWorkDate: "2026-11-05",
+            recruiterId: "rec-1",
+            laborType: "TEMPORARY",
+            providerType: "hrp",
+            employmentStatus: "OFF",
+            assignmentKind: "TEMPORARY_LOAN",
+            loanHomeEntryId: homeEntryId,
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        guard case .failure(_, _, let offCode, _) = offStatusRes else { XCTFail("Expected LOAN_REQUIRES_ACTIVE_STATUS"); return }
+        XCTAssertEqual(offCode, "LOAN_REQUIRES_ACTIVE_STATUS")
+        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty)
+
+        // Valid TEMPORARY_LOAN attach emits exact fields & parses all 7 Temporary Loan fields (NO loan_status)
+        let attachRes = await directEntry.attachWorkerProfileToProject(
+            workerId: workerId,
+            projectId: "PRJ_TARGET",
+            firstWorkDate: "2026-11-05",
+            recruiterId: "rec-1",
+            laborType: "TEMPORARY",
+            providerType: "hrp",
+            employmentStatus: "ON",
+            assignmentKind: "TEMPORARY_LOAN",
+            loanHomeEntryId: homeEntryId,
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        guard case .success(let attachResult, _) = attachRes else { XCTFail("Expected TEMPORARY_LOAN attach to succeed"); return }
+        let attachBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(MockURLProtocol.recordedRequests().last).bodyString))
+        XCTAssertEqual(attachBody["assignment_kind"] as? String, "TEMPORARY_LOAN")
+        XCTAssertEqual(attachBody["loan_home_entry_id"] as? String, homeEntryId)
+        XCTAssertTrue(attachResult.isTemporaryLoan)
+        XCTAssertEqual(attachResult.assignmentKind, "TEMPORARY_LOAN")
+        XCTAssertEqual(attachResult.loanHomeEntryId, homeEntryId)
+        XCTAssertEqual(attachResult.loanHomeProjectName, "Dự án Gốc Alpha")
+        XCTAssertEqual(attachResult.countsForRecruitmentKpi, false)
+        XCTAssertEqual(attachResult.activeLoanOutProjectName, "Dự án Đích Beta")
+        XCTAssertEqual(attachResult.pendingLoanTargetEntryId, targetEntryId)
+        XCTAssertEqual(attachResult.pendingLoanTargetProjectName, "Dự án Đích Beta")
+
+        // Verify all 7 exact fields parsed on WorkerItem & WorkerEntryDetail as well
+        let loanJson: [String: Any] = [
+            "entry_id": targetEntryId,
+            "ma_nld": "TMP001",
+            "ho_ten": "Nguyễn Tăng Cường",
+            "display_name": "Nguyễn Tăng Cường",
+            "assignment_kind": "TEMPORARY_LOAN",
+            "loan_home_entry_id": homeEntryId,
+            "loan_home_project_name": "Dự án Gốc Alpha",
+            "counts_for_recruitment_kpi": false,
+            "active_loan_out_project_name": "Dự án Đích Beta",
+            "pending_loan_target_entry_id": targetEntryId,
+            "pending_loan_target_project_name": "Dự án Đích Beta"
+        ]
+        let parsedWorkerItem = MiniBiRepository.parseWorkerItem(loanJson)
+        XCTAssertTrue(parsedWorkerItem.isTemporaryLoan)
+        XCTAssertEqual(parsedWorkerItem.loanHomeEntryId, homeEntryId)
+        XCTAssertEqual(parsedWorkerItem.loanHomeProjectName, "Dự án Gốc Alpha")
+        XCTAssertEqual(parsedWorkerItem.countsForRecruitmentKpi, false)
+        XCTAssertEqual(parsedWorkerItem.activeLoanOutProjectName, "Dự án Đích Beta")
+        XCTAssertEqual(parsedWorkerItem.pendingLoanTargetEntryId, targetEntryId)
+        XCTAssertEqual(parsedWorkerItem.pendingLoanTargetProjectName, "Dự án Đích Beta")
+
+        let parsedEntryDetail = DirectEntryService.parseWorkerEntryDetail(loanJson)
+        XCTAssertTrue(parsedEntryDetail.isTemporaryLoan)
+        XCTAssertEqual(parsedEntryDetail.loanHomeEntryId, homeEntryId)
+        XCTAssertEqual(parsedEntryDetail.countsForRecruitmentKpi, false)
+        XCTAssertEqual(parsedEntryDetail.pendingLoanTargetProjectName, "Dự án Đích Beta")
+
+        // 2. submitTemporaryLoanDecision: POST /entries/{targetEntryId}/temporary-loan/decision, Header-only Idempotency-Key, 0 body idempotency_key
+        MockURLProtocol.resetRecordedUrls()
+        let decRes = await directEntry.submitTemporaryLoanDecision(
+            targetEntryId: targetEntryId,
+            decision: "APPROVE",
+            note: "Đồng ý tăng cường 2 tuần",
+            idempotencyKey: "loan-idem-key-001"
+        )
+        guard case .success(let decResult, _) = decRes else { XCTFail("Expected submitTemporaryLoanDecision to succeed"); return }
+        XCTAssertEqual(decResult.decision, "APPROVE")
+        XCTAssertEqual(decResult.targetEntryId, targetEntryId)
+        XCTAssertEqual(decResult.duplicateKpiSuppressed, true)
+        let decReq = try XCTUnwrap(MockURLProtocol.recordedRequests().last)
+        XCTAssertEqual(decReq.method, "POST")
+        XCTAssertTrue(decReq.url.contains("/api/direct-entry/entries/\(targetEntryId)/temporary-loan/decision"))
+        XCTAssertEqual(Self.headerValue(decReq.headers, name: "Idempotency-Key"), "loan-idem-key-001")
+        let decBody = try XCTUnwrap(Self.parseJsonDictionary(decReq.bodyString))
+        XCTAssertEqual(decBody["decision"] as? String, "APPROVE")
+        XCTAssertEqual(decBody["note"] as? String, "Đồng ý tăng cường 2 tuần")
+        XCTAssertNil(decBody["idempotency_key"], "temporary-loan/decision MUST NOT include idempotency_key in JSON body")
+
+        // Domain 404 LOAN_TARGET_NOT_FOUND MUST NOT mark Worker Identity unavailable
+        loanDecisionReturn404 = true
+        let notFoundLoanRes = await directEntry.submitTemporaryLoanDecision(
+            targetEntryId: targetEntryId,
+            decision: "REJECT",
+            idempotencyKey: "loan-idem-key-002"
+        )
+        guard case .failure(_, let nfStatus, let nfCode, _) = notFoundLoanRes else { XCTFail("Expected domain 404"); return }
+        XCTAssertEqual(nfStatus, 404)
+        XCTAssertEqual(nfCode, "LOAN_TARGET_NOT_FOUND")
+        XCTAssertFalse(directEntry.isWorkerIdentityUnavailable)
+        loanDecisionReturn404 = false
+
+        // 3. CRITICAL GUARD TEST: tapping TEMPORARY_LOAN transfer notification OR Home TEMPORARY_LOAN_NOTIFICATION
+        //    opens activeTemporaryLoanDecisionContext with targetEntryId and NEVER opens WorkerDetail / Offboarding!
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat6.guard")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "qlda-home-1",
+            username: "qlda.alpha",
+            fullName: "QLDA Alpha",
+            permissions: ["entry_read"],
+            allowedWorkerTabs: ["managed"]
+        )
+        vm.isAuthenticated = true
+        vm.currentDestination = .dashboard
+        vm.selectedWorkerDetail = nil
+        vm.activeTransferDeepLinkEntryId = nil
+
+        let transferLoanNotif = WorkerTransferNotificationItem(
+            notificationId: "notif-loan-1",
+            workerId: workerId,
+            workerDisplayName: "Nguyễn Tăng Cường",
+            sourceEntryId: homeEntryId,
+            sourceProjectId: "PRJ_HOME",
+            sourceProjectName: "Dự án Gốc Alpha",
+            targetEntryId: targetEntryId,
+            targetProjectId: "PRJ_TARGET",
+            readAt: "2026-11-05T08:00:00Z",
+            notificationKind: "TEMPORARY_LOAN"
+        )
+        await vm.handleTransferNotificationTap(transferLoanNotif)
+        XCTAssertEqual(vm.activeTemporaryLoanDecisionContext?.targetEntryId, targetEntryId)
+        XCTAssertNil(vm.selectedWorkerDetail, "TEMPORARY_LOAN tap MUST NEVER open WorkerDetail / Offboarding")
+        XCTAssertNil(vm.activeTransferDeepLinkEntryId, "TEMPORARY_LOAN tap MUST NEVER set transfer deep-link into Workers/Offboarding")
+        XCTAssertEqual(vm.currentDestination, .dashboard)
+
+        vm.activeTemporaryLoanDecisionContext = nil
+        let homeLoanPending = HomeRecruitOpsPendingItem(
+            entryId: homeEntryId,
+            employeeCode: "EMP001",
+            workerName: "Nguyễn Tăng Cường",
+            projectId: "PRJ_HOME",
+            projectName: "Dự án Gốc Alpha",
+            sourceProjectName: "Dự án Gốc Alpha",
+            targetEntryId: targetEntryId,
+            targetProjectId: "PRJ_TARGET",
+            targetProjectName: "Dự án Đích Beta",
+            notificationKind: "TEMPORARY_LOAN",
+            issueKind: "TEMPORARY_LOAN_NOTIFICATION",
+            notificationId: nil
+        )
+        await vm.handleHomeRecruitPendingItemTap(homeLoanPending)
+        XCTAssertEqual(vm.activeTemporaryLoanDecisionContext?.targetEntryId, targetEntryId)
+        XCTAssertEqual(vm.activeTemporaryLoanDecisionContext?.targetProjectName, "Dự án Đích Beta")
+        XCTAssertNil(vm.selectedWorkerDetail, "Home TEMPORARY_LOAN_NOTIFICATION tap MUST NEVER open WorkerDetail / Offboarding")
+        XCTAssertEqual(vm.currentDestination, .dashboard)
+
+        // 4. Overview KPI temporary_loan_active_count / temporary_loan_hired_count + PR #104 Ads fields tolerated
+        let overviewPayload: [String: Any] = [
+            "ok": true,
+            "data": [
+                "overview": [
+                    "meta": [
+                        "as_of_date": "2026-11-05",
+                        "audience_kind": "all",
+                        "is_period_filtered": true,
+                        "from_date": "2026-11-01",
+                        "to_date": "2026-11-05"
+                    ],
+                    "kpi": [
+                        "total_profiles": 100,
+                        "working_count": 75,
+                        "waiting_count": 10,
+                        "left_count": 15,
+                        "hired_in_period_count": 20,
+                        "temporary_loan_active_count": 6,
+                        "temporary_loan_hired_count": 9,
+                        "hrp_direct_self_count": 40,
+                        "hrp_direct_ads_count": 25,
+                        "ads_zalo_oa_count": 15,
+                        "ads_facebook_count": 10
+                    ],
+                    "breakdowns": [
+                        "by_channel": [
+                            ["key": "hrp_direct", "display": "Nội bộ HRP", "count": 65, "self_count": 40, "ads_count": 25]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let parsedOverview = try XCTUnwrap(WorkReportsAndReportingService.parseOverviewAggregationResponse(overviewPayload))
+        XCTAssertEqual(parsedOverview.snapshot.temporaryLoanActiveCount, 6)
+        XCTAssertEqual(parsedOverview.snapshot.temporaryLoanHiredCount, 9)
+        XCTAssertEqual(parsedOverview.snapshot.totalProfiles, 100)
+
+        // 5. PR #104 forward-compat: reopen OFF -> ON requires reason (400 WORKER_EDIT_REASON_REQUIRED) & Vietnamese messages
+        MockURLProtocol.resetRecordedUrls()
+        let reopenNoReason = await directEntry.submitPrivilegedEdit(
+            entryId: homeEntryId,
+            expectedEntryVersion: 2,
+            patch: ["employment_status": ["status": "ON", "effective_date": "2026-11-05"]],
+            reason: "   ",
+            originalEmploymentStatus: "OFF"
+        )
+        guard case .failure(_, let reopenStatus, let reopenCode, _) = reopenNoReason else {
+            XCTFail("Reopening OFF -> ON without reason MUST fail with WORKER_EDIT_REASON_REQUIRED")
+            return
+        }
+        XCTAssertEqual(reopenStatus, 400)
+        XCTAssertEqual(reopenCode, "WORKER_EDIT_REASON_REQUIRED")
+        XCTAssertTrue(MockURLProtocol.recordedUrls().isEmpty)
+
+        let reopenWithReason = await directEntry.submitPrivilegedEdit(
+            entryId: homeEntryId,
+            expectedEntryVersion: 2,
+            patch: ["employment_status": ["status": "ON", "effective_date": "2026-11-05"]],
+            reason: "NLĐ quay lại làm việc theo xác nhận QLDA",
+            originalEmploymentStatus: "OFF"
+        )
+        if case .failure(let msg, _, _, _) = reopenWithReason { XCTFail("Expected reopen OFF -> ON with reason to succeed: \(msg)") }
+
+        for pr104Code in ["WORKER_CLOSED_EPISODE_OVERLAP", "WORKER_EDIT_REASON_REQUIRED", "CRM_ADS_LOCKED"] {
+            let msg = try XCTUnwrap(BackendHttpClient.codeMessagesVi[pr104Code], "Missing Vietnamese message for \(pr104Code)")
+            XCTAssertFalse(msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertEqual(HrpForbiddenCopyList.violations(in: msg), [])
+        }
+    }
+
+    // MARK: Category 7 — RecruitmentPostsScreen Exact Job Count Badge (Never "10+")
+
+    @MainActor
+    func testV117Category7_RecruitmentPostsExactJobCountBadgeNeverTenPlus() async throws {
+        let ip1 = "10000000-0000-4000-8000-000000000701"
+        let ip2 = "10000000-0000-4000-8000-000000000702"
+        let sampleItem = Self.makeRecruitmentPostJson(
+            briefId: "88880099-2222-4333-8444-555555555501",
+            projectName: "Luxshare Quang Châu",
+            creatorName: "Chuyên viên Tuyển dụng",
+            managerName: "QLDA Quang Châu",
+            industrialParkId: ip1,
+            industrialParkCode: "BG_QUANG_CHAU",
+            industrialParkName: "KCN Quang Châu",
+            laborTypesJson: #"{"labor_type_key": "THOI_VU", "display_name": "Thời vụ"}"#
+        )
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let url = req.url!
+            let isFiltered = url.absoluteString.contains("industrial_park_id=\(ip1)")
+            let total = isFiltered ? 12 : 42
+            let body = """
+            {
+              "ok": true,
+              "data": {
+                "items": [\(sampleItem)],
+                "page_size": 10,
+                "total_count": \(total),
+                "has_more": true,
+                "next_cursor": "eeee0099-2222-4333-8444-555555555502",
+                "snapshot_token": "dddd0099-2222-4333-8444-555555555501",
+                "industrial_parks": [
+                  {
+                    "industrial_park_id": "\(ip1)",
+                    "industrial_park_code": "BG_QUANG_CHAU",
+                    "display_name": "KCN Quang Châu",
+                    "active": true,
+                    "job_count": 12
+                  },
+                  {
+                    "industrial_park_id": "\(ip2)",
+                    "industrial_park_code": "BG_DINH_TRAM",
+                    "display_name": "KCN Đình Trám",
+                    "active": true,
+                    "job_count": 30
+                  }
+                ],
+                "labor_types": [
+                  {
+                    "labor_type_key": "THOI_VU",
+                    "display_name": "Thời vụ",
+                    "job_count": 42
+                  }
+                ]
+              }
+            }
+            """
+            return Self.makeJsonResponse(req, statusCode: 200, json: body)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.cat7.recruit")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "hrp-rec-1",
+            username: "recruiter.v117",
+            fullName: "Chuyên viên Tuyển dụng",
+            permissions: ["entry_read"],
+            allowedWorkerTabs: ["recruited"]
+        )
+        vm.isAuthenticated = true
+
+        await vm.loadRecruitmentPosts(reset: true)
+        XCTAssertTrue(vm.recruitmentPostsHasMore)
+        XCTAssertEqual(vm.recruitmentHeaderBadgeText, "42")
+        XCTAssertNotEqual(vm.recruitmentHeaderBadgeText, "10+")
+        XCTAssertFalse(vm.recruitmentHeaderBadgeText?.contains("+") == true)
+
+        await vm.selectRecruitmentIndustrialParkFilter(ip1)
+        XCTAssertEqual(vm.recruitmentHeaderBadgeText, "12/42")
+        XCTAssertNotEqual(vm.recruitmentHeaderBadgeText, "10+")
+        XCTAssertFalse(vm.recruitmentHeaderBadgeText?.contains("+") == true)
     }
 }

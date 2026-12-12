@@ -1,5 +1,8 @@
 import Foundation
 import Combine
+#if canImport(UIKit)
+import UIKit
+#endif
 #if DEBUG || UAT_DIAGNOSTICS
 import os
 #endif
@@ -107,6 +110,63 @@ public struct WorkerProfilePrivilegedEditInput: Equatable, Sendable {
     }
 }
 
+public enum OverviewDisplayMode: String, Equatable, Sendable {
+    case mySpace
+    case deepReporting
+}
+
+public enum CrmHubSubTab: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case profiles
+    case inbox
+    case manage
+
+    public var id: String { rawValue }
+
+    public var titleVi: String {
+        switch self {
+        case .profiles: return "Hồ sơ"
+        case .inbox: return "Hộp thư"
+        case .manage: return "Quản lý"
+        }
+    }
+
+    public var systemIconName: String {
+        switch self {
+        case .profiles: return "person.2.wave.2.fill"
+        case .inbox: return "tray.full.fill"
+        case .manage: return "slider.horizontal.3"
+        }
+    }
+}
+
+public enum CrmLeadsViewMode: String, Equatable, Sendable {
+    case list
+    case kanban
+}
+
+public struct TemporaryLoanDecisionContext: Identifiable, Equatable, Sendable {
+    public var id: String { targetEntryId }
+    public let targetEntryId: String
+    public let workerName: String
+    public let homeProjectName: String?
+    public let targetProjectName: String?
+    public let notificationId: String?
+
+    public init(
+        targetEntryId: String,
+        workerName: String,
+        homeProjectName: String? = nil,
+        targetProjectName: String? = nil,
+        notificationId: String? = nil
+    ) {
+        self.targetEntryId = targetEntryId
+        self.workerName = workerName
+        self.homeProjectName = homeProjectName
+        self.targetProjectName = targetProjectName
+        self.notificationId = notificationId
+    }
+}
+
 @MainActor
 public final class MiniBiViewModel: ObservableObject {
     // MARK: - Dependencies
@@ -123,6 +183,8 @@ public final class MiniBiViewModel: ObservableObject {
     public let publicJobsService: PublicJobsPortalService
     public let partnerFinanceService: PartnerFinanceService
     public let taskReminderManager: TaskReminderManager
+    public let homeService: HomeService
+    public let crmService: CrmService
     private let draftStoreDefaults: UserDefaults
 
     // MARK: - Environment & Theme
@@ -141,16 +203,18 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var rememberPartnerLoginChecked: Bool = true
 
     public func savedAccounts(for accountKind: SavedLoginAccountKind) -> [SavedLoginAccount] {
-        accountKind == .partner ? savedPartnerAccounts : savedAccounts
+        accountKind == .partner ? [] : savedAccounts
     }
 
     private func reloadSavedLoginAccounts() {
-        savedAccounts = repository.getSavedLoginAccounts(accountKind: .hrp)
-        savedPartnerAccounts = repository.getSavedLoginAccounts(accountKind: .partner)
+        savedAccounts = repository.getSavedLoginAccounts(accountKind: .hrp).filter {
+            $0.accountKind == .hrp && SavedLoginAccount.inferLegacyAccountKind(role: $0.role) == .hrp
+        }
+        savedPartnerAccounts = []
     }
     @Published public var isLoggingIn: Bool = false
     @Published public var loginErrorMessage: String?
-    /// Login mode selected on the login screen: `nil` = HRP, `"partner"` = Vendor/CTV.
+    /// Legacy login mode property retained for compatibility; Partner portal is closed in v1.1.7 (`nil` = HRP only).
     @Published public var pendingLoginMode: String? = nil
 
     // MARK: - Navigation & Global Banner
@@ -160,7 +224,9 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var selectedPartnerPublicJobId: String? = nil
     @Published public var bannerMessage: String?
     @Published public var bannerIsError: Bool = false
-    private var bannerDismissTask: Task<Void, Never>?
+    public var bannerAutoDismissDurationNanoseconds: UInt64 = 3_000_000_000
+    private var bannerTokenGen: Int = 0
+    private var bannerAutoDismissTask: Task<Void, Never>?
     private var hasExplicitDestinationOverride: Bool = false
     private var initialAttendanceLoadedGeneration: Int64?
     public private(set) var hasLoadedAttendanceHistoryInSession: Bool = false
@@ -170,6 +236,65 @@ public final class MiniBiViewModel: ObservableObject {
     public private(set) var outboxBackoffAttempt: Int = 0
     public private(set) var nextAllowedOutboxFlushElapsedMs: Int64 = 0
     public var backoffJitterProvider: () -> Double = { Double.random(in: 0.0...1.0) }
+
+    // MARK: - Home, Card 0 Personal Profile, Smart Quick-Launch & Shell Sheets (v1.1.7)
+    @Published public var homeSummary: HomeSummaryPayload? = nil
+    @Published public var homeLoading: Bool = false
+    @Published public var homeError: String? = nil
+    @Published public var isHomeSummaryUnavailable: Bool = false
+    @Published public var overviewDisplayMode: OverviewDisplayMode = .mySpace
+    @Published public var hrpProfile: HrpProfilePayload? = nil
+    @Published public var hrpProfileLoading: Bool = false
+    @Published public var hrpProfileError: String? = nil
+    @Published public var isHrpProfileSheetPresented: Bool = false
+    @Published public var homeQuickLaunchSlots: [HomeQuickLaunchSlot] = []
+    @Published public var homePinnedQuickLaunchIds: Set<String> = []
+    @Published public var activeSafariWebUrl: URL? = nil
+    @Published public var isMoreMenuSheetPresented: Bool = false
+    @Published public var isAccountMenuSheetPresented: Bool = false
+
+    // MARK: - CRM PR #99 State (v1.1.7)
+    @Published public var crmAccess: CrmAccessContext = .denied
+    @Published public var crmAccessLoaded: Bool = false
+    @Published public var isCrmUnavailable: Bool = false
+    @Published public var crmCatalogs: CrmCatalogs? = nil
+    @Published public var crmSelectedSubTab: CrmHubSubTab = .profiles
+    @Published public var crmViewMode: CrmLeadsViewMode = .list
+    @Published public var crmQuery: CrmLeadsQuery = CrmLeadsQuery()
+    @Published public var crmLeads: [CrmCareCycleItem] = []
+    @Published public var crmLeadsTotal: Int = 0
+    @Published public var crmLeadsHasMore: Bool = false
+    @Published public var crmLeadsLoading: Bool = false
+    @Published public var crmLeadsError: String? = nil
+    @Published public var crmSelectedLeadDetail: CrmCareCycleDetail? = nil
+    @Published public var crmLeadDetailLoading: Bool = false
+    @Published public var crmLeadDetailError: String? = nil
+    @Published public var crmPendingDialSession: PendingCrmDialSession? = nil
+    @Published public var crmQuickLogTarget: CrmCareCycleItem? = nil
+    @Published public var crmConvertTarget: CrmCareCycleItem? = nil
+    @Published public var crmHandoffs: CrmPendingHandoffsResponse? = nil
+    @Published public var crmHandoffsLoading: Bool = false
+    @Published public var crmDisputes: [CrmAttributionDisputeItem] = []
+    @Published public var crmDisputesTotal: Int = 0
+    @Published public var crmDisputesLoading: Bool = false
+    @Published public var crmDisputesError: String? = nil
+    @Published public var crmPresets: [CrmFilterPreset] = []
+    @Published public var crmPolicy: CrmPolicySettings? = nil
+    @Published public var crmMutationBusy: Bool = false
+    @Published public var crmMutationError: String? = nil
+    @Published public var crmNotifications: [CrmNotificationItem] = []
+    @Published public var unreadCrmNotificationCount: Int = 0
+    @Published public var isCrmHandoffsSheetPresented: Bool = false
+
+    // MARK: - Temporary Loan Decision State (PR #101)
+    @Published public var activeTemporaryLoanDecisionContext: TemporaryLoanDecisionContext? = nil
+    @Published public var temporaryLoanDecisionSubmitting: Bool = false
+    @Published public var temporaryLoanDecisionError: String? = nil
+
+    private var crmIdempotencyKeysByIntent: [String: String] = [:]
+    private var temporaryLoanDecisionIdempotencyByIntent: [String: String] = [:]
+    private var workerChangeRequestIdempotencyByIntent: [String: String] = [:]
+    private static let crmViewModeDefaultsKey = "bi:crm:leads_view_mode:v1"
 
     // MARK: - Notifications (Transfer Polling + List), Local Task Reminders & HRPartner Bulletin
     @Published public var notifications: [AppNotificationItem] = []
@@ -183,14 +308,19 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var isNotificationSheetPresented: Bool = false
 
     public var totalNotificationBellBadgeCount: Int {
-        max(0, unreadTransferNotificationCount) + max(0, unreadNotificationCount)
+        max(0, unreadTransferNotificationCount)
+            + max(0, unreadCrmNotificationCount)
+            + max(0, unreadNotificationCount)
     }
 
     public var shouldShowTransferNotificationBell: Bool {
         shouldShowTopBarBulletinAndReminder && (
             !isWorkerIdentityLegacyFallback
+                || !isCrmUnavailable
                 || unreadTransferNotificationCount > 0
+                || unreadCrmNotificationCount > 0
                 || !transferNotifications.isEmpty
+                || !crmNotifications.isEmpty
                 || !notifications.isEmpty
         )
     }
@@ -428,8 +558,18 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public var visibleMainDestinations: [MiniBiNavDestination] {
-        guard isAuthenticated else { return [] }
-        return MiniBiNavDestination.resolveMainNavigationDestinations(for: currentUser)
+        guard isAuthenticated, currentUser?.isPartner != true else { return [] }
+        return MiniBiNavDestination.resolveMainNavigationDestinations(
+            for: currentUser,
+            hasCrmAccess: crmAccess.canAccess
+        )
+    }
+
+    public var bottomBarNavigationLayout: (primarySlots: [BottomNavSlot], overflowDestinations: [MiniBiNavDestination]) {
+        MiniBiNavDestination.resolveBottomBarSlots(
+            allowed: visibleMainDestinations,
+            hasCrmAccess: crmAccess.canAccess
+        )
     }
 
     public var visiblePartnerTabs: [PartnerPortalTab] {
@@ -730,7 +870,9 @@ public final class MiniBiViewModel: ObservableObject {
         taskReminderManager: TaskReminderManager = .shared,
         draftStoreDefaults: UserDefaults = .standard,
         publicJobsService: PublicJobsPortalService = .shared,
-        partnerFinanceService: PartnerFinanceService = .shared
+        partnerFinanceService: PartnerFinanceService = .shared,
+        homeService: HomeService? = nil,
+        crmService: CrmService? = nil
     ) {
         self.repository = repository
         self.directEntryService = directEntryService
@@ -745,7 +887,13 @@ public final class MiniBiViewModel: ObservableObject {
         self.publicJobsService = publicJobsService
         self.partnerFinanceService = partnerFinanceService
         self.taskReminderManager = taskReminderManager
+        self.homeService = homeService ?? HomeService(httpClient: repository.httpClient)
+        self.crmService = crmService ?? CrmService(httpClient: repository.httpClient)
         self.draftStoreDefaults = draftStoreDefaults
+        if let storedViewModeRaw = draftStoreDefaults.string(forKey: Self.crmViewModeDefaultsKey),
+           let storedViewMode = CrmLeadsViewMode(rawValue: storedViewModeRaw) {
+            self.crmViewMode = storedViewMode
+        }
         self.attendanceTimeEvaluation = timeAnchorManager.evaluateAnchor()
         self.taskReminders = taskReminderManager.reconcileExpiredOnceReminders()
 
@@ -1221,6 +1369,7 @@ public final class MiniBiViewModel: ObservableObject {
             user.fullName = cleanCandidate
             currentUser = user
         }
+        updateGreetingBannerIfVisible("Xin chào \(cleanCandidate)")
         repository.saveResolvedFullName(cleanCandidate, forUserId: user.id, username: user.username)
         reloadSavedLoginAccounts()
     }
@@ -1293,19 +1442,37 @@ public final class MiniBiViewModel: ObservableObject {
               trimmed.uppercased() != "REQUEST_CANCELLED" else {
             return
         }
-        bannerDismissTask?.cancel()
+        bannerTokenGen &+= 1
+        let activeToken = bannerTokenGen
+        bannerAutoDismissTask?.cancel()
         bannerMessage = trimmed
         bannerIsError = isError
-        bannerDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        let durationNs = bannerAutoDismissDurationNanoseconds
+        bannerAutoDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: durationNs)
             guard !Task.isCancelled else { return }
-            self?.bannerMessage = nil
+            guard let self, self.bannerTokenGen == activeToken else { return }
+            self.bannerMessage = nil
+            self.bannerAutoDismissTask = nil
         }
     }
 
+    /// Updates an active non-error greeting banner (`"Xin chào ..."`) in-place without resetting its 3s auto-dismiss timer.
+    public func updateGreetingBannerIfVisible(_ newGreeting: String) {
+        let trimmed = newGreeting.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !bannerIsError,
+              let current = bannerMessage,
+              current.hasPrefix("Xin chào") else {
+            return
+        }
+        bannerMessage = trimmed
+    }
+
     public func dismissBanner() {
-        bannerDismissTask?.cancel()
-        bannerDismissTask = nil
+        bannerTokenGen &+= 1
+        bannerAutoDismissTask?.cancel()
+        bannerAutoDismissTask = nil
         bannerMessage = nil
     }
 
@@ -1335,13 +1502,19 @@ public final class MiniBiViewModel: ObservableObject {
         repository.httpClient.setBaseUrl(nextEnv.defaultBaseUrl)
         repository.httpClient.cookieStore.clearAll()
         isWorkerIdentityLegacyFallback = directEntryService.isWorkerIdentityUnavailable
+        isHomeSummaryUnavailable = homeService.homeSummaryUnavailableForHost
+        isCrmUnavailable = crmService.crmUnavailableForHost
         loginErrorMessage = nil
     }
 
     // MARK: - Navigation (Preserves `newWorkerDraftRows`)
 
     public func navigateTo(_ destination: MiniBiNavDestination) {
-        if isAuthenticated && currentUser?.isPartner == true && destination != .partnerPortal {
+        if destination == .partnerPortal {
+            return
+        }
+        if isAuthenticated && currentUser?.isPartner == true {
+            _ = handlePartnerClosureForbiddenIfNeeded(httpStatus: 403, errorCode: "AUTH_LOGIN_MODE_MISMATCH")
             return
         }
         // Switching destinations NEVER resets `newWorkerDraftRows`
@@ -1355,8 +1528,14 @@ public final class MiniBiViewModel: ObservableObject {
         if destination == .newEntry && (!isAuthenticated || !canAccessNewWorkerEntry) {
             return
         }
+        if destination == .crm && (!isAuthenticated || !crmAccess.canAccess) {
+            return
+        }
         if isAuthenticated && destination != .newEntry {
-            let allowed = MiniBiNavDestination.resolveMainNavigationDestinations(for: currentUser)
+            let allowed = MiniBiNavDestination.resolveMainNavigationDestinations(
+                for: currentUser,
+                hasCrmAccess: crmAccess.canAccess
+            )
             if !allowed.contains(destination) {
                 return
             }
@@ -1371,6 +1550,7 @@ public final class MiniBiViewModel: ObservableObject {
         if isAuthenticated && currentUser?.isPartner != true {
             Task { [weak self] in
                 await self?.refreshTransferNotifications()
+                await self?.refreshCrmNotifications()
             }
         }
         if destination == .attendance {
@@ -1382,11 +1562,38 @@ public final class MiniBiViewModel: ObservableObject {
             }
         } else if destination == .dashboard {
             normalizeSelectedDashboardSubTab()
-            if isAuthenticated
-                && !isLoadingDashboard
-                && !hasLoadedDashboardInSession {
-                isLoadingDashboard = true
-                Task { await loadDashboardData(includeCccdTabs: false) }
+            if isAuthenticated {
+                if homeSummary == nil && !homeLoading && !isHomeSummaryUnavailable {
+                    Task { await loadHomeSummary() }
+                }
+                if (isHomeSummaryUnavailable || overviewDisplayMode == .deepReporting)
+                    && !isLoadingDashboard
+                    && !hasLoadedDashboardInSession {
+                    isLoadingDashboard = true
+                    Task { await loadDashboardData(includeCccdTabs: false) }
+                }
+            }
+        } else if destination == .crm {
+            if isAuthenticated && !isCrmUnavailable {
+                Task { [weak self] in
+                    guard let self else { return }
+                    if !self.crmAccessLoaded {
+                        await self.loadCrmAccess()
+                    }
+                    guard self.crmAccess.canAccess, !self.crmAccess.isPureBodViewer else { return }
+                    if self.crmCatalogs == nil {
+                        await self.loadCrmCatalogs()
+                    }
+                    if self.crmLeads.isEmpty && !self.crmLeadsLoading {
+                        await self.loadCrmLeads(reset: true)
+                    }
+                    if self.crmPresets.isEmpty {
+                        await self.loadCrmPolicyAndPresets()
+                    }
+                    if self.crmSelectedSubTab == .manage && self.crmAccess.hasDisputeResolverAccess && self.crmDisputes.isEmpty {
+                        await self.loadCrmDisputes(page: 1)
+                    }
+                }
             }
         } else if destination == .workers {
             if salaryAdvanceSheetOpen {
@@ -1442,7 +1649,60 @@ public final class MiniBiViewModel: ObservableObject {
         selectedPartnerAccountSubSection = nil
     }
 
-    // MARK: - Session Bootstrap, Login & Logout
+    // MARK: - Session Bootstrap, Login & Logout (BREAKING #1: Partner Portal Closed)
+
+    /// Wipes local session and returns to Login when any post-login API returns `403` with `ACCOUNT_NOT_AVAILABLE` or `AUTH_LOGIN_MODE_MISMATCH`.
+    @discardableResult
+    public func handlePartnerClosureForbiddenIfNeeded(httpStatus: Int?, errorCode: String?) -> Bool {
+        let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard httpStatus == 403,
+              codeUpper == "ACCOUNT_NOT_AVAILABLE" || codeUpper == "AUTH_LOGIN_MODE_MISMATCH" else {
+            return false
+        }
+        let message = BackendHttpClient.codeMessagesVi[codeUpper]
+            ?? BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"]
+            ?? "Ứng dụng HRP BI chỉ hỗ trợ tài khoản nhân sự nội bộ HRP."
+        clearLocalSessionForPartnerClosure(errorMessage: message)
+        Task { [weak self] in
+            await self?.repository.logout()
+        }
+        return true
+    }
+
+    private func clearLocalSessionForPartnerClosure(errorMessage: String?) {
+        sessionGeneration &+= 1
+        cancelAllSessionTasks()
+        resetPartnerFinanceState()
+        repository.httpClient.cookieStore.clearAll()
+        partnerFinanceService.httpClient.cookieStore.clearAll()
+        notificationService.stopSseStream()
+        attendanceOutboxService.stopNetworkAutoFlush()
+        isAuthenticated = false
+        currentUser = nil
+        hasExplicitDestinationOverride = false
+        currentDestination = .attendance
+        selectedPartnerTab = .recruitment
+        selectedPartnerAccountSubSection = nil
+        selectedPartnerPublicJobId = nil
+        pendingLoginMode = nil
+        isHrpChangePasswordSheetPresented = false
+        loginPasswordInput = ""
+        resetSessionScopedState(clearDraftRows: false)
+        reloadSavedLoginAccounts()
+        syncBulletinAppBadge()
+        loginErrorMessage = errorMessage
+            ?? BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"]
+            ?? "Ứng dụng HRP BI chỉ hỗ trợ tài khoản nhân sự nội bộ HRP."
+    }
+
+    private func rejectPartnerAccountAndClearSession(errorMessage: String? = nil) async {
+        clearLocalSessionForPartnerClosure(errorMessage: errorMessage)
+        // Best-effort server logout to invalidate partner cookie immediately.
+        await repository.logout()
+        repository.httpClient.cookieStore.clearAll()
+        partnerFinanceService.httpClient.cookieStore.clearAll()
+        reloadSavedLoginAccounts()
+    }
 
     public func bootstrapSession() async {
         reloadSavedLoginAccounts()
@@ -1457,8 +1717,15 @@ public final class MiniBiViewModel: ObservableObject {
         }
         isBootstrapping = false
 
-        if case .success(let user, _) = meResult {
+        switch meResult {
+        case .success(let user, _):
+            if user.isPartner {
+                await rejectPartnerAccountAndClearSession()
+                return
+            }
             onAuthenticatedSessionEstablished(user: user)
+        case .failure(_, let httpStatus, let errorCode, _):
+            _ = handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode)
         }
     }
 
@@ -1471,10 +1738,11 @@ public final class MiniBiViewModel: ObservableObject {
         }
 
         let expectedGen = sessionGeneration
+        pendingLoginMode = nil
         isLoggingIn = true
         loginErrorMessage = nil
 
-        let result = await repository.login(identifier: trimmedId, password: password, loginMode: pendingLoginMode)
+        let result = await repository.login(identifier: trimmedId, password: password, loginMode: "hrp")
         guard sessionGeneration == expectedGen else {
             isLoggingIn = false
             return
@@ -1483,42 +1751,51 @@ public final class MiniBiViewModel: ObservableObject {
 
         switch result {
         case .success(let user, _):
-            let resolvedKind: SavedLoginAccountKind = user.isPartner ? .partner : .hrp
-            let shouldRemember = resolvedKind == .partner ? rememberPartnerLoginChecked : rememberLoginChecked
-            if shouldRemember {
-                let resolvedRoleLabel: String = {
-                    if user.isPartner {
-                        if user.isVendorPartner { return "Vendor" }
-                        if user.isCollaboratorPartner { return "CTV" }
-                        return "Đối tác"
-                    }
-                    return user.roleLabel
-                }()
+            // BREAKING #1: Reject any Partner/CTV account immediately with 0 calls to /api/home, /api/hrp-profiles, /api/crm.
+            if user.isPartner {
+                await rejectPartnerAccountAndClearSession()
+                return
+            }
+            if rememberLoginChecked {
                 repository.saveLoginAccount(
                     identifier: trimmedId,
                     password: password,
                     displayName: user.fullName,
-                    role: resolvedRoleLabel,
-                    accountKind: resolvedKind
+                    role: user.roleLabel,
+                    accountKind: .hrp
                 )
                 reloadSavedLoginAccounts()
             }
             loginPasswordInput = ""
             onAuthenticatedSessionEstablished(user: user)
-        case .failure(let message, _, _, _):
-            loginErrorMessage = message
+            if isAuthenticated, let displayName = currentUser?.topBarDisplayName, !displayName.isEmpty {
+                showBanner("Xin chào \(displayName)")
+            }
+        case .failure(let message, let httpStatus, let errorCode, _):
+            let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if httpStatus == 403 && (codeUpper == "ACCOUNT_NOT_AVAILABLE" || codeUpper == "AUTH_LOGIN_MODE_MISMATCH") {
+                let mapped = BackendHttpClient.codeMessagesVi[codeUpper]
+                    ?? BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"]
+                    ?? message
+                await rejectPartnerAccountAndClearSession(errorMessage: mapped)
+            } else {
+                loginErrorMessage = message
+            }
         }
     }
 
     public func quickLoginWithSavedAccount(_ account: SavedLoginAccount) async {
-        pendingLoginMode = (account.accountKind == .partner) ? "partner" : nil
+        if account.accountKind == .partner
+            || SavedLoginAccount.inferLegacyAccountKind(role: account.role) == .partner {
+            removeSavedAccount(account)
+            loginErrorMessage = BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"]
+                ?? "Ứng dụng HRP BI chỉ hỗ trợ tài khoản nhân sự nội bộ HRP."
+            return
+        }
+        pendingLoginMode = nil
         loginIdentifierInput = account.identifier
         loginPasswordInput = account.password
-        if account.accountKind == .partner {
-            rememberPartnerLoginChecked = true
-        } else {
-            rememberLoginChecked = true
-        }
+        rememberLoginChecked = true
         await performLogin()
     }
 
@@ -1673,6 +1950,7 @@ public final class MiniBiViewModel: ObservableObject {
         selectedPartnerAccountSubSection = nil
         selectedPartnerPublicJobId = nil
         isHrpChangePasswordSheetPresented = false
+        resetHomeAndCrmSessionState()
         if clearDraftRows {
             if let prevUserId = currentUser?.id, !prevUserId.isEmpty {
                 DirectEntryDraftStore.clear(forUserId: prevUserId, defaults: draftStoreDefaults)
@@ -1681,7 +1959,74 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
+    private func resetHomeAndCrmSessionState() {
+        homeSummary = nil
+        homeLoading = false
+        homeError = nil
+        isHomeSummaryUnavailable = homeService.homeSummaryUnavailableForHost
+        overviewDisplayMode = .mySpace
+        hrpProfile = nil
+        hrpProfileLoading = false
+        hrpProfileError = nil
+        isHrpProfileSheetPresented = false
+        homeQuickLaunchSlots = []
+        homePinnedQuickLaunchIds = []
+        activeSafariWebUrl = nil
+        isMoreMenuSheetPresented = false
+        isAccountMenuSheetPresented = false
+
+        crmAccess = .denied
+        crmAccessLoaded = false
+        isCrmUnavailable = crmService.crmUnavailableForHost
+        crmCatalogs = nil
+        crmSelectedSubTab = .profiles
+        crmQuery = CrmLeadsQuery()
+        crmLeads = []
+        crmLeadsTotal = 0
+        crmLeadsHasMore = false
+        crmLeadsLoading = false
+        crmLeadsError = nil
+        crmSelectedLeadDetail = nil
+        crmLeadDetailLoading = false
+        crmLeadDetailError = nil
+        crmPendingDialSession = nil
+        crmQuickLogTarget = nil
+        crmConvertTarget = nil
+        crmHandoffs = nil
+        crmHandoffsLoading = false
+        crmDisputes = []
+        crmDisputesTotal = 0
+        crmDisputesLoading = false
+        crmDisputesError = nil
+        crmPresets = []
+        crmPolicy = nil
+        crmMutationBusy = false
+        crmMutationError = nil
+        crmNotifications = []
+        unreadCrmNotificationCount = 0
+        isCrmHandoffsSheetPresented = false
+
+        activeTemporaryLoanDecisionContext = nil
+        temporaryLoanDecisionSubmitting = false
+        temporaryLoanDecisionError = nil
+
+        crmIdempotencyKeysByIntent.removeAll()
+        temporaryLoanDecisionIdempotencyByIntent.removeAll()
+        workerChangeRequestIdempotencyByIntent.removeAll()
+    }
+
     public func onAuthenticatedSessionEstablished(user: MiniBiUser) {
+        // BREAKING #1: Fail-closed Partner/CTV rejection — 0 calls to /api/home/**, /api/hrp-profiles/**, /api/crm/**.
+        if user.isPartner {
+            clearLocalSessionForPartnerClosure(
+                errorMessage: BackendHttpClient.codeMessagesVi["AUTH_LOGIN_MODE_MISMATCH"]
+            )
+            Task { [weak self] in
+                await self?.repository.logout()
+            }
+            return
+        }
+
         let previousUserId = currentUser?.id
         sessionGeneration &+= 1
         if previousUserId != user.id {
@@ -1719,49 +2064,33 @@ public final class MiniBiViewModel: ObservableObject {
             salaryAdvanceSelectedProjectId = nil
             resetRecruitmentPostsState()
             resetPartnerFinanceState()
+            resetHomeAndCrmSessionState()
         }
         var resolvedUser = user
-        if !user.isPartner {
-            if MiniBiUser.looksLikeLoginHandle(resolvedUser.fullName, username: resolvedUser.username),
-               let cachedName = repository.getCachedResolvedFullName(forUserId: resolvedUser.id, username: resolvedUser.username) {
-                resolvedUser.fullName = cachedName
-            } else if !MiniBiUser.looksLikeLoginHandle(resolvedUser.fullName, username: resolvedUser.username) {
-                repository.saveResolvedFullName(resolvedUser.fullName, forUserId: resolvedUser.id, username: resolvedUser.username)
-            }
+        if MiniBiUser.looksLikeLoginHandle(resolvedUser.fullName, username: resolvedUser.username),
+           let cachedName = repository.getCachedResolvedFullName(forUserId: resolvedUser.id, username: resolvedUser.username) {
+            resolvedUser.fullName = cachedName
+        } else if !MiniBiUser.looksLikeLoginHandle(resolvedUser.fullName, username: resolvedUser.username) {
+            repository.saveResolvedFullName(resolvedUser.fullName, forUserId: resolvedUser.id, username: resolvedUser.username)
         }
         currentUser = resolvedUser
         reloadSavedLoginAccounts()
-        selectedWorkerScope = user.isPartner ? "" : (Self.resolveVisibleWorkerTabs(for: user).first?.key ?? "")
+        selectedWorkerScope = Self.resolveVisibleWorkerTabs(for: user).first?.key ?? ""
         isAuthenticated = true
         closePublicJobDetail()
         closeQuickApply()
 
-        // Partner accounts (Vendor / CTV) go to the Partner Portal; skip all HRP-only loading
-        if user.isPartner {
-            notificationService.stopSseStream()
-            attendanceOutboxService.stopNetworkAutoFlush()
-            hasExplicitDestinationOverride = false
-            currentDestination = .partnerPortal
-            selectedPartnerTab = PartnerPortalTab.resolveDefaultTab(for: user)
-            selectedPartnerAccountSubSection = nil
-            selectedPartnerPublicJobId = nil
-            pendingLoginMode = nil
-            isBulletinSheetPresented = false
-            isTaskReminderSheetPresented = false
-            isNotificationSheetPresented = false
-            bulletinUnreadTotal = 0
-            syncBulletinAppBadge()
-            return
-        }
-
-        let allowedDestinations = MiniBiNavDestination.resolveMainNavigationDestinations(for: user)
+        let allowedDestinations = MiniBiNavDestination.resolveMainNavigationDestinations(
+            for: user,
+            hasCrmAccess: crmAccess.canAccess
+        )
         if hasExplicitDestinationOverride
             && (allowedDestinations.contains(currentDestination)
                 || (currentDestination == .newEntry && user.canAccessNewWorkerEntry)) {
             // Preserve deep-link / notification destination selected prior to session establishment
         } else {
             hasExplicitDestinationOverride = false
-            currentDestination = MiniBiNavDestination.resolveDefaultDestination(for: user)
+            currentDestination = MiniBiNavDestination.resolveDefaultLandingDestination(allowed: allowedDestinations)
         }
         pendingLoginMode = nil
 
@@ -1788,15 +2117,23 @@ public final class MiniBiViewModel: ObservableObject {
         )
 
         isWorkerIdentityLegacyFallback = directEntryService.isWorkerIdentityUnavailable
+        isHomeSummaryUnavailable = homeService.homeSummaryUnavailableForHost
+        isCrmUnavailable = crmService.crmUnavailableForHost
 
-        // Never eagerly load `/api/direct-entry/catalog`, `/api/salary-advance/context`, `/api/work-reports/*`, or Dashboard data when opening into `Chấm công`.
+        // Load CRM access, Home summary, and unified notifications alongside initial destination bootstrap.
         let token = captureSessionToken()
         let initialDest = currentDestination
         Task { [weak self] in
             guard let self, self.isSessionValid(token) else { return }
+            await self.loadCrmAccess()
+            guard self.isSessionValid(token) else { return }
+            await self.loadHomeSummary()
+            guard self.isSessionValid(token) else { return }
             await self.refreshNotifications()
             guard self.isSessionValid(token) else { return }
             await self.refreshTransferNotifications()
+            guard self.isSessionValid(token) else { return }
+            await self.refreshCrmNotifications()
             guard self.isSessionValid(token) else { return }
             if HrpBulletinContract.REMOTE_API_ENABLED {
                 await self.loadBulletins(category: .all, reset: true, notifyNewItems: true)
@@ -1806,7 +2143,15 @@ public final class MiniBiViewModel: ObservableObject {
             case .attendance:
                 await self.loadInitialAttendanceScreenDataIfNeeded()
             case .dashboard:
-                await self.loadDashboardData(includeCccdTabs: false)
+                if self.isHomeSummaryUnavailable || self.overviewDisplayMode == .deepReporting {
+                    await self.loadDashboardData(includeCccdTabs: false)
+                }
+            case .crm:
+                if self.crmAccess.canAccess && !self.crmAccess.isPureBodViewer {
+                    await self.loadCrmCatalogs()
+                    await self.loadCrmLeads(reset: true)
+                    await self.loadCrmPolicyAndPresets()
+                }
             case .workReports:
                 if self.workReportObligations.isEmpty {
                     await self.loadWorkReportsData()
@@ -1824,14 +2169,13 @@ public final class MiniBiViewModel: ObservableObject {
                     await self.loadDirectEntryAssigneeOptions()
                 }
             case .partnerPortal:
-                break // Partner screens load their own data on appear
+                break
             }
         }
     }
 
     public func performLogout() async {
         let outgoingUserId = currentUser?.id
-        let outgoingWasPartner = currentUser?.isPartner == true
         sessionGeneration &+= 1
         cancelAllSessionTasks()
         resetPartnerFinanceState()
@@ -1900,15 +2244,52 @@ public final class MiniBiViewModel: ObservableObject {
         explanationInboxError = nil
         explanationInboxErrorCode = nil
         reloadSavedLoginAccounts()
-        pendingLoginMode = outgoingWasPartner ? "partner" : nil
-        loginIdentifierInput = (outgoingWasPartner ? savedPartnerAccounts : savedAccounts).first?.identifier ?? ""
+        pendingLoginMode = nil
+        loginIdentifierInput = savedAccounts.first?.identifier ?? ""
     }
 
     // MARK: - Notifications & Deep-Linking
 
     public func handleAppForegrounded() async {
         guard isAuthenticated, currentUser?.isPartner != true else { return }
+        if let pendingDial = crmPendingDialSession {
+            crmPendingDialSession = nil
+            let matchedLead: CrmCareCycleItem = {
+                if let existing = crmLeads.first(where: { $0.careCycleId == pendingDial.careCycleId }) {
+                    return existing
+                }
+                if let detail = crmSelectedLeadDetail, detail.cycle.careCycleId == pendingDial.careCycleId {
+                    return CrmCareCycleItem(
+                        careCycleId: detail.cycle.careCycleId,
+                        contactId: detail.cycle.contactId,
+                        fullName: detail.contact.fullName.isEmpty ? pendingDial.leadName : detail.contact.fullName,
+                        primaryPhone: detail.primaryPhone ?? pendingDial.phoneNumber,
+                        phoneMasked: detail.cycle.phoneMasked,
+                        doNotContact: detail.contact.doNotContact,
+                        workerId: detail.linkedWorkerProfile?.workerId ?? detail.contact.workerId,
+                        workerCode: detail.linkedWorkerProfile?.workerCode ?? detail.contact.workerCode,
+                        queueState: detail.cycle.queueState,
+                        stage: detail.cycle.stage,
+                        targetProjectId: detail.cycle.targetProjectId,
+                        targetProjectName: detail.cycle.targetProjectName,
+                        linkedWorkerProfile: detail.linkedWorkerProfile,
+                        intakeStatus: detail.intakeStatus,
+                        isAdsLocked: detail.cycle.isAdsLocked,
+                        tags: detail.cycle.tags,
+                        version: detail.cycle.version
+                    )
+                }
+                return CrmCareCycleItem(
+                    careCycleId: pendingDial.careCycleId,
+                    contactId: "",
+                    fullName: pendingDial.leadName,
+                    primaryPhone: pendingDial.phoneNumber
+                )
+            }()
+            crmQuickLogTarget = matchedLead
+        }
         await refreshTransferNotifications()
+        await refreshCrmNotifications()
     }
 
     public func refreshTransferNotifications(includeResolved: Bool = false, limit: Int = 30) async {
@@ -1981,7 +2362,8 @@ public final class MiniBiViewModel: ObservableObject {
                     readAt: nowIso,
                     resolvedAt: item.resolvedAt,
                     resolutionReason: item.resolutionReason,
-                    createdAt: item.createdAt
+                    createdAt: item.createdAt,
+                    notificationKind: item.notificationKind
                 )
             }
             unreadTransferNotificationCount = transferNotifications.filter { !$0.isRead }.count
@@ -2013,7 +2395,8 @@ public final class MiniBiViewModel: ObservableObject {
                         readAt: nowIso,
                         resolvedAt: item.resolvedAt,
                         resolutionReason: item.resolutionReason,
-                        createdAt: item.createdAt
+                        createdAt: item.createdAt,
+                        notificationKind: item.notificationKind
                     )
                 }
                 unreadTransferNotificationCount = 0
@@ -2029,6 +2412,27 @@ public final class MiniBiViewModel: ObservableObject {
         }
         isNotificationSheetPresented = false
         transferDeepLinkErrorBanner = nil
+
+        // CRITICAL TEMPORARY LOAN GUARD: NEVER route TEMPORARY_LOAN notifications into WorkerDetail/Offboarding!
+        if item.isTemporaryLoanNotification {
+            let cleanTargetId = item.targetEntryId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTargetId = cleanTargetId.isEmpty
+                ? item.sourceEntryId.trimmingCharacters(in: .whitespacesAndNewlines)
+                : cleanTargetId
+            guard !resolvedTargetId.isEmpty else {
+                showBanner("Không tìm thấy mã hồ sơ mượn tạm cần xác nhận.", isError: true)
+                return
+            }
+            temporaryLoanDecisionError = nil
+            activeTemporaryLoanDecisionContext = TemporaryLoanDecisionContext(
+                targetEntryId: resolvedTargetId,
+                workerName: item.workerDisplayName.isEmpty ? "Người lao động" : item.workerDisplayName,
+                homeProjectName: item.sourceProjectName.isEmpty ? nil : item.sourceProjectName,
+                targetProjectName: nil,
+                notificationId: item.notificationId.isEmpty ? nil : item.notificationId
+            )
+            return
+        }
 
         let allowedKeys = visibleWorkerTabs.map(\.key)
         guard !allowedKeys.isEmpty else {
@@ -3295,8 +3699,16 @@ public final class MiniBiViewModel: ObservableObject {
                     if !dobDisplay.isEmpty { updated.ngaySinh = dobDisplay }
                     let genderUi = Self.workerIdentityGenderToUi(profile.gender)
                     if !genderUi.isEmpty { updated.gioiTinh = genderUi }
-                    if let phone = profile.phone, !phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        updated.sdt = phone
+                    let isMaskedPhone = HrpMaskedPhone.isMasked(profile.phone, phoneMaskedFlag: profile.phoneMasked)
+                    updated.phoneMasked = isMaskedPhone
+                    if isMaskedPhone {
+                        updated.maskedPhoneDisplay = profile.phone
+                        updated.sdt = ""
+                    } else {
+                        updated.maskedPhoneDisplay = nil
+                        if let phone = profile.phone, !phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            updated.sdt = phone
+                        }
                     }
                     if let addr = profile.address, !addr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         updated.queQuan = addr
@@ -3469,11 +3881,29 @@ public final class MiniBiViewModel: ObservableObject {
             patch["gender"] = genderEnum.isEmpty ? NSNull() : genderEnum
             fingerprintParts.append("gender:\(genderEnum)")
         }
+        let originalPhone = baseline?.phone ?? (row.phoneMasked ? row.maskedPhoneDisplay : row.sdt)
+        let originalPhoneMasked = HrpMaskedPhone.isMasked(
+            originalPhone,
+            phoneMaskedFlag: baseline?.phoneMasked == true || row.phoneMasked
+        )
         let cleanPhone = input.phone.trimmingCharacters(in: .whitespacesAndNewlines)
-        let basePhone = (baseline?.phone ?? row.sdt).trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanPhone != basePhone {
-            patch["phone"] = cleanPhone.isEmpty ? NSNull() : cleanPhone
-            fingerprintParts.append("phone:\(cleanPhone)")
+        if !originalPhoneMasked && cleanPhone.contains("*") {
+            intakeProfileEditError = BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên."
+            return false
+        }
+        let sanitizedPhone = DirectEntryService.sanitizePhoneForRootPatch(
+            input: cleanPhone,
+            originalPhone: originalPhone,
+            originalPhoneMasked: originalPhoneMasked
+        )
+        let basePhone = (originalPhone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if sanitizedPhone.shouldInclude, let phoneVal = sanitizedPhone.value {
+            let newPhoneStr = (phoneVal as? String) ?? ""
+            if originalPhoneMasked || newPhoneStr != basePhone {
+                patch["phone"] = phoneVal
+                fingerprintParts.append("phone:\(newPhoneStr)")
+            }
         }
         let cleanAddr = input.address.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseAddr = (baseline?.address ?? row.queQuan).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3516,7 +3946,9 @@ public final class MiniBiViewModel: ObservableObject {
             workerId: workerId,
             expectedVersion: expectedVersion,
             patch: patch,
-            idempotencyKey: idemKey
+            idempotencyKey: idemKey,
+            originalPhone: originalPhone,
+            originalPhoneMasked: originalPhoneMasked
         )
         guard !Task.isCancelled, sessionGeneration == expectedSessionGen else { return false }
 
@@ -3530,7 +3962,10 @@ public final class MiniBiViewModel: ObservableObject {
                 updated.hoTen = patchRes.profile.displayName
                 updated.ngaySinh = HrpDateFormatting.isoToDisplay(patchRes.profile.dateOfBirth)
                 updated.gioiTinh = Self.workerIdentityGenderToUi(patchRes.profile.gender)
-                updated.sdt = patchRes.profile.phone ?? ""
+                let resPhoneMasked = HrpMaskedPhone.isMasked(patchRes.profile.phone, phoneMaskedFlag: patchRes.profile.phoneMasked)
+                updated.phoneMasked = resPhoneMasked
+                updated.maskedPhoneDisplay = resPhoneMasked ? patchRes.profile.phone : nil
+                updated.sdt = resPhoneMasked ? "" : (patchRes.profile.phone ?? "")
                 updated.queQuan = patchRes.profile.address ?? ""
                 updated.ngayCap = HrpDateFormatting.isoToDisplay(patchRes.profile.nationalIdIssuedAt)
                 updated.noiCapCccd = patchRes.profile.nationalIdIssuedPlace ?? ""
@@ -3562,6 +3997,7 @@ public final class MiniBiViewModel: ObservableObject {
                         dateOfBirth: refreshed.dateOfBirth,
                         gender: refreshed.gender,
                         phone: refreshed.phone,
+                        phoneMasked: refreshed.phoneMasked,
                         address: refreshed.address,
                         nationalIdKind: refreshed.nationalIdKind,
                         nationalId: refreshed.nationalId,
@@ -3575,7 +4011,8 @@ public final class MiniBiViewModel: ObservableObject {
                         updatedAt: refreshed.updatedAt,
                         allowedActions: refreshed.allowedActions,
                         episodeCount: refreshed.episodeCount,
-                        activeEpisodes: refreshed.episodes
+                        activeEpisodes: refreshed.episodes,
+                        loanHomeCandidates: refreshed.loanHomeCandidates
                     )
                     updated.patchIdempotencyKey = nil
                     newWorkerDraftRows[curIdx] = updated
@@ -4012,6 +4449,10 @@ public final class MiniBiViewModel: ObservableObject {
             }()
             let resolvedPayment = buildAttachPaymentInput(for: row)
 
+            let resolvedAssignmentKind = row.assignmentKind.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let resolvedLoanHomeEntryId: String? = row.isTemporaryLoan
+                ? row.loanHomeEntryId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
             let attachFingerprint = [
                 resolvedWorkerId,
                 resolvedProjectId,
@@ -4021,6 +4462,8 @@ public final class MiniBiViewModel: ObservableObject {
                 resolvedProviderType,
                 resolvedCollaboratorId ?? "",
                 resolvedEmploymentStatus,
+                resolvedAssignmentKind,
+                resolvedLoanHomeEntryId ?? "",
                 row.ghiChu.trimmingCharacters(in: .whitespacesAndNewlines),
                 resolvedPayment.state,
                 resolvedPayment.accountNumber ?? "",
@@ -4045,6 +4488,8 @@ public final class MiniBiViewModel: ObservableObject {
                 generalNote: row.ghiChu,
                 payment: resolvedPayment,
                 submissionState: "SUBMITTED",
+                assignmentKind: resolvedAssignmentKind.isEmpty ? nil : resolvedAssignmentKind,
+                loanHomeEntryId: resolvedLoanHomeEntryId,
                 idempotencyKey: attachKey
             )
             guard !Task.isCancelled, isSessionValid(token) else { return }
@@ -4730,11 +5175,29 @@ public final class MiniBiViewModel: ObservableObject {
             patch["gender"] = genderEnum.isEmpty ? NSNull() : genderEnum
             fpParts.append("gender:\(genderEnum)")
         }
+        let originalPhone = baseline.phone
+        let originalPhoneMasked = HrpMaskedPhone.isMasked(
+            baseline.phone,
+            phoneMaskedFlag: baseline.phoneMasked
+        )
         let cleanPhone = input.phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !originalPhoneMasked && cleanPhone.contains("*") {
+            privilegedProfileEditError = BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên."
+            return false
+        }
+        let sanitizedPhone = DirectEntryService.sanitizePhoneForRootPatch(
+            input: cleanPhone,
+            originalPhone: originalPhone,
+            originalPhoneMasked: originalPhoneMasked
+        )
         let basePhone = (baseline.phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanPhone != basePhone {
-            patch["phone"] = cleanPhone.isEmpty ? NSNull() : cleanPhone
-            fpParts.append("phone:\(cleanPhone)")
+        if sanitizedPhone.shouldInclude, let phoneVal = sanitizedPhone.value {
+            let newPhoneStr = (phoneVal as? String) ?? ""
+            if originalPhoneMasked || newPhoneStr != basePhone {
+                patch["phone"] = phoneVal
+                fpParts.append("phone:\(newPhoneStr)")
+            }
         }
         let cleanAddr = input.address.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseAddr = (baseline.address ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4785,7 +5248,9 @@ public final class MiniBiViewModel: ObservableObject {
             expectedVersion: expectedVersion,
             patch: patch,
             reason: cleanReason,
-            idempotencyKey: idemKey
+            idempotencyKey: idemKey,
+            originalPhone: originalPhone,
+            originalPhoneMasked: originalPhoneMasked
         )
         guard !Task.isCancelled, sessionGeneration == expectedSessionGen else { return false }
 
@@ -4917,6 +5382,7 @@ public final class MiniBiViewModel: ObservableObject {
     public func submitDirectEditProfileAndDocuments(
         form: DirectEditFormInput,
         stagedFiles: [String: [LocalAttachmentItem]],
+        reason: String? = nil,
         onAllComplete: (() -> Void)? = nil
     ) async {
         guard !directEditSavingProfile else { return }
@@ -4969,7 +5435,11 @@ public final class MiniBiViewModel: ObservableObject {
             let editRes = await directEntryService.submitPrivilegedEdit(
                 entryId: targetEntryId,
                 expectedEntryVersion: currentVersion,
-                patch: patch
+                patch: patch,
+                reason: reason,
+                originalEmploymentStatus: baseline.employmentStatus,
+                originalPhone: baseline.phone,
+                originalPhoneMasked: baseline.phoneMasked
             )
             guard !Task.isCancelled, isSessionValid(token) else { return }
             directEditSavingProfile = false
@@ -5081,6 +5551,74 @@ public final class MiniBiViewModel: ObservableObject {
             showBanner("Đã lưu hồ sơ NLĐ thành công.")
             onAllComplete?()
             closeDirectEdit()
+        }
+    }
+
+    public func submitWorkerDirectEdit(
+        form: DirectEditFormInput,
+        reason: String? = nil,
+        stagedFiles: [String: [LocalAttachmentItem]] = [:],
+        onAllComplete: (() -> Void)? = nil
+    ) async {
+        await submitDirectEditProfileAndDocuments(
+            form: form,
+            stagedFiles: stagedFiles,
+            reason: reason,
+            onAllComplete: onAllComplete
+        )
+    }
+
+    public func submitWorkerChangeRequest(
+        entryId: String,
+        expectedVersion: Int,
+        baseline: WorkerEntryDetail,
+        input: DirectEditFormInput,
+        reason: String,
+        canEditEmploymentStatus: Bool = true
+    ) async -> Bool {
+        guard let token = captureSessionToken(), isAuthenticated, currentUser?.isPartner != true else {
+            return false
+        }
+        let cleanEntryId = entryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let intentKey = "change_req|\(cleanEntryId)|v\(expectedVersion)|\(cleanReason)|\(input.phone.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let idemKey: String
+        if let existing = workerChangeRequestIdempotencyByIntent[intentKey] {
+            idemKey = existing
+        } else {
+            let fresh = UUID().uuidString.lowercased()
+            workerChangeRequestIdempotencyByIntent[intentKey] = fresh
+            idemKey = fresh
+        }
+
+        let res = await directEntryService.submitChangeRequest(
+            entryId: cleanEntryId,
+            expectedVersion: expectedVersion,
+            baseline: baseline,
+            input: input,
+            reason: cleanReason,
+            idempotencyKey: idemKey,
+            canEditEmploymentStatus: canEditEmploymentStatus
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+
+        switch res {
+        case .success:
+            workerChangeRequestIdempotencyByIntent.removeValue(forKey: intentKey)
+            showBanner("Đã gửi đề xuất chỉnh sửa hồ sơ NLĐ.")
+            await loadWorkers(resetPage: false, force: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return false
+            }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" {
+                workerChangeRequestIdempotencyByIntent.removeValue(forKey: intentKey)
+            }
+            if !res.isCancelledRequest {
+                showBanner(message, isError: true)
+            }
+            return false
         }
     }
 
@@ -9759,12 +10297,19 @@ public final class MiniBiViewModel: ObservableObject {
         if response.isSuccess {
             let refreshed = await repository.fetchCurrentUser()
             if case .success(let updatedUser, _) = refreshed {
+                if updatedUser.isPartner {
+                    await rejectPartnerAccountAndClearSession()
+                    return .sessionExpired
+                }
                 currentUser = updatedUser
             }
             return .success
         }
 
         let code = response.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if handlePartnerClosureForbiddenIfNeeded(httpStatus: response.statusCode, errorCode: code) {
+            return .sessionExpired
+        }
         if response.statusCode == 401 {
             if code == "AUTH_INVALID_CURRENT_PASSWORD" {
                 return .invalidCurrentPassword("Mật khẩu hiện tại không đúng.")
@@ -9807,5 +10352,1537 @@ public final class MiniBiViewModel: ObservableObject {
         loginErrorMessage = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
         resetSessionScopedState(clearDraftRows: false)
         syncBulletinAppBadge()
+    }
+
+    // MARK: - Home, Card 0 Personal Profile, Smart Quick-Launch & Temporary Loan Decisions (v1.1.7)
+
+    public func setOverviewDisplayMode(_ mode: OverviewDisplayMode) {
+        overviewDisplayMode = mode
+        if mode == .deepReporting {
+            if isAuthenticated && !hasLoadedDashboardInSession && !isLoadingDashboard {
+                isLoadingDashboard = true
+                Task { await loadDashboardData(includeCccdTabs: false) }
+            }
+        } else if mode == .mySpace {
+            if isAuthenticated && homeSummary == nil && !homeLoading && !isHomeSummaryUnavailable {
+                Task { await loadHomeSummary() }
+            }
+        }
+    }
+
+    public func loadHomeSummary(fresh: Bool = false) async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else {
+            return
+        }
+        await runDeduplicatedSessionTask(key: "home_summary:\(fresh)") { [weak self] innerToken in
+            guard let self, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            self.homeLoading = true
+            self.homeError = nil
+            defer {
+                if self.isSessionValid(innerToken) {
+                    self.homeLoading = false
+                }
+            }
+            let res = await self.homeService.fetchHomeSummary(fresh: fresh)
+            guard !Task.isCancelled, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            switch res {
+            case .success(let payload, _):
+                self.isHomeSummaryUnavailable = false
+                self.homeSummary = payload
+                self.homeError = nil
+                if !payload.actor.displayName.isEmpty {
+                    self.applyResolvedCurrentUserFullNameIfNeeded(payload.actor.displayName)
+                }
+                self.refreshHomeQuickLaunch()
+            case .failure(let message, let httpStatus, let errorCode, _):
+                guard !res.isCancelledRequest else { return }
+                if self.handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                    return
+                }
+                if httpStatus == 401 {
+                    self.expireSessionAndReturnToLogin()
+                    return
+                }
+                let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let isNotFound = self.homeService.homeSummaryUnavailableForHost
+                    || (httpStatus == 404 && (codeUpper.isEmpty || codeUpper == "NOT_FOUND"))
+                if isNotFound {
+                    self.isHomeSummaryUnavailable = true
+                    self.homeError = nil
+                    self.overviewDisplayMode = .deepReporting
+                    if self.currentDestination == .dashboard
+                        && !self.hasLoadedDashboardInSession
+                        && !self.isLoadingDashboard {
+                        self.isLoadingDashboard = true
+                        await self.loadDashboardData(includeCccdTabs: false)
+                    }
+                    return
+                }
+                self.homeError = message
+            }
+        }
+    }
+
+    public func openHrpProfileSheet() async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else {
+            return
+        }
+        isHrpProfileSheetPresented = true
+        hrpProfileLoading = true
+        hrpProfileError = nil
+        let res = await homeService.fetchMyHrpProfileWithBannerFallback(
+            banner: homeSummary?.profileBanner,
+            actor: homeSummary?.actor,
+            user: currentUser
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        hrpProfileLoading = false
+        switch res {
+        case .success(let profile, _):
+            hrpProfile = profile
+            hrpProfileError = nil
+            if !profile.displayName.isEmpty {
+                applyResolvedCurrentUserFullNameIfNeeded(profile.displayName)
+            }
+        case .failure(let message, let httpStatus, let errorCode, _):
+            guard !res.isCancelledRequest else { return }
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return
+            }
+            if httpStatus == 401 {
+                expireSessionAndReturnToLogin()
+                return
+            }
+            hrpProfileError = message
+        }
+    }
+
+    private func makeHomeQuickLaunchStore() -> HomeQuickLaunchStore? {
+        guard let userId = currentUser?.id.trimmingCharacters(in: .whitespacesAndNewlines),
+              !userId.isEmpty,
+              currentUser?.isPartner != true else {
+            return nil
+        }
+        return HomeQuickLaunchStore(appUserId: userId, userDefaults: draftStoreDefaults)
+    }
+
+    public func refreshHomeQuickLaunch() {
+        guard let store = makeHomeQuickLaunchStore(), let summary = homeSummary else {
+            homeQuickLaunchSlots = []
+            homePinnedQuickLaunchIds = []
+            return
+        }
+        let allowedIds = Set(
+            HomeQuickLaunchStore.filterZeroLeakEntries(capabilities: summary.capabilities).map(\.entryId)
+        )
+        homeQuickLaunchSlots = store.resolvedSlots(
+            capabilities: summary.capabilities,
+            activeCardIds: summary.activeQuickLaunchCardIds()
+        )
+        homePinnedQuickLaunchIds = Set(store.pinnedIds(allowedIds: allowedIds))
+    }
+
+    @discardableResult
+    public func toggleHomeQuickLaunchPin(_ entryId: String) -> Bool {
+        guard let store = makeHomeQuickLaunchStore(), let summary = homeSummary else {
+            return false
+        }
+        let allowedIds = Set(
+            HomeQuickLaunchStore.filterZeroLeakEntries(capabilities: summary.capabilities).map(\.entryId)
+        )
+        let wasPinned = homePinnedQuickLaunchIds.contains(entryId)
+        let changed = store.togglePin(id: entryId, allowedIds: allowedIds)
+        refreshHomeQuickLaunch()
+        if !changed && !wasPinned && homePinnedQuickLaunchIds.count >= HomeQuickLaunchStore.maxPinnedItems {
+            showBanner("Chỉ có thể ghim tối đa \(HomeQuickLaunchStore.maxPinnedItems) lối tắt.", isError: false)
+        }
+        return changed
+    }
+
+    public func executeHomeQuickLaunch(_ slot: HomeQuickLaunchSlot) {
+        guard isAuthenticated, currentUser?.isPartner != true else { return }
+        if let store = makeHomeQuickLaunchStore() {
+            store.recordLaunch(id: slot.entryId)
+            refreshHomeQuickLaunch()
+        }
+        switch slot.routeKind {
+        case .bulletinSheet:
+            isBulletinSheetPresented = true
+        case .web(let relativePath):
+            openWebPath(relativePath)
+        case .native(let destination, let subTab):
+            switch destination {
+            case .dashboard:
+                if subTab == "reporting" {
+                    overviewDisplayMode = .deepReporting
+                }
+                navigateTo(.dashboard)
+            case .crm:
+                if subTab == "disputes" || subTab == "manage" {
+                    crmSelectedSubTab = .manage
+                } else if subTab == "inbox" {
+                    crmSelectedSubTab = .inbox
+                } else {
+                    crmSelectedSubTab = .profiles
+                }
+                navigateTo(.crm)
+            case .workers:
+                if subTab == "cccd_review" {
+                    overviewDisplayMode = .deepReporting
+                    navigateTo(.dashboard)
+                    Task { await loadCccdReviewItems() }
+                } else {
+                    navigateTo(.workers)
+                    if subTab == "salary_advances" {
+                        Task { await openSalaryAdvanceSheet() }
+                    }
+                }
+            case .attendance:
+                navigateTo(.attendance)
+                switch subTab {
+                case "leave":
+                    selectAttendanceTab(.leaveRequest)
+                case "leave_approvals":
+                    selectAttendanceTab(.leaveApproval)
+                case "explanations":
+                    selectAttendanceTab(.explanation)
+                default:
+                    break
+                }
+            case .workReports:
+                navigateTo(.workReports)
+                if subTab == "reviews" {
+                    selectedWorkReportsSubTab = .reviewQueue
+                } else if subTab == "mine" {
+                    selectedWorkReportsSubTab = .actionable
+                }
+            default:
+                navigateTo(destination)
+            }
+        }
+    }
+
+    public func openWebPath(_ relativePath: String) {
+        guard isAuthenticated, currentUser?.isPartner != true else { return }
+        guard let url = homeService.buildWebUrl(relativePath: relativePath),
+              HrpSafariSheet.isSupportedWebURL(url) else {
+            showBanner("Liên kết web chưa hợp lệ.", isError: true)
+            return
+        }
+        activeSafariWebUrl = url
+    }
+
+    /// Routes Home Card 3 pending items safely: TEMPORARY_LOAN strictly opens `TemporaryLoanDecisionSheet` (NEVER WorkerDetail/Offboarding).
+    public func handleHomeRecruitPendingItemTap(_ item: HomeRecruitOpsPendingItem) async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else {
+            return
+        }
+        if item.isTemporaryLoanNotification {
+            if let notifId = item.notificationId?.trimmingCharacters(in: .whitespacesAndNewlines), !notifId.isEmpty {
+                await markTransferNotificationRead(notificationId: notifId)
+                guard !Task.isCancelled, isSessionValid(token) else { return }
+            }
+            let rawTarget = item.targetEntryId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let resolvedTargetId = rawTarget.isEmpty ? item.entryId.trimmingCharacters(in: .whitespacesAndNewlines) : rawTarget
+            guard !resolvedTargetId.isEmpty else {
+                showBanner("Không tìm thấy mã hồ sơ mượn tạm cần xác nhận.", isError: true)
+                return
+            }
+            temporaryLoanDecisionError = nil
+            activeTemporaryLoanDecisionContext = TemporaryLoanDecisionContext(
+                targetEntryId: resolvedTargetId,
+                workerName: item.workerName.isEmpty ? "Người lao động" : item.workerName,
+                homeProjectName: item.sourceProjectName ?? item.projectName,
+                targetProjectName: item.targetProjectName,
+                notificationId: item.notificationId
+            )
+            return
+        }
+
+        if item.isTransferNotification {
+            let synthetic = WorkerTransferNotificationItem(
+                notificationId: item.notificationId ?? "",
+                workerDisplayName: item.workerName,
+                sourceEntryId: item.entryId,
+                sourceProjectId: item.projectId,
+                sourceProjectName: item.sourceProjectName ?? item.projectName ?? "",
+                targetEntryId: item.targetEntryId ?? "",
+                targetProjectId: item.targetProjectId ?? "",
+                deepLinkPath: item.deepLinkPath ?? "",
+                notificationKind: item.notificationKind
+            )
+            await handleTransferNotificationTap(synthetic)
+            return
+        }
+
+        guard !visibleWorkerTabs.isEmpty else { return }
+        navigateTo(.workers)
+        let cleanEntryId = item.entryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanEntryId.isEmpty else { return }
+        let detailRes = await repository.fetchWorkerDetail(maNld: cleanEntryId)
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        if case .success(let detail, _) = detailRes {
+            selectedWorkerDetail = detail
+        }
+    }
+
+    @discardableResult
+    public func submitTemporaryLoanDecision(decision: String, note: String? = nil) async -> Bool {
+        guard !temporaryLoanDecisionSubmitting,
+              let context = activeTemporaryLoanDecisionContext,
+              let token = captureSessionToken(),
+              isAuthenticated,
+              currentUser?.isPartner != true else {
+            return false
+        }
+        let normalizedDecision = decision.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let trimmedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let intentKey = "loan|\(context.targetEntryId)|\(normalizedDecision)|\(trimmedNote)"
+        let idemKey: String
+        if let existing = temporaryLoanDecisionIdempotencyByIntent[intentKey] {
+            idemKey = existing
+        } else {
+            let fresh = UUID().uuidString.lowercased()
+            temporaryLoanDecisionIdempotencyByIntent[intentKey] = fresh
+            idemKey = fresh
+        }
+
+        temporaryLoanDecisionSubmitting = true
+        temporaryLoanDecisionError = nil
+        defer {
+            if isSessionValid(token) {
+                temporaryLoanDecisionSubmitting = false
+            }
+        }
+
+        let res = await directEntryService.submitTemporaryLoanDecision(
+            targetEntryId: context.targetEntryId,
+            decision: normalizedDecision,
+            note: trimmedNote.isEmpty ? nil : trimmedNote,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+
+        switch res {
+        case .success(let result, _):
+            temporaryLoanDecisionIdempotencyByIntent.removeValue(forKey: intentKey)
+            activeTemporaryLoanDecisionContext = nil
+            temporaryLoanDecisionError = nil
+            let successMessage: String = {
+                if result.alreadyConfirmed == true {
+                    return "Yêu cầu mượn tạm này đã được xác nhận trước đó."
+                }
+                if result.alreadyRejected == true {
+                    return "Yêu cầu mượn tạm này đã bị từ chối trước đó."
+                }
+                return normalizedDecision == "APPROVE"
+                    ? "Đã xác nhận đồng ý mượn tạm NLĐ."
+                    : "Đã từ chối yêu cầu mượn tạm NLĐ."
+            }()
+            showBanner(successMessage)
+            await refreshTransferNotifications()
+            await loadHomeSummary(fresh: true)
+            if currentDestination == .workers {
+                await loadWorkers(resetPage: false, force: true)
+            }
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return false
+            }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" {
+                temporaryLoanDecisionIdempotencyByIntent.removeValue(forKey: intentKey)
+            }
+            temporaryLoanDecisionError = message
+            return false
+        }
+    }
+
+    // MARK: - CRM PR #99 Actions, Post-Call Auto Quick-Log & CRM Notifications
+
+    private func resolveCrmIdempotencyKey(intent: String) -> String {
+        if let existing = crmIdempotencyKeysByIntent[intent] {
+            return existing
+        }
+        let fresh = CrmContract.newIdempotencyKey()
+        crmIdempotencyKeysByIntent[intent] = fresh
+        return fresh
+    }
+
+    private func clearCrmIdempotencyKey(intent: String) {
+        crmIdempotencyKeysByIntent.removeValue(forKey: intent)
+    }
+
+    public func setCrmViewMode(_ mode: CrmLeadsViewMode) {
+        crmViewMode = mode
+        draftStoreDefaults.set(mode.rawValue, forKey: Self.crmViewModeDefaultsKey)
+    }
+
+    public func startCrmPhoneCall(lead: CrmCareCycleItem, phone: String) {
+        guard isAuthenticated, currentUser?.isPartner != true, !crmAccess.isPureBodViewer else { return }
+        let trimmed = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !HrpMaskedPhone.isMasked(trimmed, phoneMaskedFlag: lead.phoneMasked) else {
+            return
+        }
+        let digitsOnly = trimmed.filter { $0.isASCII && ($0.isNumber || $0 == "+") }
+        guard !digitsOnly.isEmpty else { return }
+        crmPendingDialSession = PendingCrmDialSession(
+            careCycleId: lead.careCycleId,
+            leadName: lead.fullName,
+            phoneNumber: trimmed
+        )
+        #if canImport(UIKit)
+        if let telUrl = URL(string: "tel://\(digitsOnly)") {
+            UIApplication.shared.open(telUrl)
+        }
+        #endif
+    }
+
+    public func loadCrmAccess() async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else {
+            return
+        }
+        await runDeduplicatedSessionTask(key: "crm_access") { [weak self] innerToken in
+            guard let self, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            let res = await self.crmService.fetchAccess()
+            guard !Task.isCancelled, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            switch res {
+            case .success(let access, _):
+                self.isCrmUnavailable = false
+                self.crmAccess = access
+                self.crmAccessLoaded = true
+                if access.isPureBodViewer {
+                    self.crmSelectedSubTab = .manage
+                }
+            case .failure(_, let httpStatus, let errorCode, _):
+                guard !res.isCancelledRequest else { return }
+                if self.handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                    return
+                }
+                if httpStatus == 401 {
+                    self.expireSessionAndReturnToLogin()
+                    return
+                }
+                let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if self.crmService.crmUnavailableForHost
+                    || (httpStatus == 404 && (codeUpper.isEmpty || codeUpper == "NOT_FOUND")) {
+                    self.isCrmUnavailable = true
+                    self.crmAccess = .denied
+                    self.crmAccessLoaded = true
+                } else if httpStatus == 403 {
+                    self.crmAccess = .denied
+                    self.crmAccessLoaded = true
+                }
+            }
+        }
+    }
+
+    public func loadCrmCatalogs() async {
+        guard isAuthenticated,
+              currentUser?.isPartner != true,
+              !isCrmUnavailable,
+              crmAccess.canAccess,
+              let token = captureSessionToken() else {
+            return
+        }
+        await runDeduplicatedSessionTask(key: "crm_catalogs") { [weak self] innerToken in
+            guard let self, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            let res = await self.crmService.fetchCatalogs()
+            guard !Task.isCancelled, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            switch res {
+            case .success(let catalogs, _):
+                self.crmCatalogs = catalogs
+            case .failure(_, let httpStatus, let errorCode, _):
+                _ = self.handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode)
+            }
+        }
+    }
+
+    public func loadCrmLeads(reset: Bool = true) async {
+        guard isAuthenticated,
+              currentUser?.isPartner != true,
+              !isCrmUnavailable,
+              crmAccess.canAccess,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return
+        }
+        var effectiveQuery = crmQuery
+        effectiveQuery.page = reset ? 1 : max(1, crmQuery.page + 1)
+        if crmAccess.isAgentOnly {
+            effectiveQuery.poolView = .mine
+        }
+
+        crmLeadsLoading = true
+        if reset {
+            crmLeadsError = nil
+        }
+        let res = await crmService.fetchLeads(query: effectiveQuery, isAgentOnly: crmAccess.isAgentOnly)
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        crmLeadsLoading = false
+
+        switch res {
+        case .success(let page, _):
+            crmQuery.page = page.pagination.page
+            if reset {
+                crmLeads = page.items
+            } else {
+                var seen = Set(crmLeads.map(\.careCycleId))
+                for item in page.items where seen.insert(item.careCycleId).inserted {
+                    crmLeads.append(item)
+                }
+            }
+            crmLeadsTotal = page.pagination.totalCount
+            crmLeadsHasMore = page.pagination.page < page.pagination.totalPages
+            crmLeadsError = nil
+        case .failure(let message, let httpStatus, let errorCode, _):
+            guard !res.isCancelledRequest else { return }
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return
+            }
+            if httpStatus == 401 {
+                expireSessionAndReturnToLogin()
+                return
+            }
+            crmLeadsError = message
+        }
+    }
+
+    public func loadMoreCrmLeads() async {
+        guard !crmLeadsLoading, crmLeadsHasMore else { return }
+        await loadCrmLeads(reset: false)
+    }
+
+    public func loadCrmLeadDetail(careCycleId: String) async {
+        guard isAuthenticated,
+              currentUser?.isPartner != true,
+              !isCrmUnavailable,
+              crmAccess.canAccess,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return
+        }
+        crmLeadDetailLoading = true
+        crmLeadDetailError = nil
+        let res = await crmService.fetchLeadDetail(
+            careCycleId: careCycleId,
+            isAgentOnly: crmAccess.isAgentOnly
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        crmLeadDetailLoading = false
+        switch res {
+        case .success(let detail, _):
+            crmSelectedLeadDetail = detail
+            crmLeadDetailError = nil
+        case .failure(let message, let httpStatus, let errorCode, _):
+            guard !res.isCancelledRequest else { return }
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return
+            }
+            crmLeadDetailError = message
+        }
+    }
+
+    public func checkCrmPhone(_ phone: String) async -> MiniBiApiResult<CrmPhoneCheckResult> {
+        guard isAuthenticated, currentUser?.isPartner != true, !crmAccess.isPureBodViewer else {
+            return .failure(message: "Không có quyền kiểm tra số điện thoại CRM.", httpStatus: 403, errorCode: "CRM_FORBIDDEN")
+        }
+        let res = await crmService.checkPhone(phone: phone)
+        if case .failure(_, let httpStatus, let errorCode, _) = res {
+            _ = handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode)
+        }
+        return res
+    }
+
+    @discardableResult
+    public func createCrmLead(_ input: CrmCreateLeadInput) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "create_lead|\(input.fullName.trimmingCharacters(in: .whitespacesAndNewlines))|\(input.phone.trimmingCharacters(in: .whitespacesAndNewlines))|\(input.sourceChannel.rawValue)"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.createLead(input, idempotencyKey: idemKey)
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success(let created, _):
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner(created.deduped ? "Hồ sơ ứng viên đã tồn tại và được cập nhật." : "Đã tạo hồ sơ CRM mới.")
+            await loadCrmLeads(reset: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func logCrmAttempt(
+        careCycleId: String,
+        expectedVersion: Int = 1,
+        channel: CrmAttemptChannel,
+        outcome: CrmAttemptOutcome,
+        direction: CrmAttemptDirection = .outbound,
+        isMeaningfulTwoWay: Bool? = nil,
+        nextStage: CrmStage? = nil,
+        nextFollowUpAt: String? = nil,
+        note: String? = nil,
+        closeReasonCode: String? = nil,
+        closeNote: String? = nil,
+        markDoNotContact: Bool = false,
+        dncReason: String? = nil
+    ) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "attempt|\(careCycleId)|v\(expectedVersion)|\(channel.rawValue)|\(outcome.rawValue)|\(nextStage?.rawValue ?? "")|\(nextFollowUpAt ?? "")|\(note ?? "")"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.logAttempt(
+            careCycleId: careCycleId,
+            expectedVersion: expectedVersion,
+            channel: channel,
+            outcome: outcome,
+            direction: direction,
+            isMeaningfulTwoWay: isMeaningfulTwoWay,
+            nextStage: nextStage,
+            nextFollowUpAt: nextFollowUpAt,
+            note: note,
+            closeReasonCode: closeReasonCode,
+            closeNote: closeNote,
+            markDoNotContact: markDoNotContact,
+            dncReason: dncReason,
+            isAgentOnly: crmAccess.isAgentOnly,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            if crmQuickLogTarget?.careCycleId == careCycleId {
+                crmQuickLogTarget = nil
+            }
+            showBanner("Đã ghi nhận tương tác CRM.")
+            await loadCrmLeads(reset: true)
+            if crmSelectedLeadDetail?.cycle.careCycleId == careCycleId {
+                await loadCrmLeadDetail(careCycleId: careCycleId)
+            }
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func convertCrmLeadTier1(
+        careCycleId: String,
+        targetProjectId: String,
+        useLinkedWorkerCccd: Bool = false,
+        cccd: String? = nil,
+        displayName: String? = nil,
+        dateOfBirth: String? = nil,
+        gender: String? = nil,
+        phone: String? = nil,
+        address: String? = nil,
+        note: String? = nil
+    ) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "convert|\(careCycleId)|\(targetProjectId)|\(useLinkedWorkerCccd)|\(cccd ?? "")"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.convertTier1(
+            careCycleId: careCycleId,
+            targetProjectId: targetProjectId,
+            useLinkedWorkerCccd: useLinkedWorkerCccd,
+            cccd: cccd,
+            displayName: displayName,
+            dateOfBirth: dateOfBirth,
+            gender: gender,
+            phone: phone,
+            address: address,
+            note: note,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            if crmConvertTarget?.careCycleId == careCycleId {
+                crmConvertTarget = nil
+            }
+            showBanner("Đã chuyển giao ứng viên sang dự án tiếp nhận.")
+            await loadCrmLeads(reset: true)
+            if crmSelectedLeadDetail?.cycle.careCycleId == careCycleId {
+                await loadCrmLeadDetail(careCycleId: careCycleId)
+            }
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func saveCrmAppointment(
+        careCycleId: String,
+        appointmentId: String? = nil,
+        expectedVersion: Int? = nil,
+        appointmentKind: CrmAppointmentKind = .interview,
+        scheduledAt: String,
+        projectId: String? = nil,
+        industrialParkId: String? = nil,
+        handoffPhone: String? = nil,
+        note: String? = nil,
+        status: CrmAppointmentStatus = .scheduled
+    ) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "appt|\(careCycleId)|\(appointmentId ?? "new")|\(appointmentKind.rawValue)|\(scheduledAt)|\(status.rawValue)"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.saveAppointment(
+            careCycleId: careCycleId,
+            appointmentId: appointmentId,
+            expectedVersion: expectedVersion,
+            appointmentKind: appointmentKind,
+            scheduledAt: scheduledAt,
+            projectId: projectId,
+            industrialParkId: industrialParkId,
+            handoffPhone: handoffPhone,
+            note: note,
+            status: status,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner("Đã lưu lịch hẹn CRM.")
+            await loadCrmLeads(reset: true)
+            if crmSelectedLeadDetail?.cycle.careCycleId == careCycleId {
+                await loadCrmLeadDetail(careCycleId: careCycleId)
+            }
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func updateCrmLeadTags(
+        careCycleId: String,
+        mode: CrmTagMode = .set,
+        tagIds: [String]
+    ) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "tags|\(careCycleId)|\(mode.rawValue)|\(tagIds.sorted().joined(separator: ","))"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.updateLeadTags(
+            careCycleId: careCycleId,
+            mode: mode,
+            tagIds: tagIds,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner("Đã cập nhật nhãn hồ sơ CRM.")
+            await loadCrmLeads(reset: true)
+            if crmSelectedLeadDetail?.cycle.careCycleId == careCycleId {
+                await loadCrmLeadDetail(careCycleId: careCycleId)
+            }
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func submitCrmStopCare(
+        careCycleId: String,
+        action: CrmStopCareAction,
+        reason: CrmStopCareReasonCode? = nil,
+        note: String? = nil
+    ) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "stop_care|\(careCycleId)|\(action.rawValue)|\(reason?.rawValue ?? "")|\(note ?? "")"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.submitStopCare(
+            careCycleId: careCycleId,
+            action: action,
+            reason: reason,
+            note: note,
+            isAgentOnly: crmAccess.isAgentOnly,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner("Đã cập nhật trạng thái dừng chăm sóc.")
+            await loadCrmLeads(reset: true)
+            if crmSelectedLeadDetail?.cycle.careCycleId == careCycleId {
+                await loadCrmLeadDetail(careCycleId: careCycleId)
+            }
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func acknowledgeCrmMismatch(careCycleId: String, note: String? = nil) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "ack_mismatch|\(careCycleId)|\(note ?? "")"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.acknowledgeMismatch(
+            careCycleId: careCycleId,
+            note: note,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner("Đã xác nhận sai lệch ghi nhận.")
+            await loadCrmLeads(reset: true)
+            if crmSelectedLeadDetail?.cycle.careCycleId == careCycleId {
+                await loadCrmLeadDetail(careCycleId: careCycleId)
+            }
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func createCrmDispute(entryId: String, reason: String, careCycleId: String? = nil) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "create_dispute|\(entryId)|\(careCycleId ?? "")|\(reason.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.createDispute(
+            entryId: entryId,
+            reason: reason,
+            careCycleId: careCycleId,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner("Đã gửi khiếu nại ghi công.")
+            if let careCycleId, crmSelectedLeadDetail?.cycle.careCycleId == careCycleId {
+                await loadCrmLeadDetail(careCycleId: careCycleId)
+            }
+            await loadCrmLeads(reset: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func recheckCrmDispute(careCycleId: String) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "recheck_dispute|\(careCycleId)"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.recheckDispute(careCycleId: careCycleId, idempotencyKey: idemKey)
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success(let outcome, _):
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner(CrmLabels.recheckDisputeOutcomeLabel(outcome.outcome))
+            await loadCrmLeads(reset: true)
+            if crmSelectedLeadDetail?.cycle.careCycleId == careCycleId {
+                await loadCrmLeadDetail(careCycleId: careCycleId)
+            }
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    public func loadCrmHandoffs(projectId: String? = nil) async {
+        guard isAuthenticated,
+              currentUser?.isPartner != true,
+              !isCrmUnavailable,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return
+        }
+        crmHandoffsLoading = true
+        let res = await crmService.fetchHandoffs(projectId: projectId)
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        crmHandoffsLoading = false
+        switch res {
+        case .success(let payload, _):
+            crmHandoffs = payload
+        case .failure(_, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return }
+            if crmService.crmUnavailableForHost {
+                isCrmUnavailable = true
+            }
+        }
+    }
+
+    public func acceptCrmHandoffToDirectEntry(_ item: CrmPendingHandoffItem) {
+        guard isAuthenticated, currentUser?.isPartner != true else { return }
+        var draft = NewWorkerEntryDraft()
+        let cleanWorkerId = item.workerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.workerId = cleanWorkerId.isEmpty ? nil : cleanWorkerId
+        draft.workerCode = item.workerCode.isEmpty ? nil : item.workerCode
+        draft.projectId = item.targetProjectId
+        draft.duAn = item.targetProjectName
+        draft.soCccd = item.nationalId ?? ""
+        draft.hoTen = item.fullName
+        let isPhoneMasked = HrpMaskedPhone.isMasked(item.phone)
+        draft.phoneMasked = isPhoneMasked
+        draft.maskedPhoneDisplay = isPhoneMasked ? item.phone : nil
+        draft.sdt = isPhoneMasked ? "" : (item.phone ?? "")
+        draft.providerType = "hrp"
+        draft.sourceMode = .hrpDirect
+        draft.recruiterId = item.advisorRecruiterId ?? ""
+        draft.nguoiTuyen = item.advisorDisplayName
+        draft.ghiChu = item.handoffNote ?? ""
+        if !cleanWorkerId.isEmpty {
+            draft.lookupStatus = .existing
+        }
+
+        if newWorkerDraftRows.count == 1 && !hasMeaningfulDraftContent(newWorkerDraftRows[0]) {
+            newWorkerDraftRows = [draft]
+        } else {
+            newWorkerDraftRows.insert(draft, at: 0)
+        }
+        persistDraftRowsIfAuthenticated()
+        isCrmHandoffsSheetPresented = false
+        navigateTo(.newEntry)
+        if let cccd = DirectEntryContract.normalizeCccd12(draft.soCccd), !cccd.isEmpty {
+            let targetRowId = draft.rowId
+            Task { await lookupDirectEntryDraftCccd(rowId: targetRowId, force: true) }
+        }
+    }
+
+    public func acceptHomeCrmHandoffToDirectEntry(_ item: HomeCrmPendingHandoffItem) {
+        acceptCrmHandoffToDirectEntry(
+            CrmPendingHandoffItem(
+                conversionId: item.conversionId,
+                careCycleId: item.careCycleId,
+                workerId: item.workerId,
+                workerCode: item.workerCode,
+                fullName: item.fullName,
+                nationalId: nil,
+                nationalIdMasked: nil,
+                phone: item.phone,
+                targetProjectId: item.targetProjectId,
+                targetProjectName: item.targetProjectName,
+                advisorAppUserId: item.advisorAppUserId,
+                advisorDisplayName: item.advisorDisplayName,
+                advisorRecruiterId: item.advisorRecruiterId,
+                handoffNote: item.handoffNote,
+                createdAt: item.createdAt
+            )
+        )
+    }
+
+    @discardableResult
+    public func rejectCrmHandoff(conversionId: String, reason: String) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "reject_handoff|\(conversionId)|\(reason.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.rejectHandoff(
+            conversionId: conversionId,
+            reason: reason,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner("Đã từ chối phiếu bàn giao ứng viên.")
+            await loadCrmHandoffs()
+            await loadHomeSummary(fresh: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    public func loadCrmDisputes(
+        page: Int = 1,
+        status: CrmDisputeStatusFilter? = nil,
+        projectId: String? = nil
+    ) async {
+        guard isAuthenticated,
+              currentUser?.isPartner != true,
+              !isCrmUnavailable,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return
+        }
+        crmDisputesLoading = true
+        crmDisputesError = nil
+        let res = await crmService.fetchDisputes(
+            page: page,
+            pageSize: 20,
+            status: status,
+            projectId: projectId
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        crmDisputesLoading = false
+        switch res {
+        case .success(let result, _):
+            if page <= 1 {
+                crmDisputes = result.items
+            } else {
+                var seen = Set(crmDisputes.map(\.disputeId))
+                for item in result.items where seen.insert(item.disputeId).inserted {
+                    crmDisputes.append(item)
+                }
+            }
+            crmDisputesTotal = result.total
+            crmDisputesError = nil
+        case .failure(let message, let httpStatus, let errorCode, _):
+            guard !res.isCancelledRequest else { return }
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return }
+            crmDisputesError = message
+        }
+    }
+
+    public func lookupCrmDisputes(
+        phoneOrCccd: String,
+        careCycleId: String? = nil
+    ) async -> MiniBiApiResult<[CrmDisputeLookupItem]> {
+        guard isAuthenticated, currentUser?.isPartner != true, !crmAccess.isPureBodViewer else {
+            return .failure(message: "Không có quyền tra cứu khiếu nại CRM.", httpStatus: 403, errorCode: "CRM_FORBIDDEN")
+        }
+        let res = await crmService.lookupDisputes(phoneOrCccd: phoneOrCccd, careCycleId: careCycleId)
+        if case .failure(_, let httpStatus, let errorCode, _) = res {
+            _ = handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode)
+        }
+        return res
+    }
+
+    @discardableResult
+    public func qldaRespondCrmDispute(
+        disputeId: String,
+        decision: CrmQldaDisputeDecision,
+        note: String? = nil
+    ) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "qlda_dispute|\(disputeId)|\(decision.rawValue)|\(note ?? "")"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.qldaRespondDispute(
+            disputeId: disputeId,
+            decision: decision,
+            note: note,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner("Đã gửi phản hồi QLDA cho khiếu nại ghi công.")
+            await loadCrmHandoffs()
+            await loadCrmDisputes(page: 1)
+            await loadHomeSummary(fresh: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func resolveCrmDispute(
+        disputeId: String,
+        expectedVersion: Int,
+        decision: CrmDisputeResolveDecision,
+        note: String? = nil
+    ) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let intent = "resolve_dispute|\(disputeId)|v\(expectedVersion)|\(decision.rawValue)|\(cleanNote)"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.resolveDispute(
+            disputeId: disputeId,
+            expectedVersion: expectedVersion,
+            decision: decision,
+            note: cleanNote,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            showBanner(
+                decision == .approveClaimant
+                    ? "Đã chấp thuận khiếu nại ghi công."
+                    : "Đã từ chối khiếu nại ghi công."
+            )
+            await loadCrmDisputes(page: 1)
+            await loadHomeSummary(fresh: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    public func loadCrmPolicyAndPresets() async {
+        guard isAuthenticated,
+              currentUser?.isPartner != true,
+              !isCrmUnavailable,
+              crmAccess.canAccess,
+              let token = captureSessionToken() else {
+            return
+        }
+        let res = await crmService.fetchPolicyAndPresets()
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        switch res {
+        case .success(let payload, _):
+            crmPolicy = payload.policy
+            crmPresets = payload.presets
+        case .failure(_, let httpStatus, let errorCode, _):
+            _ = handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode)
+        }
+    }
+
+    @discardableResult
+    public func saveCrmPreset(name: String, filters: [String: CrmJsonValue]) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              crmAccess.canAccess,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "save_preset|\(name.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.savePreset(
+            name: name,
+            filters: filters,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success(let preset, _):
+            clearCrmIdempotencyKey(intent: intent)
+            if let idx = crmPresets.firstIndex(where: { $0.presetId == preset.presetId }) {
+                crmPresets[idx] = preset
+            } else {
+                crmPresets.insert(preset, at: 0)
+            }
+            showBanner("Đã lưu bộ lọc CRM.")
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func deleteCrmPreset(presetId: String, expectedVersion: Int) async -> Bool {
+        guard !crmMutationBusy,
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              crmAccess.canAccess,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let intent = "delete_preset|\(presetId)|v\(expectedVersion)"
+        let idemKey = resolveCrmIdempotencyKey(intent: intent)
+        crmMutationBusy = true
+        crmMutationError = nil
+        defer { if isSessionValid(token) { crmMutationBusy = false } }
+
+        let res = await crmService.deletePreset(
+            presetId: presetId,
+            expectedVersion: expectedVersion,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        switch res {
+        case .success:
+            clearCrmIdempotencyKey(intent: intent)
+            crmPresets.removeAll { $0.presetId == presetId }
+            showBanner("Đã xóa bộ lọc đã lưu.")
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) { return false }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" { clearCrmIdempotencyKey(intent: intent) }
+            crmMutationError = message
+            return false
+        }
+    }
+
+    // MARK: - CRM Notifications (Polled for ALL HRP staff including QLDA; zero PII for Pure BoD)
+
+    public func refreshCrmNotifications(limit: Int = 30) async {
+        guard isAuthenticated,
+              currentUser?.isPartner != true,
+              !crmAccess.isPureBodViewer,
+              let token = captureSessionToken() else {
+            crmNotifications = []
+            unreadCrmNotificationCount = 0
+            return
+        }
+        if isCrmUnavailable || crmService.crmUnavailableForHost {
+            isCrmUnavailable = true
+            crmNotifications = []
+            unreadCrmNotificationCount = 0
+            return
+        }
+
+        await runDeduplicatedSessionTask(key: "crm_notifications:\(limit)") { [weak self] innerToken in
+            guard let self, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            let res = await self.crmService.fetchNotifications(limit: limit)
+            guard !Task.isCancelled, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            switch res {
+            case .success(let payload, _):
+                self.isCrmUnavailable = false
+                self.crmNotifications = payload.items
+                self.unreadCrmNotificationCount = max(0, payload.unreadCount)
+            case .failure(_, let httpStatus, let errorCode, _):
+                guard !res.isCancelledRequest else { return }
+                if self.handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                    return
+                }
+                let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if self.crmService.crmUnavailableForHost
+                    || (httpStatus == 404 && (codeUpper.isEmpty || codeUpper == "NOT_FOUND")) {
+                    self.isCrmUnavailable = true
+                    self.crmNotifications = []
+                    self.unreadCrmNotificationCount = 0
+                } else if httpStatus == 403 {
+                    self.crmNotifications = []
+                    self.unreadCrmNotificationCount = 0
+                }
+            }
+        }
+    }
+
+    public func markCrmNotificationRead(notificationId: String) async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else { return }
+        let cleanId = notificationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+        let res = await crmService.markNotificationsRead(notificationIds: [cleanId])
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        if case .success(let result, _) = res {
+            let nowIso = ISO8601DateFormatter().string(from: Date())
+            crmNotifications = crmNotifications.map { item in
+                guard item.notificationId == cleanId, !item.isRead else { return item }
+                return CrmNotificationItem(
+                    notificationId: item.notificationId,
+                    kind: item.kind,
+                    careCycleId: item.careCycleId,
+                    appointmentId: item.appointmentId,
+                    disputeId: item.disputeId,
+                    projectId: item.projectId,
+                    title: item.title,
+                    body: item.body,
+                    deepLinkPath: item.deepLinkPath,
+                    isRead: true,
+                    readAt: nowIso,
+                    createdAt: item.createdAt
+                )
+            }
+            unreadCrmNotificationCount = max(0, result.unreadCount)
+        }
+    }
+
+    public func markAllCrmNotificationsRead() async {
+        guard isAuthenticated, currentUser?.isPartner != true, !isCrmUnavailable, let token = captureSessionToken() else {
+            return
+        }
+        let res = await crmService.markAllNotificationsRead()
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        if case .success = res {
+            let nowIso = ISO8601DateFormatter().string(from: Date())
+            crmNotifications = crmNotifications.map { item in
+                guard !item.isRead else { return item }
+                return CrmNotificationItem(
+                    notificationId: item.notificationId,
+                    kind: item.kind,
+                    careCycleId: item.careCycleId,
+                    appointmentId: item.appointmentId,
+                    disputeId: item.disputeId,
+                    projectId: item.projectId,
+                    title: item.title,
+                    body: item.body,
+                    deepLinkPath: item.deepLinkPath,
+                    isRead: true,
+                    readAt: nowIso,
+                    createdAt: item.createdAt
+                )
+            }
+            unreadCrmNotificationCount = 0
+        }
+    }
+
+    /// Deep-links all 6 CRM notification types, including BOTH QLDA handoff path prefixes
+    /// (`/workforce/workers?tab=crm-handoff` and `/direct-entry/workers?tab=crm-handoff`).
+    public func handleCrmNotificationTap(_ item: CrmNotificationItem) async {
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else { return }
+        if !item.isRead {
+            await markCrmNotificationRead(notificationId: item.notificationId)
+            guard !Task.isCancelled, isSessionValid(token) else { return }
+        }
+        isNotificationSheetPresented = false
+
+        switch item.resolvedDeepLink {
+        case .handoffInbox(let projectId):
+            isCrmHandoffsSheetPresented = true
+            await loadCrmHandoffs(projectId: projectId ?? item.projectId)
+
+        case .leadDetail(let careCycleId):
+            if crmAccess.canAccess && !crmAccess.isPureBodViewer {
+                crmSelectedSubTab = .profiles
+                navigateTo(.crm)
+                await loadCrmLeadDetail(careCycleId: careCycleId)
+            } else {
+                isCrmHandoffsSheetPresented = true
+                await loadCrmHandoffs(projectId: item.projectId)
+            }
+
+        case .dispute:
+            if crmAccess.canAccess && !crmAccess.isPureBodViewer {
+                if crmAccess.hasDisputeResolverAccess {
+                    crmSelectedSubTab = .manage
+                    navigateTo(.crm)
+                    await loadCrmDisputes(page: 1)
+                } else if let cycleId = item.careCycleId, !cycleId.isEmpty {
+                    crmSelectedSubTab = .profiles
+                    navigateTo(.crm)
+                    await loadCrmLeadDetail(careCycleId: cycleId)
+                } else {
+                    isCrmHandoffsSheetPresented = true
+                    await loadCrmHandoffs(projectId: item.projectId)
+                }
+            } else {
+                isCrmHandoffsSheetPresented = true
+                await loadCrmHandoffs(projectId: item.projectId)
+            }
+
+        case .appointment(let careCycleId, _):
+            if crmAccess.canAccess && !crmAccess.isPureBodViewer {
+                crmSelectedSubTab = .profiles
+                navigateTo(.crm)
+                if let cycleId = careCycleId ?? item.careCycleId, !cycleId.isEmpty {
+                    await loadCrmLeadDetail(careCycleId: cycleId)
+                }
+            } else {
+                overviewDisplayMode = .mySpace
+                navigateTo(.dashboard)
+                await loadHomeSummary(fresh: true)
+            }
+
+        case .crmHome:
+            if crmAccess.canAccess {
+                navigateTo(.crm)
+            }
+
+        case .unknown:
+            switch item.kind {
+            case .projectHandoff:
+                isCrmHandoffsSheetPresented = true
+                await loadCrmHandoffs(projectId: item.projectId)
+            case .projectHandoffRejected:
+                if crmAccess.canAccess && !crmAccess.isPureBodViewer,
+                   let cycleId = item.careCycleId, !cycleId.isEmpty {
+                    crmSelectedSubTab = .profiles
+                    navigateTo(.crm)
+                    await loadCrmLeadDetail(careCycleId: cycleId)
+                } else {
+                    isCrmHandoffsSheetPresented = true
+                    await loadCrmHandoffs(projectId: item.projectId)
+                }
+            case .projectAppointment:
+                if crmAccess.canAccess && !crmAccess.isPureBodViewer {
+                    crmSelectedSubTab = .profiles
+                    navigateTo(.crm)
+                    if let cycleId = item.careCycleId, !cycleId.isEmpty {
+                        await loadCrmLeadDetail(careCycleId: cycleId)
+                    }
+                } else {
+                    overviewDisplayMode = .mySpace
+                    navigateTo(.dashboard)
+                    await loadHomeSummary(fresh: true)
+                }
+            case .intakeMismatchAlert:
+                if crmAccess.canAccess && !crmAccess.isPureBodViewer,
+                   let cycleId = item.careCycleId, !cycleId.isEmpty {
+                    crmSelectedSubTab = .profiles
+                    navigateTo(.crm)
+                    await loadCrmLeadDetail(careCycleId: cycleId)
+                }
+            case .attributionDisputeOpened, .attributionDisputeResolved:
+                if crmAccess.canAccess && crmAccess.hasDisputeResolverAccess {
+                    crmSelectedSubTab = .manage
+                    navigateTo(.crm)
+                    await loadCrmDisputes(page: 1)
+                } else if crmAccess.canAccess && !crmAccess.isPureBodViewer,
+                          let cycleId = item.careCycleId, !cycleId.isEmpty {
+                    crmSelectedSubTab = .profiles
+                    navigateTo(.crm)
+                    await loadCrmLeadDetail(careCycleId: cycleId)
+                } else {
+                    isCrmHandoffsSheetPresented = true
+                    await loadCrmHandoffs(projectId: item.projectId)
+                }
+            }
+        }
     }
 }

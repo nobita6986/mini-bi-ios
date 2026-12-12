@@ -1,7 +1,6 @@
 import SwiftUI
 
-// MARK: - Main Container View (Top Bar + Notifications Sheet + Banner + Bottom Tab Bar)
-// Mirrors Android's `MainActivity.kt` root scaffold 100%
+// MARK: - Main Container View (Visual Calm Top Bar + Unified Notifications + 3s Banner + 5-Slot Bottom Nav)
 
 public struct MainContainerView: View {
     @StateObject private var viewModel = MiniBiViewModel()
@@ -14,8 +13,20 @@ public struct MainContainerView: View {
 
         Group {
             if viewModel.isAuthenticated {
-                authenticatedScaffold
-                    .transition(.opacity)
+                if viewModel.currentUser?.isPartner == true {
+                    // Fail-closed Partner closure guard: NEVER render Partner UI
+                    Color(hex: 0xF8FAFC)
+                        .ignoresSafeArea()
+                        .task {
+                            _ = viewModel.handlePartnerClosureForbiddenIfNeeded(
+                                httpStatus: 403,
+                                errorCode: "AUTH_LOGIN_MODE_MISMATCH"
+                            )
+                        }
+                } else {
+                    authenticatedScaffold
+                        .transition(.opacity)
+                }
             } else if viewModel.isBootstrapping {
                 BootstrapLaunchView(
                     theme: viewModel.selectedTheme,
@@ -41,223 +52,120 @@ public struct MainContainerView: View {
         }
     }
 
+    private var safariBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.activeSafariWebUrl != nil },
+            set: { presented in
+                if !presented {
+                    viewModel.activeSafariWebUrl = nil
+                }
+            }
+        )
+    }
+
     private var authenticatedScaffold: some View {
         let theme = viewModel.selectedTheme
         let env = viewModel.environmentConfig
+        let navLayout = viewModel.bottomBarNavigationLayout
 
         return VStack(spacing: 0) {
-            // Top App Bar (iOS translucent material + subtle brand tint + 0.5pt bottom hairline)
+            // Visual Calm Top Bar: borderless 44x44pt slate icon buttons, tonal env badge, orange only for unread badges
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.white)
-                                .frame(width: 40, height: 40)
-                                .shadow(color: Color.black.opacity(0.05), radius: 4, x: 0, y: 1)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(theme.topBarBorder.opacity(0.9), lineWidth: 0.8)
-                                )
-                            Image("hrpartner_logo")
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 34, height: 34)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                        .accessibilityIdentifier("topbar_app_logo")
+                        Image("hrpartner_logo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 34, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .accessibilityIdentifier("topbar_app_logo")
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text("HRPartner")
-                                    .font(.system(size: 17, weight: .heavy))
+                                    .font(.system(size: 16, weight: .bold))
                                     .foregroundColor(SemanticColors.textPrimary)
                                 Text(env.appBrandBadgeText)
-                                    .font(.system(size: 10, weight: .bold))
+                                    .font(.system(size: 10, weight: .semibold))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(theme.primary)
+                                        Capsule()
+                                            .fill(SemanticColors.chipSelectedBg)
                                     )
-                                    .foregroundColor(.white)
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(SemanticColors.chipSelectedBorder, lineWidth: 0.75)
+                                    )
+                                    .foregroundColor(SemanticColors.chipSelectedText)
+                                    .accessibilityIdentifier("topbar_env_badge")
                             }
                             let headerDisplayName = viewModel.headerUserDisplayName
                             if !headerDisplayName.isEmpty {
                                 Text(headerDisplayName)
                                     .font(.caption.weight(.medium))
-                                    .foregroundColor(SemanticColors.textSecondary)
+                                    .foregroundColor(SemanticColors.textMuted)
                                     .lineLimit(1)
                                     .accessibilityIdentifier("topbar_user_fullname")
                             }
                         }
                     }
 
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 4)
 
-                    HStack(spacing: 4) {
+                    HStack(spacing: 0) {
                         if viewModel.shouldShowTopBarBulletinAndReminder {
-                            // HRPartner Bulletin ("Bản tin HRPartner") Button
-                            Button {
-                                HapticsManager.lightImpact()
+                            // HRPartner Bulletin ("Bản tin HRPartner")
+                            topBarIconButton(
+                                systemName: "newspaper",
+                                badgeCount: viewModel.unreadBulletinCount,
+                                primaryColor: theme.primary,
+                                accessibilityLabel: HrpBulletinContract.screenTitle,
+                                accessibilityId: "topbar_bulletin_button"
+                            ) {
                                 viewModel.isBulletinSheetPresented = true
-                            } label: {
-                                ZStack(alignment: .topTrailing) {
-                                    Image(systemName: "newspaper.fill")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(theme.primary)
-                                        .frame(width: 34, height: 34)
-                                        .background(Color.white.opacity(0.92))
-                                        .clipShape(Circle())
-                                        .overlay(
-                                            Circle()
-                                                .stroke(theme.topBarBorder, lineWidth: 0.8)
-                                        )
-                                    if viewModel.unreadBulletinCount > 0 {
-                                        Text("\(min(99, viewModel.unreadBulletinCount))")
-                                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                            .contentTransition(.numericText())
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 2)
-                                            .background(Color.red)
-                                            .foregroundColor(.white)
-                                            .clipShape(Capsule())
-                                            .offset(x: 4, y: -2)
-                                    }
-                                }
-                                .frame(minWidth: 38, minHeight: 44)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(HrpPressableButtonStyle())
-                            .accessibilityLabel(HrpBulletinContract.screenTitle)
-                            .accessibilityIdentifier("topbar_bulletin_button")
 
-                            // Transfer & System Notifications Bell (hidden on legacy Prod when 404 + no unread)
+                            // Unified Transfer / Loan / CRM / System Notifications Bell
                             if viewModel.shouldShowTransferNotificationBell {
-                                Button {
-                                    HapticsManager.lightImpact()
+                                topBarIconButton(
+                                    systemName: "bell",
+                                    badgeCount: viewModel.totalNotificationBellBadgeCount,
+                                    primaryColor: theme.primary,
+                                    accessibilityLabel: "Thông báo",
+                                    accessibilityId: "topbar_transfer_notifications_button"
+                                ) {
                                     viewModel.isNotificationSheetPresented = true
-                                    Task { await viewModel.refreshTransferNotifications() }
-                                } label: {
-                                    ZStack(alignment: .topTrailing) {
-                                        Image(systemName: "bell.fill")
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(theme.primary)
-                                            .frame(width: 34, height: 34)
-                                            .background(Color.white.opacity(0.92))
-                                            .clipShape(Circle())
-                                            .overlay(
-                                                Circle()
-                                                    .stroke(theme.topBarBorder, lineWidth: 0.8)
-                                            )
-                                        if viewModel.totalNotificationBellBadgeCount > 0 {
-                                            Text("\(min(99, viewModel.totalNotificationBellBadgeCount))")
-                                                .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                                .contentTransition(.numericText())
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 2)
-                                                .background(Color.red)
-                                                .foregroundColor(.white)
-                                                .clipShape(Capsule())
-                                                .offset(x: 4, y: -2)
-                                        }
+                                    Task {
+                                        await viewModel.refreshTransferNotifications()
+                                        await viewModel.refreshCrmNotifications()
+                                        await viewModel.refreshNotifications()
                                     }
-                                    .frame(minWidth: 38, minHeight: 44)
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(HrpPressableButtonStyle())
-                                .accessibilityLabel("Thông báo điều chuyển")
-                                .accessibilityIdentifier("topbar_transfer_notifications_button")
                             }
 
-                            // Task Reminder Alarm with Enabled Count Badge
-                            Button {
-                                HapticsManager.lightImpact()
+                            // Task Reminder Alarm
+                            topBarIconButton(
+                                systemName: "alarm",
+                                badgeCount: viewModel.enabledRemindersCount,
+                                primaryColor: theme.primary,
+                                accessibilityLabel: "Nhắc việc",
+                                accessibilityId: "topbar_reminder_button"
+                            ) {
                                 viewModel.refreshTaskReminders()
                                 viewModel.isTaskReminderSheetPresented = true
-                            } label: {
-                                ZStack(alignment: .topTrailing) {
-                                    Image(systemName: "alarm.fill")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(theme.primary)
-                                        .frame(width: 34, height: 34)
-                                        .background(Color.white.opacity(0.92))
-                                        .clipShape(Circle())
-                                        .overlay(
-                                            Circle()
-                                                .stroke(theme.topBarBorder, lineWidth: 0.8)
-                                        )
-                                    if viewModel.enabledRemindersCount > 0 {
-                                        Text("\(min(99, viewModel.enabledRemindersCount))")
-                                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                            .contentTransition(.numericText())
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 2)
-                                            .background(Color.red)
-                                            .foregroundColor(.white)
-                                            .clipShape(Capsule())
-                                            .offset(x: 4, y: -2)
-                                    }
-                                }
-                                .frame(minWidth: 38, minHeight: 44)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(HrpPressableButtonStyle())
-                            .accessibilityLabel("Nhắc việc")
-                            .accessibilityIdentifier("topbar_reminder_button")
                         }
 
-                        // Theme Selector & Logout Menu (>= 44x44pt hit target)
-                        Menu {
-                            Section("Giao diện màu sắc") {
-                                ForEach(MiniBiThemes.all) { palette in
-                                    Button {
-                                        HapticsManager.selection()
-                                        viewModel.selectTheme(palette)
-                                    } label: {
-                                        HStack {
-                                            Text(palette.name)
-                                            if palette.id == theme.id {
-                                                Image(systemName: "checkmark")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Divider()
-                            if viewModel.currentUser?.isPartner != true {
-                                Button {
-                                    HapticsManager.selection()
-                                    viewModel.isHrpChangePasswordSheetPresented = true
-                                } label: {
-                                    Label("Đổi mật khẩu", systemImage: "key.fill")
-                                }
-                                .accessibilityIdentifier("topbar_change_password_button")
-                            }
-                            Button(role: .destructive) {
-                                HapticsManager.warning()
-                                Task { await viewModel.performLogout() }
-                            } label: {
-                                Label("Đăng xuất", systemImage: "rectangle.portrait.and.arrow.right")
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "ellipsis.circle.fill")
-                                    .font(.subheadline)
-                                Text("Menu")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.92))
-                            .foregroundColor(theme.primary)
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule()
-                                    .stroke(theme.primary.opacity(0.26), lineWidth: 0.8)
-                            )
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                        // Account & Preferences Sheet (pinned Change Password + Logout at bottom)
+                        topBarIconButton(
+                            systemName: "person.crop.circle",
+                            badgeCount: 0,
+                            primaryColor: theme.primary,
+                            accessibilityLabel: "Tài khoản và cài đặt",
+                            accessibilityId: "topbar_account_menu_button"
+                        ) {
+                            viewModel.isAccountMenuSheetPresented = true
                         }
                     }
                 }
@@ -266,42 +174,40 @@ public struct MainContainerView: View {
                 .background(
                     ZStack {
                         Rectangle().fill(.ultraThinMaterial)
-                        Rectangle().fill(theme.topBar.opacity(0.72))
+                        Rectangle().fill(Color.white.opacity(0.84))
                     }
                     .ignoresSafeArea(edges: .top)
                 )
 
                 Rectangle()
-                    .fill(theme.topBarBorder.opacity(0.85))
+                    .fill(SemanticColors.cardHairline)
                     .frame(height: 0.5)
             }
 
-            // Active Screen Content + Floating Toast Layer (does not occupy layout space or shift UI)
+            // Active Screen Content + Floating 3s Auto-Dismiss Banner
             ZStack(alignment: .top) {
                 Group {
-                    if viewModel.currentUser?.isPartner == true || viewModel.currentDestination == .partnerPortal {
-                        PartnerPortalScreen(viewModel: viewModel)
-                    } else {
-                        switch viewModel.currentDestination {
-                        case .dashboard:
-                            DashboardScreen(viewModel: viewModel)
-                        case .newEntry:
-                            if viewModel.canAccessNewWorkerEntry {
-                                DirectEntryNewWorkersScreen(viewModel: viewModel)
-                            } else {
-                                DashboardScreen(viewModel: viewModel)
-                            }
-                        case .workers:
-                            WorkersScreen(viewModel: viewModel)
-                        case .recruitment:
-                            RecruitmentPostsScreen(viewModel: viewModel)
-                        case .attendance:
-                            AttendanceScreen(viewModel: viewModel)
-                        case .workReports:
-                            WorkReportsScreen(viewModel: viewModel)
-                        case .partnerPortal:
-                            PartnerPortalScreen(viewModel: viewModel)
+                    switch viewModel.currentDestination {
+                    case .dashboard:
+                        HomeScreen(viewModel: viewModel)
+                    case .crm:
+                        CrmHubScreen(viewModel: viewModel)
+                    case .newEntry:
+                        if viewModel.canAccessNewWorkerEntry {
+                            DirectEntryNewWorkersScreen(viewModel: viewModel)
+                        } else {
+                            HomeScreen(viewModel: viewModel)
                         }
+                    case .workers:
+                        WorkersScreen(viewModel: viewModel)
+                    case .recruitment:
+                        RecruitmentPostsScreen(viewModel: viewModel)
+                    case .attendance:
+                        AttendanceScreen(viewModel: viewModel)
+                    case .workReports:
+                        WorkReportsScreen(viewModel: viewModel)
+                    case .partnerPortal:
+                        HomeScreen(viewModel: viewModel)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -333,6 +239,7 @@ public struct MainContainerView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Đóng thông báo")
                     }
                     .padding(.leading, 14)
                     .padding(.trailing, 4)
@@ -342,7 +249,7 @@ public struct MainContainerView: View {
                             RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
                                 .fill(.ultraThinMaterial)
                             RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
-                                .fill((viewModel.bannerIsError ? SemanticColors.dangerBg : SemanticColors.successBg).opacity(0.88))
+                                .fill((viewModel.bannerIsError ? SemanticColors.dangerBg : SemanticColors.successBg).opacity(0.92))
                         }
                     )
                     .overlay(
@@ -352,7 +259,7 @@ public struct MainContainerView: View {
                                 lineWidth: 0.8
                             )
                     )
-                    .shadow(color: Color.black.opacity(0.10), radius: 12, x: 0, y: 4)
+                    .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 4)
                     .padding(.horizontal, 14)
                     .padding(.top, 10)
                     .gesture(
@@ -373,44 +280,38 @@ public struct MainContainerView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Rectangle()
-                .fill(SemanticColors.borderSubtle.opacity(0.85))
+                .fill(SemanticColors.cardHairline)
                 .frame(height: 0.5)
 
-            // Bottom Navigation Bar (Native HIG translucent bar, filled vs outline SF Symbols, >= 49pt height)
+            // 5-Slot Bottom Navigation Bar (`Công & Phép` centered at index 2; `Thêm` overflow sheet at index 4)
             HStack(spacing: 0) {
-                if viewModel.currentUser?.isPartner == true {
-                    let visiblePartnerTabs = viewModel.visiblePartnerTabs
-                    ForEach(visiblePartnerTabs) { tab in
-                        let isSelected = viewModel.selectedPartnerTab == tab
-                        bottomTabBarItem(
-                            title: tab.titleVi,
-                            iconName: tab.tabIconName(isSelected: isSelected),
-                            isSelected: isSelected,
-                            primaryColor: theme.primary,
-                            accessibilityId: "partner_footer_tab_\(tab.rawValue)"
-                        ) {
-                            if viewModel.selectedPartnerTab != tab ||
-                                (tab == .account && viewModel.selectedPartnerAccountSubSection != nil) {
-                                HapticsManager.selection()
-                            }
-                            viewModel.selectPartnerTab(tab)
-                        }
-                    }
-                } else {
-                    let visibleDestinations = viewModel.visibleMainDestinations
-                    ForEach(visibleDestinations) { dest in
+                ForEach(navLayout.primarySlots) { slot in
+                    switch slot {
+                    case .destination(let dest):
                         let isSelected = viewModel.currentDestination == dest
                         bottomTabBarItem(
                             title: dest.titleVi,
                             iconName: dest.tabIconName(isSelected: isSelected),
                             isSelected: isSelected,
                             primaryColor: theme.primary,
-                            accessibilityId: nil
+                            accessibilityId: "bottom_nav_\(dest.rawValue)"
                         ) {
                             if viewModel.currentDestination != dest {
                                 HapticsManager.selection()
                             }
                             viewModel.navigateTo(dest)
+                        }
+                    case .more:
+                        let isOverflowActive = navLayout.overflowDestinations.contains(viewModel.currentDestination)
+                        bottomTabBarItem(
+                            title: "Thêm",
+                            iconName: isOverflowActive ? "ellipsis.circle.fill" : "ellipsis.circle",
+                            isSelected: isOverflowActive,
+                            primaryColor: theme.primary,
+                            accessibilityId: "bottom_nav_more_button"
+                        ) {
+                            HapticsManager.selection()
+                            viewModel.isMoreMenuSheetPresented = true
                         }
                     }
                 }
@@ -419,7 +320,7 @@ public struct MainContainerView: View {
             .background(
                 ZStack {
                     Rectangle().fill(.ultraThinMaterial)
-                    Rectangle().fill(Color.white.opacity(0.78))
+                    Rectangle().fill(Color.white.opacity(0.84))
                 }
                 .ignoresSafeArea(edges: .bottom)
             )
@@ -442,6 +343,69 @@ public struct MainContainerView: View {
             })
             .hrpSheetPresentation(detents: [.medium, .large])
         }
+        .sheet(isPresented: hrpOnlySheetBinding($viewModel.isMoreMenuSheetPresented)) {
+            MoreDestinationsSheet(
+                viewModel: viewModel,
+                overflowDestinations: navLayout.overflowDestinations
+            )
+            .hrpSheetPresentation(detents: [.medium])
+        }
+        .sheet(isPresented: hrpOnlySheetBinding($viewModel.isAccountMenuSheetPresented)) {
+            AccountMenuSheet(viewModel: viewModel)
+                .hrpSheetPresentation(detents: [.medium, .large])
+        }
+        .sheet(item: $viewModel.activeTemporaryLoanDecisionContext) { _ in
+            TemporaryLoanDecisionSheet(viewModel: viewModel)
+                .hrpSheetPresentation(detents: [.medium, .large])
+        }
+        .sheet(isPresented: hrpOnlySheetBinding($viewModel.isCrmHandoffsSheetPresented)) {
+            CrmHandoffsQuickSheet(viewModel: viewModel)
+                .hrpSheetPresentation(detents: [.medium, .large])
+        }
+        .sheet(isPresented: safariBinding) {
+            if let url = viewModel.activeSafariWebUrl {
+                HrpSafariSheet(url: url)
+                    .ignoresSafeArea()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func topBarIconButton(
+        systemName: String,
+        badgeCount: Int,
+        primaryColor: Color,
+        accessibilityLabel: String,
+        accessibilityId: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            HapticsManager.lightImpact()
+            action()
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: systemName)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(SemanticColors.textSecondary)
+                    .frame(width: 44, height: 44)
+                if badgeCount > 0 {
+                    Text("\(min(99, badgeCount))")
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .contentTransition(.numericText())
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(primaryColor)
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                        .offset(x: -2, y: 4)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HrpPressableButtonStyle())
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(accessibilityId)
     }
 
     @ViewBuilder
@@ -488,6 +452,471 @@ public struct MainContainerView: View {
                 source.wrappedValue = viewModel.shouldShowTopBarBulletinAndReminder ? newValue : false
             }
         )
+    }
+}
+
+// MARK: - Overflow Navigation Sheet ("Thêm")
+
+private struct MoreDestinationsSheet: View {
+    @ObservedObject var viewModel: MiniBiViewModel
+    let overflowDestinations: [MiniBiNavDestination]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let theme = viewModel.selectedTheme
+
+        NavigationStack {
+            List {
+                ForEach(overflowDestinations) { dest in
+                    let isSelected = viewModel.currentDestination == dest
+                    Button {
+                        HapticsManager.selection()
+                        dismiss()
+                        viewModel.navigateTo(dest)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: dest.tabIconName(isSelected: isSelected))
+                                .font(.body.weight(.semibold))
+                                .foregroundColor(isSelected ? theme.primary : SemanticColors.textSecondary)
+                                .frame(width: 28, height: 28)
+                            Text(dest.screenTitleVi)
+                                .font(.body.weight(isSelected ? .semibold : .regular))
+                                .foregroundColor(SemanticColors.textPrimary)
+                            Spacer()
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(theme.primary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("more_destination_\(dest.rawValue)")
+                }
+            }
+            .navigationTitle("Tính năng khác")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Account & Preferences Sheet (Pinned Change Password + Logout Safe-Area Footer)
+
+private struct AccountMenuSheet: View {
+    @ObservedObject var viewModel: MiniBiViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let theme = viewModel.selectedTheme
+        let env = viewModel.environmentConfig
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // User Identity Summary Card
+                    HStack(spacing: 12) {
+                        Circle()
+                            .fill(SemanticColors.chipSelectedBg)
+                            .frame(width: 46, height: 46)
+                            .overlay(
+                                Text(String(viewModel.headerUserDisplayName.prefix(1)).uppercased())
+                                    .font(.headline.weight(.bold))
+                                    .foregroundColor(theme.primary)
+                            )
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(viewModel.headerUserDisplayName.isEmpty ? "Nhân sự HRP" : viewModel.headerUserDisplayName)
+                                .font(.headline.weight(.bold))
+                                .foregroundColor(SemanticColors.textPrimary)
+                                .lineLimit(1)
+                            if let role = viewModel.currentUser?.roleLabel, !role.isEmpty {
+                                Text(role)
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                        }
+                        Spacer()
+                        Text(env.appBrandBadgeText)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(SemanticColors.chipSelectedBg))
+                            .foregroundColor(SemanticColors.chipSelectedText)
+                    }
+                    .padding(14)
+                    .background(
+                        RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                            .fill(Color.white)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                            .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                    )
+
+                    // Quick Action: Personal HRP Profile (Card 0)
+                    Button {
+                        HapticsManager.selection()
+                        dismiss()
+                        viewModel.setOverviewDisplayMode(.mySpace)
+                        viewModel.navigateTo(.dashboard)
+                        Task { await viewModel.openHrpProfileSheet() }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.text.rectangle")
+                                .font(.body.weight(.semibold))
+                                .foregroundColor(theme.primary)
+                                .frame(width: 26)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Hồ sơ nhân sự cá nhân")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                Text("Xem thông tin nhân sự, phòng ban và chỉ số cá nhân")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textMuted)
+                        }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                .fill(Color.white)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    // Theme Palette Section (scrolls independently above pinned bottom bar)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Giao diện màu sắc")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                            .padding(.horizontal, 2)
+
+                        VStack(spacing: 0) {
+                            ForEach(Array(MiniBiThemes.all.enumerated()), id: \.element.id) { index, palette in
+                                let isSelected = palette.id == theme.id
+                                Button {
+                                    HapticsManager.selection()
+                                    viewModel.selectTheme(palette)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Circle()
+                                            .fill(palette.primary)
+                                            .frame(width: 18, height: 18)
+                                        Text(palette.name)
+                                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                        Spacer()
+                                        if isSelected {
+                                            Image(systemName: "checkmark")
+                                                .font(.caption.weight(.bold))
+                                                .foregroundColor(theme.primary)
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 12)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if index < MiniBiThemes.all.count - 1 {
+                                    Divider().padding(.leading, 44)
+                                }
+                            }
+                        }
+                        .background(
+                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                .fill(Color.white)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                        )
+                    }
+
+                    Text("Phiên bản \(env.marketingVersion) (Build \(env.buildNumber))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(SemanticColors.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 4)
+                }
+                .padding(16)
+            }
+            .background(SemanticColors.canvasCalm.ignoresSafeArea())
+            // Pinned bottom bar respecting safe area so `Đổi mật khẩu` and `Đăng xuất` are NEVER clipped on 375pt/390pt screens
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 10) {
+                    Divider()
+                    VStack(spacing: 8) {
+                        Button {
+                            HapticsManager.selection()
+                            dismiss()
+                            DispatchQueue.main.async {
+                                viewModel.isHrpChangePasswordSheetPresented = true
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "key.fill")
+                                Text("Đổi mật khẩu")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundColor(SemanticColors.textPrimary)
+                            .background(
+                                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous)
+                                    .fill(SemanticColors.chipIdleBg)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("topbar_change_password_button")
+
+                        Button(role: .destructive) {
+                            HapticsManager.warning()
+                            dismiss()
+                            Task { await viewModel.performLogout() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "rectangle.portrait.and.arrow.right")
+                                Text("Đăng xuất")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundColor(SemanticColors.dangerText)
+                            .background(
+                                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous)
+                                    .fill(SemanticColors.dangerBg)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous)
+                                    .stroke(SemanticColors.dangerBorder, lineWidth: 0.8)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("account_menu_logout_button")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+                }
+                .background(.ultraThinMaterial)
+            }
+            .navigationTitle("Tài khoản")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - QLDA CRM Handoffs & Disputes Quick Sheet (Accessible from Notification Deep-Links Without CRM Tab)
+
+private struct CrmHandoffsQuickSheet: View {
+    @ObservedObject var viewModel: MiniBiViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var rejectingHandoff: CrmPendingHandoffItem? = nil
+    @State private var rejectReason: String = ""
+    @State private var respondingDispute: CrmQldaPendingDisputeItem? = nil
+    @State private var disputeDecision: CrmQldaDisputeDecision = .handled
+    @State private var disputeNote: String = ""
+
+    var body: some View {
+        let theme = viewModel.selectedTheme
+        let items = viewModel.crmHandoffs?.items ?? []
+        let disputes = viewModel.crmHandoffs?.qldaDisputes ?? []
+
+        NavigationStack {
+            List {
+                if viewModel.crmHandoffsLoading && items.isEmpty && disputes.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Đang tải danh sách bàn giao CRM...")
+                            .font(.subheadline)
+                            .foregroundColor(SemanticColors.textSecondary)
+                    }
+                } else if items.isEmpty && disputes.isEmpty {
+                    Text("Hiện chưa có phiếu bàn giao hoặc khiếu nại QLDA cần xử lý.")
+                        .font(.subheadline)
+                        .foregroundColor(SemanticColors.textSecondary)
+                } else {
+                    if !items.isEmpty {
+                        Section("Chờ tiếp nhận từ CRM (\(items.count))") {
+                            ForEach(items) { item in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Text(item.fullName.isEmpty ? "Ứng viên" : item.fullName)
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                        Spacer()
+                                        if !item.targetProjectName.isEmpty {
+                                            Text(item.targetProjectName)
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(SemanticColors.chipSelectedBg))
+                                                .foregroundColor(SemanticColors.chipSelectedText)
+                                        }
+                                    }
+                                    if !item.advisorDisplayName.isEmpty {
+                                        Text("Tư vấn: \(item.advisorDisplayName)")
+                                            .font(.caption)
+                                            .foregroundColor(SemanticColors.textSecondary)
+                                    }
+                                    if let note = item.handoffNote, !note.isEmpty {
+                                        Text(note)
+                                            .font(.caption)
+                                            .foregroundColor(SemanticColors.textMuted)
+                                    }
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            HapticsManager.lightImpact()
+                                            viewModel.acceptCrmHandoffToDirectEntry(item)
+                                        } label: {
+                                            Text("Tiếp nhận cấp mới")
+                                                .font(.caption.weight(.semibold))
+                                                .frame(maxWidth: .infinity, minHeight: 36)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous)
+                                                        .fill(theme.primary)
+                                                )
+                                                .foregroundColor(.white)
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        Button {
+                                            rejectReason = ""
+                                            rejectingHandoff = item
+                                        } label: {
+                                            Text("Từ chối")
+                                                .font(.caption.weight(.semibold))
+                                                .frame(minWidth: 76, minHeight: 36)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous)
+                                                        .fill(SemanticColors.dangerBg)
+                                                )
+                                                .foregroundColor(SemanticColors.dangerText)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    }
+
+                    if !disputes.isEmpty {
+                        Section("Khiếu nại ghi công chờ QLDA phản hồi (\(disputes.count))") {
+                            ForEach(disputes) { dispute in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(dispute.fullName)
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundColor(SemanticColors.textPrimary)
+                                    Text("Dự án: \(dispute.projectName) · Khiếu nại bởi: \(dispute.claimantDisplayName)")
+                                        .font(.caption)
+                                        .foregroundColor(SemanticColors.textSecondary)
+                                    if !dispute.reason.isEmpty {
+                                        Text(dispute.reason)
+                                            .font(.caption)
+                                            .foregroundColor(SemanticColors.textMuted)
+                                    }
+                                    HStack(spacing: 8) {
+                                        Button("Đã xử lý") {
+                                            disputeDecision = .handled
+                                            disputeNote = ""
+                                            respondingDispute = dispute
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(theme.primary)
+
+                                        Button("Từ chối") {
+                                            disputeDecision = .declined
+                                            disputeNote = ""
+                                            respondingDispute = dispute
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .buttonStyle(.bordered)
+                                        .tint(SemanticColors.dangerText)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    }
+                }
+            }
+            .refreshable {
+                await viewModel.performRefreshable {
+                    await viewModel.loadCrmHandoffs()
+                }
+            }
+            .navigationTitle("Bàn giao từ CRM")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .task {
+                if viewModel.crmHandoffs == nil {
+                    await viewModel.loadCrmHandoffs()
+                }
+            }
+            .alert("Từ chối phiếu bàn giao", isPresented: Binding(
+                get: { rejectingHandoff != nil },
+                set: { if !$0 { rejectingHandoff = nil } }
+            )) {
+                TextField("Nhập lý do từ chối (tối thiểu 3 ký tự)", text: $rejectReason)
+                Button("Xác nhận từ chối", role: .destructive) {
+                    if let target = rejectingHandoff {
+                        let cleanReason = rejectReason
+                        rejectingHandoff = nil
+                        Task { _ = await viewModel.rejectCrmHandoff(conversionId: target.conversionId, reason: cleanReason) }
+                    }
+                }
+                Button("Hủy", role: .cancel) { rejectingHandoff = nil }
+            }
+            .alert(
+                disputeDecision == .handled ? "Xác nhận đã xử lý khiếu nại" : "Từ chối khiếu nại ghi công",
+                isPresented: Binding(
+                    get: { respondingDispute != nil },
+                    set: { if !$0 { respondingDispute = nil } }
+                )
+            ) {
+                TextField(
+                    disputeDecision == .declined ? "Lý do từ chối (bắt buộc)" : "Ghi chú phản hồi (không bắt buộc)",
+                    text: $disputeNote
+                )
+                Button("Gửi phản hồi") {
+                    if let target = respondingDispute {
+                        let noteText = disputeNote
+                        let decision = disputeDecision
+                        respondingDispute = nil
+                        Task {
+                            _ = await viewModel.qldaRespondCrmDispute(
+                                disputeId: target.disputeId,
+                                decision: decision,
+                                note: noteText.isEmpty ? nil : noteText
+                            )
+                        }
+                    }
+                }
+                Button("Hủy", role: .cancel) { respondingDispute = nil }
+            }
+        }
     }
 }
 
@@ -539,7 +968,7 @@ private struct BootstrapLaunchView: View {
     }
 }
 
-// MARK: - Notification Drawer Sheet (PM Transfer Notifications + General Notifications)
+// MARK: - Unified Notification Drawer Sheet (Transfer / Temporary Loan + CRM + General System Notifications)
 
 struct NotificationDrawerSheet: View {
     @ObservedObject var viewModel: MiniBiViewModel
@@ -552,6 +981,7 @@ struct NotificationDrawerSheet: View {
             List {
                 if viewModel.isLoadingTransferNotifications
                     && viewModel.transferNotifications.isEmpty
+                    && viewModel.crmNotifications.isEmpty
                     && viewModel.notifications.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
@@ -560,13 +990,15 @@ struct NotificationDrawerSheet: View {
                             .foregroundColor(SemanticColors.textSecondary)
                     }
                     .padding(.vertical, 8)
-                } else if viewModel.transferNotifications.isEmpty && viewModel.notifications.isEmpty {
+                } else if viewModel.transferNotifications.isEmpty
+                            && viewModel.crmNotifications.isEmpty
+                            && viewModel.notifications.isEmpty {
                     Text("Chưa có thông báo mới.")
                         .font(.subheadline)
                         .foregroundColor(SemanticColors.textSecondary)
                 } else {
                     if !viewModel.transferNotifications.isEmpty {
-                        Section("Điều chuyển nhân sự (\(viewModel.unreadTransferNotificationCount) chưa đọc)") {
+                        Section("Điều chuyển & Mượn tạm (\(viewModel.unreadTransferNotificationCount) chưa đọc)") {
                             ForEach(viewModel.transferNotifications) { item in
                                 Button {
                                     HapticsManager.selection()
@@ -582,23 +1014,37 @@ struct NotificationDrawerSheet: View {
 
                                         VStack(alignment: .leading, spacing: 4) {
                                             HStack(spacing: 6) {
-                                                Text(item.workerDisplayName.isEmpty ? "Người lao động điều chuyển" : item.workerDisplayName)
+                                                Text(item.workerDisplayName.isEmpty ? "Người lao động" : item.workerDisplayName)
                                                     .font(.subheadline.weight(item.isRead ? .medium : .bold))
                                                     .foregroundColor(SemanticColors.textPrimary)
                                                     .lineLimit(1)
-                                                if !item.sourceProjectName.isEmpty {
+                                                if item.isTemporaryLoanNotification {
+                                                    Text("Mượn tạm")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(SemanticColors.warningBg)
+                                                        .foregroundColor(SemanticColors.warningText)
+                                                        .clipShape(Capsule())
+                                                        .lineLimit(1)
+                                                } else if !item.sourceProjectName.isEmpty {
                                                     Text(item.sourceProjectName)
                                                         .font(.caption2.weight(.semibold))
                                                         .padding(.horizontal, 6)
                                                         .padding(.vertical, 2)
-                                                        .background(theme.primaryLight)
-                                                        .foregroundColor(theme.primary)
+                                                        .background(SemanticColors.chipSelectedBg)
+                                                        .foregroundColor(SemanticColors.chipSelectedText)
                                                         .clipShape(Capsule())
                                                         .lineLimit(1)
                                                 }
                                             }
                                             if !item.actionSummary.isEmpty {
                                                 Text(item.actionSummary)
+                                                    .font(.caption)
+                                                    .foregroundColor(SemanticColors.textSecondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            } else if item.isTemporaryLoanNotification {
+                                                Text("Yêu cầu mượn tạm NLĐ sang dự án khác — chạm để đồng ý hoặc từ chối.")
                                                     .font(.caption)
                                                     .foregroundColor(SemanticColors.textSecondary)
                                                     .fixedSize(horizontal: false, vertical: true)
@@ -630,6 +1076,61 @@ struct NotificationDrawerSheet: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("transfer_notification_row_\(item.notificationId)")
+                            }
+                        }
+                    }
+
+                    if !viewModel.crmNotifications.isEmpty {
+                        Section("CRM & Bàn giao (\(viewModel.unreadCrmNotificationCount) chưa đọc)") {
+                            ForEach(viewModel.crmNotifications) { item in
+                                Button {
+                                    HapticsManager.selection()
+                                    Task {
+                                        await viewModel.handleCrmNotificationTap(item)
+                                    }
+                                } label: {
+                                    HStack(alignment: .top, spacing: 10) {
+                                        Circle()
+                                            .fill(item.isRead ? Color.clear : theme.primary)
+                                            .frame(width: 8, height: 8)
+                                            .padding(.top, 6)
+
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Text(item.title.isEmpty ? item.kindLabelVi : item.title)
+                                                    .font(.subheadline.weight(item.isRead ? .medium : .bold))
+                                                    .foregroundColor(SemanticColors.textPrimary)
+                                                    .lineLimit(1)
+                                                Text(item.kindLabelVi)
+                                                    .font(.caption2.weight(.semibold))
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(SemanticColors.chipIdleBg)
+                                                    .foregroundColor(SemanticColors.chipIdleText)
+                                                    .clipShape(Capsule())
+                                                    .lineLimit(1)
+                                            }
+                                            if !item.body.isEmpty {
+                                                Text(item.body)
+                                                    .font(.caption)
+                                                    .foregroundColor(SemanticColors.textSecondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            Text(HrpDateFormatting.isoToDisplayDateTime(item.createdAt))
+                                                .font(.caption2)
+                                                .foregroundColor(SemanticColors.textMuted)
+                                        }
+
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(SemanticColors.textMuted)
+                                            .padding(.top, 6)
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("crm_notification_row_\(item.notificationId)")
                             }
                         }
                     }
@@ -673,6 +1174,7 @@ struct NotificationDrawerSheet: View {
             .refreshable {
                 await viewModel.performRefreshable {
                     await viewModel.refreshTransferNotifications()
+                    await viewModel.refreshCrmNotifications()
                     await viewModel.refreshNotifications()
                 }
             }
@@ -687,6 +1189,7 @@ struct NotificationDrawerSheet: View {
                         Button("Đọc tất cả") {
                             Task {
                                 await viewModel.markAllTransferNotificationsRead()
+                                await viewModel.markAllCrmNotificationsRead()
                                 await viewModel.markAllNotificationsRead()
                             }
                         }
@@ -696,6 +1199,7 @@ struct NotificationDrawerSheet: View {
             }
             .task {
                 await viewModel.refreshTransferNotifications()
+                await viewModel.refreshCrmNotifications()
             }
         }
     }

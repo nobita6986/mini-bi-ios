@@ -1251,7 +1251,7 @@ public final class PublicJobsPortalService: @unchecked Sendable {
         )
     }
 
-    private static func mapHttpError(
+    internal static func mapHttpError(
         statusCode: Int,
         headers: [AnyHashable: Any],
         data: Data,
@@ -1329,7 +1329,9 @@ public final class PublicJobsPortalService: @unchecked Sendable {
                 code: code,
                 field: field,
                 retryAfterSeconds: retryAfterSeconds,
-                messageVi: "Hệ thống tuyển dụng công khai tạm thời bận. Vui lòng thử lại sau."
+                messageVi: (serverMessage?.isEmpty == false)
+                    ? serverMessage!
+                    : "Hệ thống tuyển dụng công khai tạm thời bận. Vui lòng thử lại sau."
             )
 
         default:
