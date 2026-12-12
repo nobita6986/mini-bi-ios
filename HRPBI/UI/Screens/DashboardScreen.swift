@@ -3,6 +3,8 @@ import SwiftUI
 // MARK: - Dashboard Screen & CCCD Review Section
 // Mirrors Android's `ui/screens/DashboardScreen.kt` & `ui/screens/CccdReviewSection.kt` 100%
 
+public typealias DeepReportingDashboardContent = DashboardScreen
+
 public struct DashboardScreen: View {
     @ObservedObject var viewModel: MiniBiViewModel
     @Namespace private var dashboardTabNamespace
@@ -59,7 +61,7 @@ public struct DashboardScreen: View {
             .frame(height: 36)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(hex: 0xF1F5F9))
+                    .fill(SemanticColors.switcherTrackBg)
             )
             .padding(.horizontal, 14)
             .padding(.top, 8)
@@ -70,7 +72,7 @@ public struct DashboardScreen: View {
             dateAndScopeFilterBar
 
             Rectangle()
-                .fill(SemanticColors.borderSubtle.opacity(0.65))
+                .fill(SemanticColors.cardHairline)
                 .frame(height: 0.5)
 
             // Tab Content
@@ -140,7 +142,7 @@ public struct DashboardScreen: View {
                 }
             }
         }
-        .background(theme.background)
+        .background(SemanticColors.canvasCalm)
         .dismissKeyboardOnTapOutside()
         .onAppear {
             viewModel.normalizeSelectedDashboardSubTab()
@@ -554,6 +556,28 @@ private struct GeneralOverviewSection: View {
                     }
                 }
 
+                // Compact tonal KPI chips for Temporary Loan counts (Vietnamese only)
+                let loanActiveCount = snapshot.temporaryLoanActiveCount ?? 0
+                let loanHiredCount = snapshot.temporaryLoanHiredCount ?? 0
+                if loanActiveCount > 0 || loanHiredCount > 0 {
+                    HrpFlowLayout(spacing: 8, rowSpacing: 8) {
+                        if loanActiveCount > 0 {
+                            temporaryLoanMetricChip(
+                                icon: "arrow.left.arrow.right.circle.fill",
+                                text: "Tăng cường đang làm: \(loanActiveCount)",
+                                accessibilityId: "dashboard_temporary_loan_active_chip"
+                            )
+                        }
+                        if loanHiredCount > 0 {
+                            temporaryLoanMetricChip(
+                                icon: "calendar.badge.plus",
+                                text: "Đợt tăng cường trong kỳ: \(loanHiredCount)",
+                                accessibilityId: "dashboard_temporary_loan_hired_chip"
+                            )
+                        }
+                    }
+                }
+
                 // Period Balance Banner when periodNewEpisodes is present on non-all/general view and totalProfiles > 0
                 if !(snapshot.isPeriodFiltered && snapshot.audienceKind == "all"),
                    snapshot.totalProfiles > 0 || snapshot.audienceKind == "all",
@@ -697,6 +721,26 @@ private struct GeneralOverviewSection: View {
         .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
         .padding(12)
         .hrpMutedTile(cornerRadius: HrpDesignTokens.radiusMD)
+    }
+
+    private func temporaryLoanMetricChip(
+        icon: String,
+        text: String,
+        accessibilityId: String
+    ) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .foregroundColor(SemanticColors.infoText)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(SemanticColors.infoBg))
+        .accessibilityIdentifier(accessibilityId)
     }
 }
 

@@ -573,14 +573,31 @@ public struct MiniBiUser: Codable, Equatable, Identifiable, Sendable {
 
 // MARK: - Navigation & Tab Enums
 
+public typealias MainDestination = MiniBiNavDestination
+
+public enum BottomNavSlot: Identifiable, Hashable, Equatable, Sendable {
+    case destination(MiniBiNavDestination)
+    case more
+
+    public var id: String {
+        switch self {
+        case .destination(let dest):
+            return "dest_\(dest.rawValue)"
+        case .more:
+            return "more"
+        }
+    }
+}
+
 public enum MiniBiNavDestination: String, CaseIterable, Identifiable, Equatable, Sendable {
     case dashboard = "dashboard"
+    case crm = "crm"
     case workReports = "work_reports"
     case attendance = "attendance"
     case workers = "workers"
     case recruitment = "recruitment"
     case newEntry = "new_entry"
-    /// Partner Portal — shown instead of HRP tab bar for Vendor / CTV accounts
+    /// Partner Portal — legacy case retained for source compatibility; Partner login is closed in v1.1.7
     case partnerPortal = "partner_portal"
 
     public static let mainMenuDestinations: [MiniBiNavDestination] = [
@@ -591,21 +608,96 @@ public enum MiniBiNavDestination: String, CaseIterable, Identifiable, Equatable,
         .recruitment
     ]
 
-    public static func resolveMainNavigationDestinations(for user: MiniBiUser?) -> [MiniBiNavDestination] {
+    public static let allMainMenuDestinations: [MiniBiNavDestination] = [
+        .dashboard,
+        .crm,
+        .workReports,
+        .attendance,
+        .workers,
+        .recruitment
+    ]
+
+    public static func resolveMainNavigationDestinations(
+        for user: MiniBiUser?,
+        hasCrmAccess: Bool = false
+    ) -> [MiniBiNavDestination] {
         guard let user else { return [] }
         if user.isPartner {
             return [.partnerPortal]
         }
-        return mainMenuDestinations.filter { dest in
+        let candidates = hasCrmAccess ? allMainMenuDestinations : mainMenuDestinations
+        return candidates.filter { dest in
             switch dest {
             case .dashboard:
                 return user.canAccessDashboard
+            case .crm:
+                return hasCrmAccess
             case .workers:
                 return !user.safeAllowedWorkerDirectoryScopes.isEmpty || user.canAccessNewWorkerEntry
             default:
                 return true
             }
         }
+    }
+
+    public static func resolveDefaultLandingDestination(allowed: [MiniBiNavDestination]) -> MiniBiNavDestination {
+        if allowed.contains(.attendance) {
+            return .attendance
+        }
+        return allowed.first ?? .attendance
+    }
+
+    /// Resolves bottom navigation primary slots (max 5) and overflow destinations for the "Thêm" drawer.
+    /// Keeps `.attendance` centered (index `2` when 5 slots, or middle for smaller subsets) whenever present.
+    public static func resolveBottomBarSlots(
+        allowed: [MiniBiNavDestination],
+        hasCrmAccess: Bool
+    ) -> (primarySlots: [BottomNavSlot], overflowDestinations: [MiniBiNavDestination]) {
+        var seen = Set<MiniBiNavDestination>()
+        var normalized: [MiniBiNavDestination] = []
+        for dest in allowed {
+            if !hasCrmAccess && dest == .crm { continue }
+            if seen.insert(dest).inserted {
+                normalized.append(dest)
+            }
+        }
+        guard !normalized.isEmpty else { return ([], []) }
+
+        let hasAttendance = normalized.contains(.attendance)
+        let preferredOrder: [MiniBiNavDestination] = hasCrmAccess
+            ? [.dashboard, .crm, .workers, .workReports, .recruitment]
+            : [.dashboard, .workers, .workReports, .recruitment]
+
+        var orderedOthers: [MiniBiNavDestination] = []
+        for candidate in preferredOrder where candidate != .attendance && normalized.contains(candidate) {
+            orderedOthers.append(candidate)
+        }
+        for dest in normalized where dest != .attendance && !orderedOthers.contains(dest) {
+            orderedOthers.append(dest)
+        }
+
+        if normalized.count > 5 {
+            if hasAttendance {
+                let primaryOthers = Array(orderedOthers.prefix(3))
+                let overflow = Array(orderedOthers.dropFirst(3))
+                var slots = primaryOthers.map { BottomNavSlot.destination($0) }
+                let insertIdx = min(2, slots.count)
+                slots.insert(.destination(.attendance), at: insertIdx)
+                slots.append(.more)
+                return (slots, overflow)
+            } else {
+                let primaryOthers = Array(orderedOthers.prefix(4))
+                let overflow = Array(orderedOthers.dropFirst(4))
+                return (primaryOthers.map { .destination($0) } + [.more], overflow)
+            }
+        }
+
+        var slots = orderedOthers.map { BottomNavSlot.destination($0) }
+        if hasAttendance {
+            let insertIdx = orderedOthers.count / 2
+            slots.insert(.destination(.attendance), at: insertIdx)
+        }
+        return (slots, [])
     }
 
     public static func resolveDefaultDestination(for user: MiniBiUser?) -> MiniBiNavDestination {
@@ -625,12 +717,14 @@ public enum MiniBiNavDestination: String, CaseIterable, Identifiable, Equatable,
         switch self {
         case .dashboard:
             return "Tổng quan"
+        case .crm:
+            return "CRM"
         case .workReports:
             return "Báo cáo"
         case .attendance:
-            return "Chấm công"
+            return "Công & Phép"
         case .workers:
-            return "Nhân sự"
+            return "NLĐ"
         case .recruitment:
             return "Tuyển dụng"
         case .newEntry:
@@ -655,6 +749,8 @@ public enum MiniBiNavDestination: String, CaseIterable, Identifiable, Equatable,
         switch self {
         case .dashboard:
             return "chart.bar.xaxis"
+        case .crm:
+            return "person.2.wave.2.fill"
         case .workReports:
             return "doc.text.fill"
         case .attendance:
@@ -674,6 +770,8 @@ public enum MiniBiNavDestination: String, CaseIterable, Identifiable, Equatable,
         switch self {
         case .dashboard:
             return isSelected ? "chart.bar.fill" : "chart.bar"
+        case .crm:
+            return isSelected ? "person.2.wave.2.fill" : "person.2.wave.2"
         case .workReports:
             return isSelected ? "doc.text.fill" : "doc.text"
         case .attendance:
@@ -1156,6 +1254,8 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
     public let hiredInPeriodCount: Int?
     public let allScopeTotal: Int?
     public let providerFilter: String?
+    public let temporaryLoanActiveCount: Int?
+    public let temporaryLoanHiredCount: Int?
 
     /// Authoritative hired-in-period count from `kpi.hired_in_period_count` (distinct from `eligible_episode_total` / `totalProfiles`).
     public var resolvedHiredInPeriodCount: Int {
@@ -1204,7 +1304,9 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
         dedupeKey: String? = nil,
         hiredInPeriodCount: Int? = nil,
         allScopeTotal: Int? = nil,
-        providerFilter: String? = nil
+        providerFilter: String? = nil,
+        temporaryLoanActiveCount: Int? = nil,
+        temporaryLoanHiredCount: Int? = nil
     ) {
         self.asOfDate = asOfDate
         self.scopeDescription = scopeDescription
@@ -1248,6 +1350,8 @@ public struct GeneralOverviewSnapshot: Equatable, Sendable {
         self.hiredInPeriodCount = hiredInPeriodCount
         self.allScopeTotal = allScopeTotal
         self.providerFilter = providerFilter
+        self.temporaryLoanActiveCount = temporaryLoanActiveCount
+        self.temporaryLoanHiredCount = temporaryLoanHiredCount
     }
 }
 
@@ -1810,6 +1914,51 @@ public struct WorkerProfileEpisodeSummary: Identifiable, Codable, Equatable, Sen
     }
 }
 
+public enum HrpMaskedPhone {
+    public static func isMasked(_ phone: String?, phoneMaskedFlag: Bool = false) -> Bool {
+        if phoneMaskedFlag { return true }
+        guard let phone else { return false }
+        return phone.contains("*")
+    }
+
+    public static func placeholder(maskedPhone: String?) -> String {
+        let trimmed = maskedPhone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty { return "Nhập số điện thoại mới nếu cần đổi" }
+        return "Đã ẩn (\(trimmed)) — nhập SĐT mới nếu cần đổi"
+    }
+
+    public static let keepUnchangedHint = "Để trống để giữ nguyên số điện thoại hiện tại."
+
+    public static func readOnlyDisplay(_ phone: String?, phoneMaskedFlag: Bool = false) -> String {
+        let trimmed = phone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty { return "—" }
+        return isMasked(trimmed, phoneMaskedFlag: phoneMaskedFlag) ? "\(trimmed) (đã ẩn một phần)" : trimmed
+    }
+}
+
+public struct WorkerLoanHomeCandidate: Identifiable, Equatable, Sendable, Codable {
+    public var id: String { entryId }
+    public let entryId: String
+    public let employeeCode: String
+    public let projectId: String
+    public let projectName: String
+    public let firstWorkDate: String
+
+    public init(
+        entryId: String,
+        employeeCode: String = "",
+        projectId: String = "",
+        projectName: String = "",
+        firstWorkDate: String = ""
+    ) {
+        self.entryId = entryId
+        self.employeeCode = employeeCode
+        self.projectId = projectId
+        self.projectName = projectName
+        self.firstWorkDate = firstWorkDate
+    }
+}
+
 public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
     public var id: String { workerId }
     public let workerId: String
@@ -1819,6 +1968,7 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
     public let dateOfBirth: String?
     public let gender: String?
     public let phone: String?
+    public let phoneMasked: Bool
     public let address: String?
     public let nationalIdKind: String?
     public let nationalId: String?
@@ -1833,6 +1983,41 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
     public let allowedActions: WorkerIdentityAllowedActions
     public let episodeCount: Int
     public let activeEpisodes: [WorkerProfileEpisodeSummary]
+    public let loanHomeCandidates: [WorkerLoanHomeCandidate]
+
+    private enum CodingKeys: String, CodingKey {
+        case workerId, workerCode, identityStatus, displayName, dateOfBirth, gender
+        case phone, phoneMasked, address, nationalIdKind, nationalId, nationalIdMasked
+        case cccdRef, nationalIdIssuedAt, nationalIdIssuedPlace, version, cccdLocked
+        case createdAt, updatedAt, allowedActions, episodeCount, activeEpisodes, loanHomeCandidates
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.workerId = try c.decode(String.self, forKey: .workerId)
+        self.workerCode = try c.decodeIfPresent(String.self, forKey: .workerCode) ?? ""
+        self.identityStatus = try c.decodeIfPresent(String.self, forKey: .identityStatus) ?? "VERIFIED"
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        self.dateOfBirth = try c.decodeIfPresent(String.self, forKey: .dateOfBirth)
+        self.gender = try c.decodeIfPresent(String.self, forKey: .gender)
+        self.phone = try c.decodeIfPresent(String.self, forKey: .phone)
+        self.phoneMasked = try c.decodeIfPresent(Bool.self, forKey: .phoneMasked) ?? false
+        self.address = try c.decodeIfPresent(String.self, forKey: .address)
+        self.nationalIdKind = try c.decodeIfPresent(String.self, forKey: .nationalIdKind)
+        self.nationalId = try c.decodeIfPresent(String.self, forKey: .nationalId)
+        self.nationalIdMasked = try c.decodeIfPresent(String.self, forKey: .nationalIdMasked)
+        self.cccdRef = try c.decodeIfPresent(String.self, forKey: .cccdRef)
+        self.nationalIdIssuedAt = try c.decodeIfPresent(String.self, forKey: .nationalIdIssuedAt)
+        self.nationalIdIssuedPlace = try c.decodeIfPresent(String.self, forKey: .nationalIdIssuedPlace)
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        self.cccdLocked = try c.decodeIfPresent(Bool.self, forKey: .cccdLocked) ?? false
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        self.allowedActions = try c.decodeIfPresent(WorkerIdentityAllowedActions.self, forKey: .allowedActions) ?? WorkerIdentityAllowedActions()
+        self.episodeCount = try c.decodeIfPresent(Int.self, forKey: .episodeCount) ?? 0
+        self.activeEpisodes = try c.decodeIfPresent([WorkerProfileEpisodeSummary].self, forKey: .activeEpisodes) ?? []
+        self.loanHomeCandidates = try c.decodeIfPresent([WorkerLoanHomeCandidate].self, forKey: .loanHomeCandidates) ?? []
+    }
 
     public init(
         workerId: String,
@@ -1842,6 +2027,7 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         dateOfBirth: String? = nil,
         gender: String? = nil,
         phone: String? = nil,
+        phoneMasked: Bool = false,
         address: String? = nil,
         nationalIdKind: String? = nil,
         nationalId: String? = nil,
@@ -1855,7 +2041,8 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         updatedAt: String = "",
         allowedActions: WorkerIdentityAllowedActions = WorkerIdentityAllowedActions(),
         episodeCount: Int = 0,
-        activeEpisodes: [WorkerProfileEpisodeSummary] = []
+        activeEpisodes: [WorkerProfileEpisodeSummary] = [],
+        loanHomeCandidates: [WorkerLoanHomeCandidate] = []
     ) {
         self.workerId = workerId
         self.workerCode = workerCode
@@ -1864,6 +2051,7 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         self.dateOfBirth = dateOfBirth
         self.gender = gender
         self.phone = phone
+        self.phoneMasked = phoneMasked
         self.address = address
         self.nationalIdKind = nationalIdKind
         self.nationalId = nationalId
@@ -1878,6 +2066,7 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         self.allowedActions = allowedActions
         self.episodeCount = episodeCount
         self.activeEpisodes = activeEpisodes
+        self.loanHomeCandidates = loanHomeCandidates
     }
 }
 
@@ -1980,6 +2169,7 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
     public let dateOfBirth: String?
     public let gender: String?
     public let phone: String?
+    public let phoneMasked: Bool
     public let address: String?
     public let nationalIdKind: String?
     public let nationalId: String?
@@ -1995,6 +2185,7 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
     public let episodeCount: Int
     public let episodes: [WorkerProfileEpisodeSummary]
     public let revisions: [WorkerProfileRevision]?
+    public let loanHomeCandidates: [WorkerLoanHomeCandidate]
 
     public init(
         workerId: String,
@@ -2006,6 +2197,7 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
         dateOfBirth: String? = nil,
         gender: String? = nil,
         phone: String? = nil,
+        phoneMasked: Bool = false,
         address: String? = nil,
         nationalIdKind: String? = nil,
         nationalId: String? = nil,
@@ -2020,7 +2212,8 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
         allowedActions: WorkerIdentityAllowedActions = WorkerIdentityAllowedActions(),
         episodeCount: Int = 0,
         episodes: [WorkerProfileEpisodeSummary] = [],
-        revisions: [WorkerProfileRevision]? = nil
+        revisions: [WorkerProfileRevision]? = nil,
+        loanHomeCandidates: [WorkerLoanHomeCandidate] = []
     ) {
         self.workerId = workerId
         self.requestedWorkerId = requestedWorkerId ?? workerId
@@ -2031,6 +2224,7 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
         self.dateOfBirth = dateOfBirth
         self.gender = gender
         self.phone = phone
+        self.phoneMasked = phoneMasked
         self.address = address
         self.nationalIdKind = nationalIdKind
         self.nationalId = nationalId
@@ -2046,6 +2240,7 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
         self.episodeCount = episodeCount
         self.episodes = episodes
         self.revisions = revisions
+        self.loanHomeCandidates = loanHomeCandidates
     }
 }
 
@@ -2058,6 +2253,7 @@ public struct WorkerSearchHit: Identifiable, Equatable, Sendable {
     public let dateOfBirth: String?
     public let gender: String?
     public let phone: String?
+    public let phoneMasked: Bool
     public let address: String?
     public let nationalIdKind: String?
     public let nationalId: String?
@@ -2085,6 +2281,7 @@ public struct WorkerSearchHit: Identifiable, Equatable, Sendable {
         dateOfBirth: String? = nil,
         gender: String? = nil,
         phone: String? = nil,
+        phoneMasked: Bool = false,
         address: String? = nil,
         nationalIdKind: String? = nil,
         nationalId: String? = nil,
@@ -2111,6 +2308,7 @@ public struct WorkerSearchHit: Identifiable, Equatable, Sendable {
         self.dateOfBirth = dateOfBirth
         self.gender = gender
         self.phone = phone
+        self.phoneMasked = phoneMasked
         self.address = address
         self.nationalIdKind = nationalIdKind
         self.nationalId = nationalId
@@ -2164,6 +2362,11 @@ public struct WorkerTransferNotificationItem: Identifiable, Equatable, Sendable 
     public let resolvedAt: String?
     public let resolutionReason: String?
     public let createdAt: String
+    public let notificationKind: String?
+
+    public var isTemporaryLoanNotification: Bool {
+        notificationKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
+    }
 
     public var isRead: Bool {
         guard let readAt else { return false }
@@ -2191,7 +2394,8 @@ public struct WorkerTransferNotificationItem: Identifiable, Equatable, Sendable 
         readAt: String? = nil,
         resolvedAt: String? = nil,
         resolutionReason: String? = nil,
-        createdAt: String = ""
+        createdAt: String = "",
+        notificationKind: String? = nil
     ) {
         self.notificationId = notificationId
         self.eventKey = eventKey
@@ -2209,6 +2413,8 @@ public struct WorkerTransferNotificationItem: Identifiable, Equatable, Sendable 
         self.resolvedAt = resolvedAt
         self.resolutionReason = resolutionReason
         self.createdAt = createdAt
+        let cleanKind = notificationKind?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.notificationKind = (cleanKind?.isEmpty == false) ? cleanKind?.uppercased() : nil
     }
 }
 
@@ -2303,6 +2509,18 @@ public struct WorkerProfileAttachResult: Equatable, Sendable {
     public let transferSourceEntryId: String?
     public let conflictingEpisode: WorkerAttachConflictingEpisode?
     public let reconciliationHoldId: String?
+    // Temporary Loan fields (PR #101)
+    public let assignmentKind: String?
+    public let loanHomeEntryId: String?
+    public let loanHomeProjectName: String?
+    public let countsForRecruitmentKpi: Bool?
+    public let activeLoanOutProjectName: String?
+    public let pendingLoanTargetEntryId: String?
+    public let pendingLoanTargetProjectName: String?
+
+    public var isTemporaryLoan: Bool {
+        assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
+    }
 
     public init(
         outcome: String,
@@ -2321,7 +2539,14 @@ public struct WorkerProfileAttachResult: Equatable, Sendable {
         intakeConfirmedAt: String? = nil,
         transferSourceEntryId: String? = nil,
         conflictingEpisode: WorkerAttachConflictingEpisode? = nil,
-        reconciliationHoldId: String? = nil
+        reconciliationHoldId: String? = nil,
+        assignmentKind: String? = nil,
+        loanHomeEntryId: String? = nil,
+        loanHomeProjectName: String? = nil,
+        countsForRecruitmentKpi: Bool? = nil,
+        activeLoanOutProjectName: String? = nil,
+        pendingLoanTargetEntryId: String? = nil,
+        pendingLoanTargetProjectName: String? = nil
     ) {
         self.outcome = outcome
         self.created = created
@@ -2340,6 +2565,14 @@ public struct WorkerProfileAttachResult: Equatable, Sendable {
         self.transferSourceEntryId = transferSourceEntryId
         self.conflictingEpisode = conflictingEpisode
         self.reconciliationHoldId = reconciliationHoldId
+        let cleanKind = assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.assignmentKind = (cleanKind?.isEmpty == false) ? cleanKind?.uppercased() : nil
+        self.loanHomeEntryId = loanHomeEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? loanHomeEntryId : nil
+        self.loanHomeProjectName = loanHomeProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? loanHomeProjectName : nil
+        self.countsForRecruitmentKpi = countsForRecruitmentKpi
+        self.activeLoanOutProjectName = activeLoanOutProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? activeLoanOutProjectName : nil
+        self.pendingLoanTargetEntryId = pendingLoanTargetEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetEntryId : nil
+        self.pendingLoanTargetProjectName = pendingLoanTargetProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetProjectName : nil
     }
 }
 
@@ -2388,6 +2621,15 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
     public var lookupProfile: WorkerProfileSummary?
     public var lookupErrorMessage: String?
     public var reconciliationMessage: String?
+    // Temporary Loan & Masked Phone fields (PR #101)
+    public var assignmentKind: String
+    public var loanHomeEntryId: String?
+    public var phoneMasked: Bool
+    public var maskedPhoneDisplay: String?
+
+    public var isTemporaryLoan: Bool {
+        assignmentKind.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
+    }
 
     public var effectiveSourceMode: WorkerSourceMode {
         if providerType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "vendor" {
@@ -2460,6 +2702,7 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         case workerId, workerCode, profileVersion
         case createIdempotencyKey, patchIdempotencyKey, attachIdempotencyKey
         case lookupStatus, lookupProfile, lookupErrorMessage, reconciliationMessage
+        case assignmentKind, loanHomeEntryId, phoneMasked, maskedPhoneDisplay
     }
 
     public init(from decoder: Decoder) throws {
@@ -2515,6 +2758,11 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         self.lookupProfile = try c.decodeIfPresent(WorkerProfileSummary.self, forKey: .lookupProfile)
         self.lookupErrorMessage = try c.decodeIfPresent(String.self, forKey: .lookupErrorMessage)
         self.reconciliationMessage = try c.decodeIfPresent(String.self, forKey: .reconciliationMessage)
+        let decodedKind = try c.decodeIfPresent(String.self, forKey: .assignmentKind) ?? "STANDARD"
+        self.assignmentKind = decodedKind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "STANDARD" : decodedKind
+        self.loanHomeEntryId = try c.decodeIfPresent(String.self, forKey: .loanHomeEntryId)
+        self.phoneMasked = try c.decodeIfPresent(Bool.self, forKey: .phoneMasked) ?? false
+        self.maskedPhoneDisplay = try c.decodeIfPresent(String.self, forKey: .maskedPhoneDisplay)
     }
 
     public init(
@@ -2557,7 +2805,11 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         lookupStatus: WorkerLookupStatus = .idle,
         lookupProfile: WorkerProfileSummary? = nil,
         lookupErrorMessage: String? = nil,
-        reconciliationMessage: String? = nil
+        reconciliationMessage: String? = nil,
+        assignmentKind: String = "STANDARD",
+        loanHomeEntryId: String? = nil,
+        phoneMasked: Bool = false,
+        maskedPhoneDisplay: String? = nil
     ) {
         self.rowId = rowId
         self.projectId = projectId
@@ -2601,6 +2853,11 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         self.lookupProfile = lookupProfile
         self.lookupErrorMessage = lookupErrorMessage
         self.reconciliationMessage = reconciliationMessage
+        let cleanKind = assignmentKind.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.assignmentKind = cleanKind.isEmpty ? "STANDARD" : cleanKind
+        self.loanHomeEntryId = loanHomeEntryId
+        self.phoneMasked = phoneMasked
+        self.maskedPhoneDisplay = maskedPhoneDisplay
     }
 }
 
@@ -2836,6 +3093,19 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
     public let intakeConfirmedAt: String?
     public let transferSourceEntryId: String?
     public let inheritedFromEntryId: String?
+    // Masked Phone & Temporary Loan fields (PR #101)
+    public let phoneMasked: Bool
+    public let assignmentKind: String?
+    public let loanHomeEntryId: String?
+    public let loanHomeProjectName: String?
+    public let countsForRecruitmentKpi: Bool?
+    public let activeLoanOutProjectName: String?
+    public let pendingLoanTargetEntryId: String?
+    public let pendingLoanTargetProjectName: String?
+
+    public var isTemporaryLoan: Bool {
+        assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
+    }
 
     public var employmentStatusLabel: String {
         switch employmentStatusCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
@@ -2952,7 +3222,15 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         intakeConfirmationStatus: String? = nil,
         intakeConfirmedAt: String? = nil,
         transferSourceEntryId: String? = nil,
-        inheritedFromEntryId: String? = nil
+        inheritedFromEntryId: String? = nil,
+        phoneMasked: Bool = false,
+        assignmentKind: String? = nil,
+        loanHomeEntryId: String? = nil,
+        loanHomeProjectName: String? = nil,
+        countsForRecruitmentKpi: Bool? = nil,
+        activeLoanOutProjectName: String? = nil,
+        pendingLoanTargetEntryId: String? = nil,
+        pendingLoanTargetProjectName: String? = nil
     ) {
         self.entryId = entryId
         self.maNld = maNld
@@ -3006,6 +3284,15 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         self.intakeConfirmedAt = intakeConfirmedAt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? intakeConfirmedAt : nil
         self.transferSourceEntryId = transferSourceEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? transferSourceEntryId : nil
         self.inheritedFromEntryId = inheritedFromEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? inheritedFromEntryId : nil
+        self.phoneMasked = phoneMasked
+        let cleanKind = assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.assignmentKind = (cleanKind?.isEmpty == false) ? cleanKind?.uppercased() : nil
+        self.loanHomeEntryId = loanHomeEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? loanHomeEntryId : nil
+        self.loanHomeProjectName = loanHomeProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? loanHomeProjectName : nil
+        self.countsForRecruitmentKpi = countsForRecruitmentKpi
+        self.activeLoanOutProjectName = activeLoanOutProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? activeLoanOutProjectName : nil
+        self.pendingLoanTargetEntryId = pendingLoanTargetEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetEntryId : nil
+        self.pendingLoanTargetProjectName = pendingLoanTargetProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetProjectName : nil
     }
 }
 
@@ -3101,6 +3388,19 @@ public struct WorkerEntryDetail: Equatable, Sendable {
     public let intakeConfirmedAt: String?
     public let transferSourceEntryId: String?
     public let inheritedFromEntryId: String?
+    // Masked Phone & Temporary Loan fields (PR #101)
+    public let phoneMasked: Bool
+    public let assignmentKind: String?
+    public let loanHomeEntryId: String?
+    public let loanHomeProjectName: String?
+    public let countsForRecruitmentKpi: Bool?
+    public let activeLoanOutProjectName: String?
+    public let pendingLoanTargetEntryId: String?
+    public let pendingLoanTargetProjectName: String?
+
+    public var isTemporaryLoan: Bool {
+        assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
+    }
 
     public var resolvedSourceMode: WorkerSourceMode {
         WorkerSourceMode.resolve(providerType: providerType, collaboratorId: collaboratorId)
@@ -3213,7 +3513,15 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         intakeConfirmationStatus: String? = nil,
         intakeConfirmedAt: String? = nil,
         transferSourceEntryId: String? = nil,
-        inheritedFromEntryId: String? = nil
+        inheritedFromEntryId: String? = nil,
+        phoneMasked: Bool = false,
+        assignmentKind: String? = nil,
+        loanHomeEntryId: String? = nil,
+        loanHomeProjectName: String? = nil,
+        countsForRecruitmentKpi: Bool? = nil,
+        activeLoanOutProjectName: String? = nil,
+        pendingLoanTargetEntryId: String? = nil,
+        pendingLoanTargetProjectName: String? = nil
     ) {
         self.entryId = entryId
         self.submissionId = submissionId
@@ -3264,6 +3572,15 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         self.intakeConfirmedAt = intakeConfirmedAt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? intakeConfirmedAt : nil
         self.transferSourceEntryId = transferSourceEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? transferSourceEntryId : nil
         self.inheritedFromEntryId = inheritedFromEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? inheritedFromEntryId : nil
+        self.phoneMasked = phoneMasked
+        let cleanKind = assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.assignmentKind = (cleanKind?.isEmpty == false) ? cleanKind?.uppercased() : nil
+        self.loanHomeEntryId = loanHomeEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? loanHomeEntryId : nil
+        self.loanHomeProjectName = loanHomeProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? loanHomeProjectName : nil
+        self.countsForRecruitmentKpi = countsForRecruitmentKpi
+        self.activeLoanOutProjectName = activeLoanOutProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? activeLoanOutProjectName : nil
+        self.pendingLoanTargetEntryId = pendingLoanTargetEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetEntryId : nil
+        self.pendingLoanTargetProjectName = pendingLoanTargetProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetProjectName : nil
     }
 }
 
@@ -4825,5 +5142,83 @@ public extension Dictionary where Key == String, Value == Any {
             }
         }
         return []
+    }
+}
+
+// MARK: - CRM Dial Return & Copy Hygiene Contracts (v1.1.7)
+
+public struct PendingCrmDialSession: Equatable, Sendable {
+    public let careCycleId: String
+    public let leadName: String
+    public let phoneNumber: String
+    public let startedAt: Date
+
+    public init(
+        careCycleId: String,
+        leadName: String,
+        phoneNumber: String,
+        startedAt: Date = Date()
+    ) {
+        self.careCycleId = careCycleId
+        self.leadName = leadName
+        self.phoneNumber = phoneNumber
+        self.startedAt = startedAt
+    }
+}
+
+public enum HrpForbiddenCopyList {
+    /// Raw backend enum/code tokens that must never leak verbatim into user-facing Vietnamese UI copy.
+    public static let rawEnumTokens: [String] = [
+        "TEMPORARY_LOAN",
+        "LOAN_HOME_ENTRY",
+        "PENDING_HANDOFF",
+        "HANDOFF_PENDING",
+        "MISMATCH_PENDING",
+        "DISPUTE_OPEN",
+        "MAINTENANCE_MODE",
+        "AUTH_LOGIN_MODE_MISMATCH",
+        "ACCOUNT_NOT_AVAILABLE",
+        "CARE_CYCLE_NOT_FOUND",
+        "LOAN_TARGET_NOT_FOUND",
+        "CRM_VALIDATION_ERROR",
+        "CSRF_ORIGIN_MISMATCH",
+        "DISALLOWED_AUTHORITY_HEADER",
+        "WORKER_CLOSED_EPISODE_OVERLAP",
+        "CRM_ADS_LOCKED",
+        "UNCONFIRMED"
+    ]
+
+    /// Developer placeholder markers that must never appear in shipped UI copy.
+    public static let placeholderTokens: [String] = [
+        "TODO",
+        "FIXME",
+        "Coming soon",
+        "Lorem ipsum",
+        "undefined",
+        "NaN"
+    ]
+
+    /// Legacy partner login switcher labels removed after Partner/CTV portal closure.
+    public static let deprecatedPartnerLoginLabels: [String] = [
+        "Đăng nhập Đối tác",
+        "Đăng nhập Vendor",
+        "Cổng Đối tác (Vendor / CTV)"
+    ]
+
+    public static let all: [String] = rawEnumTokens + placeholderTokens + deprecatedPartnerLoginLabels
+
+    public static func violations(in text: String) -> [String] {
+        var hits: [String] = []
+        for token in rawEnumTokens + placeholderTokens {
+            if text.contains(token) {
+                hits.append(token)
+            }
+        }
+        for label in deprecatedPartnerLoginLabels {
+            if text.localizedCaseInsensitiveContains(label) {
+                hits.append(label)
+            }
+        }
+        return hits
     }
 }

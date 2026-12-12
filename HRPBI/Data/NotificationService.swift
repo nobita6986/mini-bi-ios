@@ -263,24 +263,59 @@ public final class MiniBiRepository {
         }
     }
 
-    // MARK: - Saved Login Accounts in iOS Keychain
+    // MARK: - Saved Login Accounts in iOS Keychain (HRP Internal Only — Auth Partner Closure)
+
+    private static func isRawPartnerAccountDict(_ dict: [String: Any]) -> Bool {
+        for key in ["accountType", "account_type", "accountKind", "account_kind"] {
+            if let raw = dict[key] as? String,
+               raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "partner" {
+                return true
+            }
+        }
+        if let role = dict["role"] as? String,
+           SavedLoginAccount.inferLegacyAccountKind(role: role) == .partner {
+            return true
+        }
+        return false
+    }
 
     private func loadRawSavedLoginAccounts(forKey key: String) -> [SavedLoginAccount] {
-        guard let data = keychain.getData(forKey: key),
-              let decoded = try? JSONDecoder().decode([SavedLoginAccount].self, from: data) else {
+        guard let data = keychain.getData(forKey: key) else {
             return []
         }
-        return decoded
+        let sanitizedData: Data
+        if let rawArray = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+            let nonPartnerRaw = rawArray.filter { !Self.isRawPartnerAccountDict($0) }
+            if nonPartnerRaw.count != rawArray.count,
+               let encoded = try? JSONSerialization.data(withJSONObject: nonPartnerRaw) {
+                sanitizedData = encoded
+            } else {
+                sanitizedData = data
+            }
+        } else {
+            sanitizedData = data
+        }
+        guard let decoded = try? JSONDecoder().decode([SavedLoginAccount].self, from: sanitizedData) else {
+            return []
+        }
+        return decoded.filter {
+            $0.accountKind != .partner && SavedLoginAccount.inferLegacyAccountKind(role: $0.role) != .partner
+        }
     }
 
     private func deduplicateAndCapSavedAccounts(
         _ accounts: [SavedLoginAccount],
         enforcingKind accountKind: SavedLoginAccountKind
     ) -> [SavedLoginAccount] {
+        guard accountKind != .partner else { return [] }
         var seenIdentifiers = Set<String>()
         var normalized: [SavedLoginAccount] = []
         let sorted = accounts.sorted { $0.updatedAtEpochMs > $1.updatedAtEpochMs }
         for item in sorted {
+            guard item.accountKind != .partner,
+                  SavedLoginAccount.inferLegacyAccountKind(role: item.role) != .partner else {
+                continue
+            }
             let trimmedId = item.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
             let loweredId = trimmedId.lowercased()
             guard !loweredId.isEmpty, !seenIdentifiers.contains(loweredId) else { continue }
@@ -292,7 +327,7 @@ public final class MiniBiRepository {
                     displayName: item.displayName,
                     role: item.role,
                     updatedAtEpochMs: item.updatedAtEpochMs,
-                    accountKind: accountKind,
+                    accountKind: .hrp,
                     hasExplicitAccountKind: item.hasExplicitAccountKind
                 )
             )
@@ -303,67 +338,38 @@ public final class MiniBiRepository {
         return normalized
     }
 
-    private func migrateLegacyPartnerAccountsIfNeeded() {
-        let rawHrp = loadRawSavedLoginAccounts(forKey: Self.keySavedLoginAccounts)
-        let partnerInHrpBucket = rawHrp.filter { $0.accountKind == .partner }
-        guard !partnerInHrpBucket.isEmpty else { return }
+    /// BREAKING #1 (Auth Partner Closure): Purges any legacy Partner/Vendor/CTV saved accounts from Keychain.
+    private func purgeLegacyPartnerAccountsIfNeeded() {
+        keychain.remove(forKey: Self.keySavedPartnerLoginAccounts)
+
+        guard let data = keychain.getData(forKey: Self.keySavedLoginAccounts) else { return }
+        var hadPartnerEntries = false
+        if let rawArray = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+            hadPartnerEntries = rawArray.contains { Self.isRawPartnerAccountDict($0) }
+        }
+        if !hadPartnerEntries,
+           let rawDecoded = try? JSONDecoder().decode([SavedLoginAccount].self, from: data) {
+            hadPartnerEntries = rawDecoded.contains {
+                $0.accountKind == .partner || SavedLoginAccount.inferLegacyAccountKind(role: $0.role) == .partner
+            }
+        }
+        guard hadPartnerEntries else { return }
 
         let remainingHrp = deduplicateAndCapSavedAccounts(
-            rawHrp.filter { $0.accountKind == .hrp },
+            loadRawSavedLoginAccounts(forKey: Self.keySavedLoginAccounts),
             enforcingKind: .hrp
         )
-        let promotedPartnerEntries = partnerInHrpBucket.map { item in
-            SavedLoginAccount(
-                identifier: item.identifier,
-                password: item.password,
-                displayName: item.displayName,
-                role: item.role,
-                updatedAtEpochMs: item.updatedAtEpochMs,
-                accountKind: .partner,
-                hasExplicitAccountKind: true
-            )
-        }
-        let existingPartner = loadRawSavedLoginAccounts(forKey: Self.keySavedPartnerLoginAccounts)
-        let mergedPartner = deduplicateAndCapSavedAccounts(
-            existingPartner + promotedPartnerEntries,
-            enforcingKind: .partner
-        )
-
-        if let partnerData = try? JSONEncoder().encode(mergedPartner) {
-            keychain.setData(partnerData, forKey: Self.keySavedPartnerLoginAccounts)
-        }
         if let hrpData = try? JSONEncoder().encode(remainingHrp) {
             keychain.setData(hrpData, forKey: Self.keySavedLoginAccounts)
         }
     }
 
-    private func stripUntaggedLegacyDuplicateFromHrpBucket(identifierLowercased: String) {
-        guard let data = keychain.getData(forKey: Self.keySavedLoginAccounts),
-              let rawArray = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return
-        }
-        var didRemove = false
-        let filteredRaw = rawArray.filter { item in
-            let hasExplicitAccountKind = item["accountKind"] != nil && !(item["accountKind"] is NSNull)
-            if !hasExplicitAccountKind,
-               let rawId = (item["identifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-               rawId == identifierLowercased {
-                didRemove = true
-                return false
-            }
-            return true
-        }
-        guard didRemove,
-              let updatedData = try? JSONSerialization.data(withJSONObject: filteredRaw) else {
-            return
-        }
-        keychain.setData(updatedData, forKey: Self.keySavedLoginAccounts)
-    }
-
     public func getSavedLoginAccounts(accountKind: SavedLoginAccountKind = .hrp) -> [SavedLoginAccount] {
-        migrateLegacyPartnerAccountsIfNeeded()
-        let raw = loadRawSavedLoginAccounts(forKey: Self.savedAccountsKeychainKey(for: accountKind))
-        return deduplicateAndCapSavedAccounts(raw, enforcingKind: accountKind)
+        purgeLegacyPartnerAccountsIfNeeded()
+        // BREAKING #1 (Auth Partner Closure): Partner saved accounts are closed; never return them.
+        guard accountKind != .partner else { return [] }
+        let raw = loadRawSavedLoginAccounts(forKey: Self.savedAccountsKeychainKey(for: .hrp))
+        return deduplicateAndCapSavedAccounts(raw, enforcingKind: .hrp)
     }
 
     public func saveLoginAccount(
@@ -373,15 +379,18 @@ public final class MiniBiRepository {
         role: String = "",
         accountKind: SavedLoginAccountKind = .hrp
     ) {
+        // BREAKING #1 (Auth Partner Closure): Refuse saving any Partner/Vendor/CTV accounts.
+        guard accountKind != .partner,
+              SavedLoginAccount.inferLegacyAccountKind(role: role) != .partner else {
+            keychain.remove(forKey: Self.keySavedPartnerLoginAccounts)
+            return
+        }
         let trimmedId = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedId.isEmpty && !password.isEmpty else { return }
 
-        migrateLegacyPartnerAccountsIfNeeded()
-        if accountKind == .partner {
-            stripUntaggedLegacyDuplicateFromHrpBucket(identifierLowercased: trimmedId.lowercased())
-        }
+        purgeLegacyPartnerAccountsIfNeeded()
 
-        let targetKey = Self.savedAccountsKeychainKey(for: accountKind)
+        let targetKey = Self.savedAccountsKeychainKey(for: .hrp)
         var current = loadRawSavedLoginAccounts(forKey: targetKey).filter {
             $0.identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedId.lowercased()
         }
@@ -391,23 +400,24 @@ public final class MiniBiRepository {
             displayName: displayName.isEmpty ? trimmedId : displayName,
             role: role,
             updatedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
-            accountKind: accountKind
+            accountKind: .hrp
         )
         current.insert(entry, at: 0)
-        let normalized = deduplicateAndCapSavedAccounts(current, enforcingKind: accountKind)
+        let normalized = deduplicateAndCapSavedAccounts(current, enforcingKind: .hrp)
         if let data = try? JSONEncoder().encode(normalized) {
             keychain.setData(data, forKey: targetKey)
         }
     }
 
     public func removeSavedLoginAccount(identifier: String, accountKind: SavedLoginAccountKind = .hrp) {
-        migrateLegacyPartnerAccountsIfNeeded()
+        purgeLegacyPartnerAccountsIfNeeded()
+        guard accountKind != .partner else { return }
         let trimmedId = identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let targetKey = Self.savedAccountsKeychainKey(for: accountKind)
+        let targetKey = Self.savedAccountsKeychainKey(for: .hrp)
         let filtered = loadRawSavedLoginAccounts(forKey: targetKey).filter {
             $0.identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedId
         }
-        let normalized = deduplicateAndCapSavedAccounts(filtered, enforcingKind: accountKind)
+        let normalized = deduplicateAndCapSavedAccounts(filtered, enforcingKind: .hrp)
         if let data = try? JSONEncoder().encode(normalized) {
             keychain.setData(data, forKey: targetKey)
         }
@@ -438,15 +448,14 @@ public final class MiniBiRepository {
 
     public func login(identifier: String, password: String, loginMode: String? = nil) async -> MiniBiApiResult<MiniBiUser> {
         let trimmedId = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Strictly send only "email" and "password" (2 keys) per backend `projectCredentials` contract
-        // For partner accounts, additionally send "login_mode": "partner"
-        var body: [String: Any] = [
+        // BREAKING #1 (Auth Partner Closure — BI 5afc75b1):
+        // BI host strictly supports internal HRP staff only; ALWAYS send `"login_mode": "hrp"`.
+        _ = loginMode
+        let body: [String: Any] = [
             "email": trimmedId,
-            "password": password
+            "password": password,
+            "login_mode": "hrp"
         ]
-        if let mode = loginMode {
-            body["login_mode"] = mode
-        }
 
         let response = await httpClient.request(
             method: "POST",
@@ -863,6 +872,15 @@ public final class MiniBiRepository {
         changes: [String: String],
         reason: String
     ) async -> MiniBiApiResult<Bool> {
+        if let rawPhone = changes["phone"] ?? changes["phone_number"] ?? changes["sdt"],
+           rawPhone.contains("*") {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                    ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên.",
+                httpStatus: 400,
+                errorCode: "WORKER_PHONE_INVALID"
+            )
+        }
         let encoded = maNld.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? maNld
         let body: [String: Any] = [
             "changes": changes,
@@ -887,6 +905,15 @@ public final class MiniBiRepository {
         maNld: String,
         updates: [String: String]
     ) async -> MiniBiApiResult<WorkerItem> {
+        if let rawPhone = updates["phone"] ?? updates["phone_number"] ?? updates["sdt"],
+           rawPhone.contains("*") {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                    ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên.",
+                httpStatus: 400,
+                errorCode: "WORKER_PHONE_INVALID"
+            )
+        }
         let encoded = maNld.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? maNld
         let response = await httpClient.request(
             method: "POST",
@@ -1217,6 +1244,20 @@ public final class MiniBiRepository {
         return ""
     }
 
+    private static func parseOptionalBool(_ dict: [String: Any], _ keys: String...) -> Bool? {
+        for key in keys {
+            guard let raw = dict[key], !(raw is NSNull) else { continue }
+            if let b = raw as? Bool { return b }
+            if let n = raw as? NSNumber { return n.boolValue }
+            if let s = raw as? String {
+                let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["true", "1", "yes"].contains(lower) { return true }
+                if ["false", "0", "no"].contains(lower) { return false }
+            }
+        }
+        return nil
+    }
+
     public static func parseWorkerItem(_ obj: [String: Any]) -> WorkerItem {
         let empStatusDict = obj["employment_status"] as? [String: Any]
         let employmentStatusRaw = (empStatusDict?.optString("status", "code") ?? obj.optString("employment_status", "employment_status_code", "employmentStatusCode", "trang_thai", "status")).uppercased()
@@ -1372,6 +1413,20 @@ public final class MiniBiRepository {
             return nil
         }()
 
+        let phoneFieldObj = workerDetailsObj?["phone"] as? [String: Any]
+        let rawPhoneMaskedFlag = obj.optBool("phone_masked", "phoneMasked", defaultValue: false)
+            || (workerDetailsObj?.optBool("phone_masked", "phoneMasked", defaultValue: false) ?? false)
+            || (phoneFieldObj?.optBool("phone_masked", "masked", defaultValue: false) ?? false)
+        let phoneMasked = HrpMaskedPhone.isMasked(phone, phoneMaskedFlag: rawPhoneMaskedFlag)
+
+        let assignmentKind = obj.optNullableString("assignment_kind")
+        let loanHomeEntryId = obj.optNullableString("loan_home_entry_id")
+        let loanHomeProjectName = obj.optNullableString("loan_home_project_name")
+        let countsForRecruitmentKpi = Self.parseOptionalBool(obj, "counts_for_recruitment_kpi")
+        let activeLoanOutProjectName = obj.optNullableString("active_loan_out_project_name")
+        let pendingLoanTargetEntryId = obj.optNullableString("pending_loan_target_entry_id")
+        let pendingLoanTargetProjectName = obj.optNullableString("pending_loan_target_project_name")
+
         return WorkerItem(
             entryId: explicitEntryId,
             maNld: entryId,
@@ -1422,7 +1477,15 @@ public final class MiniBiRepository {
             intakeConfirmationStatus: obj.optNullableString("intake_confirmation_status"),
             intakeConfirmedAt: obj.optNullableString("intake_confirmed_at"),
             transferSourceEntryId: obj.optNullableString("transfer_source_entry_id"),
-            inheritedFromEntryId: obj.optNullableString("inherited_from_entry_id")
+            inheritedFromEntryId: obj.optNullableString("inherited_from_entry_id"),
+            phoneMasked: phoneMasked,
+            assignmentKind: assignmentKind,
+            loanHomeEntryId: loanHomeEntryId,
+            loanHomeProjectName: loanHomeProjectName,
+            countsForRecruitmentKpi: countsForRecruitmentKpi,
+            activeLoanOutProjectName: activeLoanOutProjectName,
+            pendingLoanTargetEntryId: pendingLoanTargetEntryId,
+            pendingLoanTargetProjectName: pendingLoanTargetProjectName
         )
     }
 }

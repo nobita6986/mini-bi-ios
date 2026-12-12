@@ -468,6 +468,167 @@ struct NewWorkerDraftRowCard: View {
                     .font(.caption.weight(.bold))
                     .foregroundColor(theme.primary)
 
+                // PR #101 Temporary Loan ("Tăng cường tạm thời") choice when worker has eligible home candidates
+                if !isLegacyMode,
+                   draft.lookupStatus == .existing,
+                   let loanCandidates = draft.lookupProfile?.loanHomeCandidates,
+                   !loanCandidates.isEmpty {
+                    let isLoanSelected = draft.isTemporaryLoan
+                    let selectedCandidate = loanCandidates.first(where: { $0.entryId == draft.loanHomeEntryId })
+                        ?? (loanCandidates.count == 1 ? loanCandidates.first : nil)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Hình thức phân công")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+
+                        HStack(spacing: 4) {
+                            Button {
+                                HapticsManager.selection()
+                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
+                                    row.assignmentKind = "STANDARD"
+                                    row.loanHomeEntryId = nil
+                                }
+                            } label: {
+                                Text("Chuyển dự án chính thức")
+                                    .font(.caption.weight(!isLoanSelected ? .bold : .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 6)
+                                    .background(!isLoanSelected ? Color.white : Color.clear)
+                                    .foregroundColor(!isLoanSelected ? Color(hex: 0xEA580C) : SemanticColors.textSecondary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .shadow(color: !isLoanSelected ? Color.black.opacity(0.05) : Color.clear, radius: 2, x: 0, y: 1)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("direct_entry_assignment_standard_\(draft.rowId)")
+
+                            Button {
+                                HapticsManager.selection()
+                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
+                                    row.assignmentKind = "TEMPORARY_LOAN"
+                                    if row.loanHomeEntryId == nil
+                                        || !loanCandidates.contains(where: { $0.entryId == row.loanHomeEntryId }) {
+                                        row.loanHomeEntryId = loanCandidates.first?.entryId
+                                    }
+                                    if row.trangThai != "Đang làm" {
+                                        row.trangThai = "Đang làm"
+                                    }
+                                }
+                            } label: {
+                                Text("Tăng cường tạm thời")
+                                    .font(.caption.weight(isLoanSelected ? .bold : .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 6)
+                                    .background(isLoanSelected ? Color.white : Color.clear)
+                                    .foregroundColor(isLoanSelected ? Color(hex: 0xEA580C) : SemanticColors.textSecondary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .shadow(color: isLoanSelected ? Color.black.opacity(0.05) : Color.clear, radius: 2, x: 0, y: 1)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("direct_entry_assignment_loan_\(draft.rowId)")
+                        }
+                        .padding(3)
+                        .background(SemanticColors.switcherTrackBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        if isLoanSelected {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Dự án gốc đang làm việc *")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textSecondary)
+
+                                Menu {
+                                    ForEach(loanCandidates) { candidate in
+                                        let startDisp = HrpDateFormatting.isoToDisplay(candidate.firstWorkDate)
+                                        let labelParts = [
+                                            candidate.projectName.isEmpty ? "Dự án gốc" : candidate.projectName,
+                                            candidate.employeeCode.isEmpty ? nil : candidate.employeeCode,
+                                            startDisp.isEmpty ? nil : "Vào: \(startDisp)"
+                                        ].compactMap { $0 }
+                                        Button {
+                                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
+                                                row.loanHomeEntryId = candidate.entryId
+                                            }
+                                        } label: {
+                                            HStack {
+                                                Text(labelParts.joined(separator: " · "))
+                                                if candidate.entryId == selectedCandidate?.entryId {
+                                                    Image(systemName: "checkmark")
+                                                }
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if let cand = selectedCandidate {
+                                            let startDisp = HrpDateFormatting.isoToDisplay(cand.firstWorkDate)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(cand.projectName.isEmpty ? "Dự án gốc" : cand.projectName)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundColor(SemanticColors.textPrimary)
+                                                    .lineLimit(1)
+                                                let meta = [
+                                                    cand.employeeCode.isEmpty ? nil : cand.employeeCode,
+                                                    startDisp.isEmpty ? nil : "Vào: \(startDisp)"
+                                                ].compactMap { $0 }.joined(separator: " · ")
+                                                if !meta.isEmpty {
+                                                    Text(meta)
+                                                        .font(.caption2.monospacedDigit())
+                                                        .foregroundColor(SemanticColors.textSecondary)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                        } else {
+                                            Text("— Chọn dự án gốc đang làm việc —")
+                                                .font(.caption)
+                                                .foregroundColor(SemanticColors.textMuted)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.down")
+                                            .font(.caption2)
+                                            .foregroundColor(SemanticColors.textMuted)
+                                    }
+                                    .padding(10)
+                                    .background(SemanticColors.chipIdleBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .accessibilityIdentifier("direct_entry_loan_home_picker_\(draft.rowId)")
+                            }
+                            .task(id: "\(draft.rowId)|\(loanCandidates.map(\.entryId).joined(separator: ","))") {
+                                if loanCandidates.count == 1,
+                                   let only = loanCandidates.first,
+                                   draft.loanHomeEntryId != only.entryId {
+                                    viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
+                                        row.loanHomeEntryId = only.entryId
+                                    }
+                                }
+                            }
+
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "info.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.chipSelectedText)
+                                Text("Chỉ áp dụng nhân sự nội bộ HRP đang làm việc · Không tính trùng KPI 30 ngày")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(SemanticColors.chipSelectedText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.chipSelectedBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 // 1. Dự án *
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Dự án *")
@@ -1244,7 +1405,15 @@ struct NewWorkerDraftRowCard: View {
             let displayCccd = profile?.nationalId ?? profile?.nationalIdMasked ?? draft.soCccd
             let displayDob = HrpDateFormatting.isoToDisplay(profile?.dateOfBirth ?? draft.ngaySinh)
             let displayGender = MiniBiViewModel.workerIdentityGenderToUi(profile?.gender ?? draft.gioiTinh)
-            let displayPhone = profile?.phone ?? draft.sdt
+            let rawPhone = profile?.phone ?? (draft.phoneMasked ? draft.maskedPhoneDisplay : draft.sdt)
+            let isPhoneMasked = HrpMaskedPhone.isMasked(
+                rawPhone,
+                phoneMaskedFlag: (profile?.phoneMasked == true) || draft.phoneMasked
+            )
+            let trimmedRawPhone = (rawPhone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayPhone = trimmedRawPhone.isEmpty
+                ? ""
+                : HrpMaskedPhone.readOnlyDisplay(trimmedRawPhone, phoneMaskedFlag: isPhoneMasked)
             let displayAddress = profile?.address ?? draft.queQuan
             let displayIssued = HrpDateFormatting.isoToDisplay(profile?.nationalIdIssuedAt ?? draft.ngayCap)
             let displayPlace = profile?.nationalIdIssuedPlace ?? draft.noiCapCccd
@@ -1485,6 +1654,11 @@ struct IntakeWorkerProfileEditSheet: View {
         let displayCccd = profile?.nationalId ?? profile?.nationalIdMasked ?? liveDraft.soCccd
         let displayCode = profile?.workerCode ?? liveDraft.workerCode ?? ""
         let displayVersion = liveDraft.profileVersion ?? profile?.version ?? 1
+        let originalPhone = profile?.phone ?? (liveDraft.phoneMasked ? liveDraft.maskedPhoneDisplay : liveDraft.sdt)
+        let isOriginalPhoneMasked = HrpMaskedPhone.isMasked(
+            originalPhone,
+            phoneMaskedFlag: (profile?.phoneMasked == true) || liveDraft.phoneMasked
+        )
 
         NavigationStack {
             ScrollView {
@@ -1567,7 +1741,21 @@ struct IntakeWorkerProfileEditSheet: View {
                     }
 
                     intakeField("Ngày sinh (dd/MM/yyyy)", text: $input.dateOfBirth, placeholder: "VD: 15/08/1995")
-                    intakeField("Số điện thoại", text: $input.phone, placeholder: "09...", keyboard: .phonePad)
+                    VStack(alignment: .leading, spacing: 4) {
+                        intakeField(
+                            "Số điện thoại",
+                            text: $input.phone,
+                            placeholder: isOriginalPhoneMasked
+                                ? HrpMaskedPhone.placeholder(maskedPhone: originalPhone)
+                                : "09...",
+                            keyboard: .phonePad
+                        )
+                        if isOriginalPhoneMasked {
+                            Text(HrpMaskedPhone.keepUnchangedHint)
+                                .font(.caption2)
+                                .foregroundColor(SemanticColors.textSecondary)
+                        }
+                    }
                     intakeField("Địa chỉ / Quê quán", text: $input.address)
                     intakeField("Ngày cấp CCCD (dd/MM/yyyy)", text: $input.nationalIdIssuedAt, placeholder: "VD: 20/10/2021")
                     intakeField("Nơi cấp CCCD", text: $input.nationalIdIssuedPlace)
@@ -1609,11 +1797,16 @@ struct IntakeWorkerProfileEditSheet: View {
             .onAppear {
                 guard !hasInitializedForm else { return }
                 hasInitializedForm = true
+                let rawBaselinePhone = profile?.phone ?? (liveDraft.phoneMasked ? liveDraft.maskedPhoneDisplay : liveDraft.sdt)
+                let maskedBaseline = HrpMaskedPhone.isMasked(
+                    rawBaselinePhone,
+                    phoneMaskedFlag: (profile?.phoneMasked == true) || liveDraft.phoneMasked
+                )
                 input = WorkerProfilePersonalEditInput(
                     displayName: profile?.displayName ?? liveDraft.hoTen,
                     dateOfBirth: HrpDateFormatting.isoToDisplay(profile?.dateOfBirth ?? liveDraft.ngaySinh),
                     gender: MiniBiViewModel.workerIdentityGenderToUi(profile?.gender ?? liveDraft.gioiTinh),
-                    phone: profile?.phone ?? liveDraft.sdt,
+                    phone: maskedBaseline ? "" : (rawBaselinePhone ?? ""),
                     address: profile?.address ?? liveDraft.queQuan,
                     nationalIdIssuedAt: HrpDateFormatting.isoToDisplay(profile?.nationalIdIssuedAt ?? liveDraft.ngayCap),
                     nationalIdIssuedPlace: profile?.nationalIdIssuedPlace ?? liveDraft.noiCapCccd
@@ -2122,10 +2315,18 @@ public struct AuthenticatedRemoteImageView: View {
 
 // MARK: - Workers Management Screen ("Nhân sự")
 
+private struct WorkerScopeTabItem: Identifiable, Hashable {
+    let key: String
+    let label: String
+    var id: String { key }
+}
+
 public struct WorkersScreen: View {
     @ObservedObject var viewModel: MiniBiViewModel
-    @Namespace private var workerScopeNamespace
     @State private var exportedShareUrl: URL?
+    @State private var showFilterSheet: Bool = false
+    @State private var workerRecruiterFilterId: String = ""
+    @State private var workerRecruiterFilterLabel: String = ""
 
     public init(viewModel: MiniBiViewModel) {
         self.viewModel = viewModel
@@ -2143,46 +2344,39 @@ public struct WorkersScreen: View {
         }
     }
 
-    @ViewBuilder
-    private func workerScopePillButton(
-        tab: (key: String, label: String),
-        selected: Bool,
-        expandEqually: Bool,
-        theme: MiniBiThemePalette
-    ) -> some View {
-        Button {
-            KeyboardDismissal.dismiss()
-            if !selected {
-                HapticsManager.selection()
-            }
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
-                viewModel.selectWorkerScope(tab.key)
-            }
-        } label: {
-            Text(tab.label)
-                .font(.caption.weight(selected ? .bold : .semibold))
-                .lineLimit(1)
-                .padding(.horizontal, expandEqually ? 6 : 12)
-                .frame(maxWidth: expandEqually ? .infinity : nil, maxHeight: .infinity)
-                .background {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.white)
-                            .shadow(color: Color.black.opacity(0.06), radius: 2, x: 0, y: 1)
-                            .matchedGeometryEffect(id: "worker_scope_pill", in: workerScopeNamespace)
-                    } else {
-                        Color.clear
-                    }
-                }
-                .foregroundColor(selected ? theme.primary : SemanticColors.textSecondary)
-                .contentShape(Rectangle())
+    private var activeFilterCount: Int {
+        var count = 0
+        if viewModel.workerSourceFilter != .all { count += 1 }
+        if !viewModel.workerStatusFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
+        if !viewModel.workerProjectFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
+        if !workerRecruiterFilterId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
+        return count
+    }
+
+    private var filteredWorkers: [WorkerItem] {
+        let recFilter = workerRecruiterFilterId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recLabelFilter = workerRecruiterFilterLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !recFilter.isEmpty || !recLabelFilter.isEmpty else {
+            return viewModel.workers
         }
-        .buttonStyle(.plain)
+        return viewModel.workers.filter { worker in
+            if !recFilter.isEmpty && worker.recruiterId.caseInsensitiveCompare(recFilter) == .orderedSame {
+                return true
+            }
+            if !recLabelFilter.isEmpty
+                && worker.nguoiTuyen.trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveContains(recLabelFilter) {
+                return true
+            }
+            return false
+        }
     }
 
     public var body: some View {
         let theme = viewModel.selectedTheme
         let visibleTabs = viewModel.visibleWorkerTabs
+        let scopeItems = visibleTabs.map { WorkerScopeTabItem(key: $0.key, label: $0.label) }
+        let displayedWorkers = filteredWorkers
+        let handoffsActionableCount = viewModel.crmHandoffs?.actionableTotalCount ?? 0
 
         Group {
             if visibleTabs.isEmpty {
@@ -2252,183 +2446,172 @@ public struct WorkersScreen: View {
             } else if viewModel.salaryAdvanceSheetOpen {
                 SalaryAdvanceWorkspaceView(viewModel: viewModel)
             } else {
-                VStack(spacing: 0) {
-                    // Compact Segmented / Pill Strip (35pt height, #F1F5F9 tray, #FFFFFF selected pill)
-                    Group {
-                        if visibleTabs.count <= 3 {
-                            HStack(spacing: 3) {
-                                ForEach(visibleTabs, id: \.key) { tab in
-                                    workerScopePillButton(
-                                        tab: tab,
-                                        selected: viewModel.selectedWorkerScope == tab.key,
-                                        expandEqually: true,
-                                        theme: theme
-                                    )
+                ZStack(alignment: .bottomTrailing) {
+                    VStack(spacing: 0) {
+                        // Row 1: Visual Calm Underline Scope Tabs
+                        if let firstScope = scopeItems.first {
+                            let scopeBinding = Binding<WorkerScopeTabItem>(
+                                get: {
+                                    scopeItems.first(where: { $0.key == viewModel.selectedWorkerScope }) ?? firstScope
+                                },
+                                set: { next in
+                                    KeyboardDismissal.dismiss()
+                                    viewModel.selectWorkerScope(next.key)
                                 }
-                            }
-                            .padding(3)
-                        } else {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 3) {
-                                    ForEach(visibleTabs, id: \.key) { tab in
-                                        workerScopePillButton(
-                                            tab: tab,
-                                            selected: viewModel.selectedWorkerScope == tab.key,
-                                            expandEqually: false,
-                                            theme: theme
-                                        )
-                                    }
-                                }
-                                .padding(3)
-                            }
+                            )
+                            HrpUnderlineTabs(
+                                items: scopeItems,
+                                selection: scopeBinding,
+                                title: { $0.label },
+                                accentColor: Color(hex: 0xEA580C),
+                                scrollable: scopeItems.count > 3,
+                                accessibilityIdPrefix: "worker_scope_tab"
+                            )
                         }
-                    }
-                    .frame(height: 35)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(hex: 0xF1F5F9))
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                    .padding(.bottom, 8)
-                    .background(Color.white)
 
-                    // Compact 38pt Action Row: Secondary Tinted/Outlined Pill ("Ứng lương") + Primary Solid Pill ("Cấp mới")
-                    if viewModel.canShowPmSalaryAdvanceButton || viewModel.canAccessNewWorkerEntry {
+                        // Row 2: Single Tonal Search Bar (#F1F3F7) with Integrated Filter Button + Compact Secondary "Ứng lương"
                         HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundColor(SemanticColors.textMuted)
+
+                                TextField("Tìm tên, mã NLĐ, CCCD, SĐT...", text: $viewModel.workerSearchQuery)
+                                    .submitLabel(.search)
+                                    .font(.subheadline)
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                    .onSubmit {
+                                        KeyboardDismissal.dismiss()
+                                        Task { await viewModel.loadWorkers(resetPage: true) }
+                                    }
+
+                                if !viewModel.workerSearchQuery.isEmpty {
+                                    Button {
+                                        viewModel.workerSearchQuery = ""
+                                        Task { await viewModel.loadWorkers(resetPage: true) }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 14))
+                                            .foregroundColor(SemanticColors.textMuted)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Xóa từ khóa tìm kiếm")
+                                }
+
+                                Rectangle()
+                                    .fill(SemanticColors.cardHairline)
+                                    .frame(width: 1, height: 18)
+
+                                Button {
+                                    HapticsManager.selection()
+                                    KeyboardDismissal.dismiss()
+                                    showFilterSheet = true
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "slider.horizontal.3")
+                                            .font(.system(size: 12, weight: .semibold))
+                                        Text("Bộ lọc")
+                                            .font(.caption.weight(.semibold))
+                                            .lineLimit(1)
+                                        if activeFilterCount > 0 {
+                                            Text("\(activeFilterCount)")
+                                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1.5)
+                                                .background(Color(hex: 0xEA580C))
+                                                .foregroundColor(.white)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                    .foregroundColor(activeFilterCount > 0 ? Color(hex: 0xEA580C) : SemanticColors.textPrimary)
+                                    .padding(.leading, 2)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("workers_filter_sheet_button")
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 40)
+                            .background(Color(hex: 0xF1F3F7))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
                             if viewModel.canShowPmSalaryAdvanceButton {
                                 Button {
                                     HapticsManager.selection()
                                     KeyboardDismissal.dismiss()
                                     Task { await viewModel.openSalaryAdvanceSheet() }
                                 } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "banknote.fill")
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "banknote")
                                             .font(.system(size: 13, weight: .semibold))
                                         Text("Ứng lương")
-                                            .font(.subheadline.weight(.semibold))
+                                            .font(.caption.weight(.semibold))
                                             .lineLimit(1)
                                         if viewModel.salaryAdvancePmBadgeCount > 0 {
                                             Text("\(viewModel.salaryAdvancePmBadgeCount)")
-                                                .font(.caption2.weight(.bold))
-                                                .monospacedDigit()
-                                                .contentTransition(.numericText())
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(theme.primary)
+                                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1.5)
+                                                .background(Color(hex: 0xEA580C))
                                                 .foregroundColor(.white)
                                                 .clipShape(Capsule())
                                         }
                                     }
-                                    .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
-                                    .background(theme.primaryLight)
-                                    .foregroundColor(theme.primary)
-                                    .clipShape(Capsule())
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 40)
+                                    .background(SemanticColors.chipSelectedBg)
+                                    .foregroundColor(SemanticColors.chipSelectedText)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                     .overlay(
-                                        Capsule()
-                                            .stroke(theme.primary.opacity(0.28), lineWidth: 1)
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(SemanticColors.chipSelectedBorder, lineWidth: 1)
                                     )
                                 }
                                 .buttonStyle(HrpPressableButtonStyle())
                                 .accessibilityIdentifier("salary_advance_open_button")
                             }
-
-                            if viewModel.canAccessNewWorkerEntry {
-                                Button {
-                                    HapticsManager.selection()
-                                    KeyboardDismissal.dismiss()
-                                    viewModel.navigateTo(.newEntry)
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "person.badge.plus")
-                                            .font(.system(size: 13, weight: .bold))
-                                        Text("Cấp mới")
-                                            .font(.subheadline.weight(.bold))
-                                            .lineLimit(1)
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
-                                    .background(theme.primary)
-                                    .foregroundColor(.white)
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(HrpPressableButtonStyle())
-                                .accessibilityIdentifier("go_to_new_entry_from_workers")
-                            }
                         }
                         .padding(.horizontal, 14)
-                        .padding(.bottom, 8)
+                        .padding(.vertical, 8)
                         .background(Color.white)
-                    }
 
-                    // Search & Export Bar
-                        HStack(spacing: 8) {
-                            HStack {
-                                Image(systemName: "magnifyingglass")
-                                    .foregroundColor(SemanticColors.textMuted)
-                                TextField("Tìm họ tên, mã NLĐ, CCCD, SĐT...", text: $viewModel.workerSearchQuery)
-                                    .submitLabel(.search)
-                                    .font(.caption)
-                                    .foregroundColor(SemanticColors.textPrimary)
-                                    .onSubmit {
+                        Rectangle()
+                            .fill(SemanticColors.cardHairline)
+                            .frame(height: 0.5)
+
+                        // Workers List
+                        ScrollView {
+                            VStack(spacing: 10) {
+                                // Contextual Quick Pills (QLDA CRM Handoffs + Transfer Notifications / Deep-Link)
+                                if handoffsActionableCount > 0 {
+                                    Button {
+                                        HapticsManager.selection()
                                         KeyboardDismissal.dismiss()
-                                        Task { await viewModel.loadWorkers(resetPage: true) }
-                                    }
-                            }
-                            .padding(9)
-                            .background(SemanticColors.surfaceMuted)
-                            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
-
-                            Button("Tìm") {
-                                HapticsManager.lightImpact()
-                                KeyboardDismissal.dismiss()
-                                Task { await viewModel.loadWorkers(resetPage: true) }
-                            }
-                            .font(.caption.weight(.bold))
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 36)
-                            .background(theme.primary)
-                            .foregroundColor(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
-
-                            if MiniBiUser.canonicalWorkerDirectoryScopes.contains(viewModel.selectedWorkerScope) {
-                                Button {
-                                    HapticsManager.lightImpact()
-                                    Task {
-                                        let safeExportSearch = (!viewModel.isWorkerIdentityLegacyFallback
-                                            && MiniBiViewModel.extractNationalIdSearchDigits(viewModel.workerSearchQuery) != nil)
-                                            ? ""
-                                            : viewModel.workerSearchQuery
-                                        let res = await viewModel.repository.exportWorkersExcel(
-                                            scope: viewModel.selectedWorkerScope,
-                                            search: safeExportSearch,
-                                            project: viewModel.workerProjectFilter
-                                        )
-                                        if case .success(let url, _) = res {
-                                            exportedShareUrl = url
-                                        } else if case .failure(let msg, _, _, _) = res {
-                                            viewModel.showBanner(msg, isError: true)
+                                        viewModel.isCrmHandoffsSheetPresented = true
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "person.2.wave.2.fill")
+                                                .font(.caption.weight(.bold))
+                                            Text("Có \(handoffsActionableCount) bàn giao CRM / tranh chấp cần QLDA xử lý")
+                                                .font(.caption.weight(.semibold))
+                                                .lineLimit(1)
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption2.weight(.bold))
                                         }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .background(SemanticColors.chipSelectedBg)
+                                        .foregroundColor(SemanticColors.chipSelectedText)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .stroke(SemanticColors.chipSelectedBorder, lineWidth: 1)
+                                        )
                                     }
-                                } label: {
-                                    Image(systemName: "square.and.arrow.up")
-                                        .font(.caption.weight(.bold))
-                                        .frame(width: 36, height: 36)
-                                        .background(theme.primaryLight)
-                                        .foregroundColor(theme.primary)
-                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("workers_crm_handoffs_quick_pill")
                                 }
-                                .buttonStyle(HrpPressableButtonStyle())
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 8)
-                        .background(Color.white)
 
-                        // Quick Transfer Notification Pill & Deep-Link Filter / Error Banner
-                        if viewModel.unreadTransferNotificationCount > 0
-                            || viewModel.activeTransferDeepLinkEntryId != nil
-                            || viewModel.transferDeepLinkErrorBanner != nil {
-                            VStack(spacing: 6) {
                                 if viewModel.unreadTransferNotificationCount > 0 {
                                     Button {
                                         HapticsManager.selection()
@@ -2437,7 +2620,7 @@ public struct WorkersScreen: View {
                                         HStack(spacing: 8) {
                                             Image(systemName: "bell.badge.fill")
                                                 .font(.caption.weight(.bold))
-                                            Text("Có \(viewModel.unreadTransferNotificationCount) thông báo điều chuyển nhân sự chưa đọc")
+                                            Text("Có \(viewModel.unreadTransferNotificationCount) thông báo điều chuyển / tăng cường chưa đọc")
                                                 .font(.caption.weight(.semibold))
                                                 .lineLimit(1)
                                             Spacer()
@@ -2445,10 +2628,10 @@ public struct WorkersScreen: View {
                                                 .font(.caption2.weight(.bold))
                                         }
                                         .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
+                                        .padding(.vertical, 9)
                                         .background(SemanticColors.warningBg)
                                         .foregroundColor(SemanticColors.warningText)
-                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityIdentifier("workers_transfer_notification_pill")
@@ -2473,7 +2656,7 @@ public struct WorkersScreen: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .background(SemanticColors.infoBg)
-                                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
 
                                 if let errMsg = viewModel.transferDeepLinkErrorBanner, !errMsg.isEmpty {
@@ -2498,58 +2681,20 @@ public struct WorkersScreen: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .background(SemanticColors.dangerBg)
-                                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 8)
-                            .background(Color.white)
-                        }
 
-                        // Source Filter Chips (`Tất cả` / `HRP trực tiếp` / `CTV` / `Vendor`)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(WorkerDirectorySourceFilter.allCases) { filter in
-                                    let isSelected = viewModel.workerSourceFilter == filter
-                                    Button {
-                                        HapticsManager.selection()
-                                        KeyboardDismissal.dismiss()
-                                        viewModel.selectWorkerSourceFilter(filter)
-                                    } label: {
-                                        Text(filter.displayTitle)
-                                            .font(.caption2.weight(isSelected ? .bold : .semibold))
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                            .background(isSelected ? theme.primary : SemanticColors.surfaceMuted)
-                                            .foregroundColor(isSelected ? .white : SemanticColors.textSecondary)
-                                            .clipShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 10)
-                        }
-                        .background(Color.white)
-
-                        Rectangle()
-                            .fill(SemanticColors.borderSubtle.opacity(0.65))
-                            .frame(height: 0.5)
-
-                        // Workers List
-                        ScrollView {
-                            VStack(spacing: 10) {
-                                if viewModel.isLoadingWorkers && viewModel.workers.isEmpty {
+                                if viewModel.isLoadingWorkers && displayedWorkers.isEmpty {
                                     VStack(spacing: 10) {
                                         ForEach(0..<3, id: \.self) { _ in
                                             HStack(spacing: 10) {
                                                 Circle()
-                                                    .fill(SemanticColors.surfaceMuted)
-                                                    .frame(width: 38, height: 38)
+                                                    .fill(SemanticColors.chipIdleBg)
+                                                    .frame(width: 36, height: 36)
                                                 VStack(alignment: .leading, spacing: 4) {
                                                     Text("Nguyễn Văn A")
                                                         .font(.subheadline.weight(.semibold))
-                                                    Text("Sản xuất Điện tử")
+                                                    Text("NLD-00001 · HRP · Thời vụ")
                                                         .font(.caption)
                                                 }
                                                 Spacer()
@@ -2561,157 +2706,33 @@ public struct WorkersScreen: View {
                                         }
                                     }
                                     .redacted(reason: .placeholder)
-                                } else if viewModel.workers.isEmpty {
-                                    Text("Không tìm thấy hồ sơ người lao động phù hợp.")
-                                        .font(.subheadline)
-                                        .foregroundColor(SemanticColors.textSecondary)
-                                        .padding(.vertical, 32)
+                                } else if displayedWorkers.isEmpty {
+                                    VStack(spacing: 8) {
+                                        Image(systemName: "person.3")
+                                            .font(.system(size: 28))
+                                            .foregroundColor(SemanticColors.textMuted)
+                                        Text("Không tìm thấy hồ sơ người lao động phù hợp.")
+                                            .font(.subheadline)
+                                            .foregroundColor(SemanticColors.textSecondary)
+                                            .multilineTextAlignment(.center)
+                                        if activeFilterCount > 0 {
+                                            Button("Xóa bộ lọc") {
+                                                viewModel.workerSourceFilter = .all
+                                                viewModel.workerStatusFilter = ""
+                                                viewModel.workerProjectFilter = ""
+                                                workerRecruiterFilterId = ""
+                                                workerRecruiterFilterLabel = ""
+                                                Task { await viewModel.loadWorkers(resetPage: true) }
+                                            }
+                                            .font(.caption.weight(.bold))
+                                            .foregroundColor(Color(hex: 0xEA580C))
+                                        }
+                                    }
+                                    .padding(.vertical, 36)
                                 } else {
                                     LazyVStack(spacing: 10) {
-                                        ForEach(viewModel.workers) { worker in
-                                            let trimmedProject = worker.duAn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                            let fallbackParts = [worker.sdt, worker.nguoiTuyen]
-                                                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                                                .filter { !$0.isEmpty }
-                                            let subtitleText: String = {
-                                                if !trimmedProject.isEmpty {
-                                                    return trimmedProject
-                                                }
-                                                if !fallbackParts.isEmpty {
-                                                    return fallbackParts.joined(separator: " · ")
-                                                }
-                                                return "Chưa phân dự án"
-                                            }()
-                                            let empBadge = HrpWorkerStatusStyle.employment(
-                                                worker.employmentStatusCode.isEmpty ? worker.trangThai : worker.employmentStatusCode
-                                            )
-                                            let confBadge = HrpWorkerStatusStyle.confirmation(worker.intakeConfirmationStatus)
-                                            let workerCodeDisplay = (worker.workerCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                                            let episodeCodeDisplay = worker.displayEmployeeCode
-
-                                            HStack(spacing: 10) {
-                                                HrpInitialsAvatar(
-                                                    fullName: worker.hoTen,
-                                                    tint: theme.primary,
-                                                    size: 38
-                                                )
-
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    HStack(spacing: 6) {
-                                                        Text(worker.hoTen)
-                                                            .font(.subheadline.weight(.semibold))
-                                                            .foregroundColor(SemanticColors.textPrimary)
-                                                            .lineLimit(1)
-                                                            .minimumScaleFactor(0.92)
-
-                                                        if worker.resolvedSourceMode != .hrpDirect {
-                                                            Text(worker.sourceDisplayLabel)
-                                                                .font(.system(size: 10, weight: .bold))
-                                                                .padding(.horizontal, 6)
-                                                                .padding(.vertical, 2)
-                                                                .background(worker.resolvedSourceMode == .ctv ? theme.primaryLight : Color(hex: 0xFEF3C7))
-                                                                .foregroundColor(worker.resolvedSourceMode == .ctv ? theme.primary : Color(hex: 0xB45309))
-                                                                .clipShape(Capsule())
-                                                        }
-                                                    }
-
-                                                    if !workerCodeDisplay.isEmpty || !episodeCodeDisplay.isEmpty {
-                                                        HStack(spacing: 6) {
-                                                            if !workerCodeDisplay.isEmpty {
-                                                                Text("Mã NLĐ: \(workerCodeDisplay)")
-                                                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                                                    .foregroundColor(theme.primary)
-                                                                    .lineLimit(1)
-                                                            }
-                                                            if !episodeCodeDisplay.isEmpty {
-                                                                Text("Mã đợt: \(episodeCodeDisplay)")
-                                                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                                                    .foregroundColor(SemanticColors.textSecondary)
-                                                                    .lineLimit(1)
-                                                            }
-                                                        }
-                                                    }
-
-                                                    Text(subtitleText)
-                                                        .font(.caption)
-                                                        .foregroundColor(SemanticColors.textSecondary)
-                                                        .lineLimit(1)
-
-                                                    if let collabName = worker.resolvedCollaboratorDisplay, !collabName.isEmpty {
-                                                        let recText = worker.nguoiTuyen.trimmingCharacters(in: .whitespacesAndNewlines)
-                                                        Text(recText.isEmpty ? "CTV: \(collabName)" : "CTV: \(collabName) · Tuyển: \(recText)")
-                                                            .font(.caption2)
-                                                            .foregroundColor(SemanticColors.textMuted)
-                                                            .lineLimit(1)
-                                                    }
-                                                }
-
-                                                Spacer(minLength: 6)
-
-                                                VStack(alignment: .trailing, spacing: 5) {
-                                                    // Badge 1: Employment Status (Đang làm / Đang chờ việc / Đã nghỉ)
-                                                    Text(empBadge.label)
-                                                        .font(.caption2.weight(.bold))
-                                                        .padding(.horizontal, 7)
-                                                        .padding(.vertical, 2.5)
-                                                        .background(empBadge.backgroundColor)
-                                                        .foregroundColor(empBadge.textColor)
-                                                        .clipShape(Capsule())
-
-                                                    // Badge 2: Intake Confirmation Status (Chờ xác nhận / Đã xác nhận)
-                                                    if let confBadge {
-                                                        Text(confBadge.label)
-                                                            .font(.system(size: 10, weight: .bold))
-                                                            .padding(.horizontal, 7)
-                                                            .padding(.vertical, 2)
-                                                            .background(confBadge.backgroundColor)
-                                                            .foregroundColor(confBadge.textColor)
-                                                            .clipShape(Capsule())
-                                                    }
-
-                                                    HStack(spacing: 8) {
-                                                        if worker.contractFileUrl != nil {
-                                                            Image(systemName: "doc.text.fill")
-                                                                .font(.caption.weight(.semibold))
-                                                                .foregroundColor(SemanticColors.successText)
-                                                                .accessibilityLabel("Có hợp đồng")
-                                                        }
-
-                                                        if worker.canDirectEdit {
-                                                            Button {
-                                                                HapticsManager.selection()
-                                                                KeyboardDismissal.dismiss()
-                                                                Task { await viewModel.openDirectEdit(worker) }
-                                                            } label: {
-                                                                Image(systemName: "square.and.pencil")
-                                                                    .font(.caption.weight(.bold))
-                                                                    .foregroundColor(theme.primary)
-                                                                    .frame(width: 28, height: 28)
-                                                                    .background(theme.primaryLight)
-                                                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                                            }
-                                                            .buttonStyle(HrpPressableButtonStyle())
-                                                            .accessibilityLabel("Sửa trực tiếp")
-                                                        }
-
-                                                        if worker.canView {
-                                                            Image(systemName: "chevron.right")
-                                                                .font(.caption2.weight(.semibold))
-                                                                .foregroundColor(SemanticColors.textMuted)
-                                                        }
-                                                    }
-                                                }
-                                                .fixedSize(horizontal: true, vertical: false)
-                                            }
-                                            .padding(14)
-                                            .contentShape(Rectangle())
-                                            .onTapGesture {
-                                                guard worker.canView else { return }
-                                                HapticsManager.selection()
-                                                KeyboardDismissal.dismiss()
-                                                viewModel.selectedWorkerDetail = worker
-                                            }
-                                            .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
+                                        ForEach(displayedWorkers) { worker in
+                                            workerRowCard(worker: worker, theme: theme)
                                         }
                                     }
 
@@ -2728,17 +2749,37 @@ public struct WorkersScreen: View {
                                     }
                                 }
                             }
-                            .padding(14)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 10)
+                            .padding(.bottom, viewModel.canAccessNewWorkerEntry ? 84 : 24)
                         }
                         .refreshable {
                             await viewModel.performRefreshable {
                                 await viewModel.loadWorkers(resetPage: true, force: true)
+                                if viewModel.visibleWorkerTabs.contains(where: { $0.key == "managed" }) {
+                                    await viewModel.loadCrmHandoffs()
+                                }
                             }
                         }
+                    }
+
+                    // Bottom-right Compact FAB ("+ Cấp mới")
+                    if viewModel.canAccessNewWorkerEntry {
+                        HrpCompactFab(
+                            title: "Cấp mới",
+                            systemImage: "plus",
+                            accessibilityId: "go_to_new_entry_from_workers"
+                        ) {
+                            KeyboardDismissal.dismiss()
+                            viewModel.navigateTo(.newEntry)
+                        }
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 16)
+                    }
                 }
             }
         }
-        .background(theme.background)
+        .background(SemanticColors.canvasCalm)
         .dismissKeyboardOnTapOutside()
         .onAppear {
             guard !viewModel.visibleWorkerTabs.isEmpty else { return }
@@ -2748,6 +2789,37 @@ public struct WorkersScreen: View {
             if viewModel.currentUser?.canAttemptPmSalaryAdvanceContext == true && viewModel.salaryAdvanceContext == nil {
                 Task { await viewModel.loadSalaryAdvanceContext() }
             }
+            if viewModel.crmHandoffs == nil
+                && !viewModel.crmHandoffsLoading
+                && viewModel.visibleWorkerTabs.contains(where: { $0.key == "managed" }) {
+                Task { await viewModel.loadCrmHandoffs() }
+            }
+        }
+        .sheet(isPresented: $showFilterSheet) {
+            WorkerDirectoryFilterSheet(
+                viewModel: viewModel,
+                selectedRecruiterId: $workerRecruiterFilterId,
+                selectedRecruiterLabel: $workerRecruiterFilterLabel,
+                onExportExcel: {
+                    Task {
+                        let safeExportSearch = (!viewModel.isWorkerIdentityLegacyFallback
+                            && MiniBiViewModel.extractNationalIdSearchDigits(viewModel.workerSearchQuery) != nil)
+                            ? ""
+                            : viewModel.workerSearchQuery
+                        let res = await viewModel.repository.exportWorkersExcel(
+                            scope: viewModel.selectedWorkerScope,
+                            search: safeExportSearch,
+                            project: viewModel.workerProjectFilter
+                        )
+                        if case .success(let url, _) = res {
+                            exportedShareUrl = url
+                        } else if case .failure(let msg, _, _, _) = res {
+                            viewModel.showBanner(msg, isError: true)
+                        }
+                    }
+                }
+            )
+            .hrpSheetPresentation(detents: [.medium, .large])
         }
         .sheet(item: $viewModel.selectedWorkerDetail) { worker in
             WorkerDetailSheet(viewModel: viewModel, worker: worker)
@@ -2766,6 +2838,523 @@ public struct WorkersScreen: View {
             }
         }
     }
+
+    @ViewBuilder
+    private func workerRowCard(worker: WorkerItem, theme: MiniBiThemePalette) -> some View {
+        let workerCodeDisplay = (worker.workerCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let episodeCodeDisplay = worker.displayEmployeeCode
+        let trimmedProject = worker.duAn.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasEpisode = !worker.entryId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !episodeCodeDisplay.isEmpty
+            || !trimmedProject.isEmpty
+        let hasWorkerProfile = !(worker.workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isCardTappable = worker.canView || hasWorkerProfile
+
+        let empBadge = HrpWorkerStatusStyle.employment(
+            worker.employmentStatusCode.isEmpty ? worker.trangThai : worker.employmentStatusCode
+        )
+        let primaryCode = !workerCodeDisplay.isEmpty ? workerCodeDisplay : episodeCodeDisplay
+        let laborDisplay = worker.nganhNghe.trimmingCharacters(in: .whitespacesAndNewlines)
+        let startDisplay = HrpDateFormatting.isoToDisplay(worker.ngayVaoLam)
+        let metadataLine = [
+            primaryCode.isEmpty ? nil : primaryCode,
+            worker.sourceDisplayLabel.isEmpty ? nil : worker.sourceDisplayLabel,
+            laborDisplay.isEmpty ? nil : laborDisplay,
+            startDisplay.isEmpty ? nil : "Vào: \(startDisplay)"
+        ].compactMap { $0 }.joined(separator: " · ")
+
+        let activeLoanOut = (worker.activeLoanOutProjectName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let loanHomeProject = (worker.loanHomeProjectName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let pendingLoanTargetId = (worker.pendingLoanTargetEntryId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let pendingLoanTargetProject = (worker.pendingLoanTargetProjectName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                HrpInitialsAvatar(
+                    fullName: worker.hoTen,
+                    tint: theme.primary,
+                    size: 36
+                )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    // Top Line: Full Unclipped Name + 1 Status Pill
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(worker.hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Chưa có họ tên" : worker.hoTen)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(SemanticColors.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+
+                        Spacer(minLength: 6)
+
+                        Text(hasEpisode ? empBadge.label : "Hồ sơ NLĐ")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(hasEpisode ? empBadge.backgroundColor : SemanticColors.chipIdleBg)
+                            .foregroundColor(hasEpisode ? empBadge.textColor : SemanticColors.chipIdleText)
+                            .clipShape(Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    // 1 Clean Metadata Line: NLD-... · HRP · Thời vụ · Vào: dd/MM/yyyy
+                    if !metadataLine.isEmpty {
+                        Text(metadataLine)
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(SemanticColors.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    // Project Line + Trailing Direct Edit Action
+                    HStack(spacing: 8) {
+                        Text(trimmedProject.isEmpty ? "Chưa gắn dự án" : trimmedProject)
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(SemanticColors.textMuted)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        if worker.canDirectEdit {
+                            Button {
+                                HapticsManager.selection()
+                                KeyboardDismissal.dismiss()
+                                Task { await viewModel.openDirectEdit(worker) }
+                            } label: {
+                                Image(systemName: "square.and.pencil")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(theme.primary)
+                                    .frame(width: 28, height: 28)
+                                    .background(SemanticColors.chipIdleBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(HrpPressableButtonStyle())
+                            .accessibilityLabel("Sửa trực tiếp")
+                        }
+
+                        if isCardTappable {
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(SemanticColors.textMuted)
+                        }
+                    }
+                }
+            }
+
+            // PR #101 Temporary Loan Badges (only when present)
+            if !activeLoanOut.isEmpty || worker.isTemporaryLoan || !pendingLoanTargetId.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !activeLoanOut.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.right.circle.fill")
+                                .font(.caption2)
+                            Text("Đang tăng cường tại \(activeLoanOut)")
+                                .font(.caption2.weight(.semibold))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(SemanticColors.infoBg)
+                        .foregroundColor(SemanticColors.infoText)
+                        .clipShape(Capsule())
+                    }
+
+                    if worker.isTemporaryLoan {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.down.left.circle.fill")
+                                    .font(.caption2)
+                                Text(loanHomeProject.isEmpty ? "Tăng cường tạm thời" : "Tăng cường từ \(loanHomeProject)")
+                                    .font(.caption2.weight(.semibold))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(SemanticColors.chipSelectedBg)
+                            .foregroundColor(SemanticColors.chipSelectedText)
+                            .clipShape(Capsule())
+
+                            if worker.countsForRecruitmentKpi != true {
+                                Text("Không tính trùng KPI 30 ngày")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textMuted)
+                                    .padding(.leading, 4)
+                            }
+                        }
+                    }
+
+                    if !pendingLoanTargetId.isEmpty {
+                        Button {
+                            HapticsManager.selection()
+                            KeyboardDismissal.dismiss()
+                            viewModel.temporaryLoanDecisionError = nil
+                            viewModel.activeTemporaryLoanDecisionContext = TemporaryLoanDecisionContext(
+                                targetEntryId: pendingLoanTargetId,
+                                workerName: worker.hoTen,
+                                homeProjectName: trimmedProject.isEmpty ? (loanHomeProject.isEmpty ? nil : loanHomeProject) : trimmedProject,
+                                targetProjectName: pendingLoanTargetProject.isEmpty ? nil : pendingLoanTargetProject,
+                                notificationId: nil
+                            )
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock.badge.exclamationmark.fill")
+                                    .font(.caption2.weight(.bold))
+                                Text(
+                                    pendingLoanTargetProject.isEmpty
+                                        ? "Chờ duyệt tăng cường"
+                                        : "Chờ duyệt tăng cường tại \(pendingLoanTargetProject)"
+                                )
+                                .font(.caption2.weight(.semibold))
+                                .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                Text("Xử lý")
+                                    .font(.caption2.weight(.bold))
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(SemanticColors.chipSelectedBg)
+                            .foregroundColor(SemanticColors.chipSelectedText)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(SemanticColors.chipSelectedBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("worker_pending_loan_action_\(pendingLoanTargetId)")
+                    }
+                }
+                .padding(.leading, 46)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                .stroke(SemanticColors.cardHairline, lineWidth: 0.75)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard isCardTappable else { return }
+            HapticsManager.selection()
+            KeyboardDismissal.dismiss()
+            viewModel.selectedWorkerDetail = worker
+        }
+    }
+}
+
+// MARK: - Worker Directory Unified Filter Sheet ("Bộ lọc NLĐ")
+
+struct WorkerDirectoryFilterSheet: View {
+    @ObservedObject var viewModel: MiniBiViewModel
+    @Binding var selectedRecruiterId: String
+    @Binding var selectedRecruiterLabel: String
+    let onExportExcel: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var draftSource: WorkerDirectorySourceFilter = .all
+    @State private var draftStatus: String = ""
+    @State private var draftProjectId: String = ""
+    @State private var draftRecruiterId: String = ""
+    @State private var draftRecruiterLabel: String = ""
+    @State private var showProjectPicker: Bool = false
+    @State private var showRecruiterPicker: Bool = false
+    @State private var hasInitialized: Bool = false
+
+    private static let statusFilterOptions: [(code: String, label: String)] = [
+        ("", "Tất cả"),
+        ("ON", "Đang làm"),
+        ("UNCONFIRMED", "Đang chờ việc"),
+        ("OFF", "Đã nghỉ")
+    ]
+
+    private var availableProjects: [(id: String, label: String)] {
+        if !viewModel.directEntryOptions.catalogProjects.isEmpty {
+            return viewModel.directEntryOptions.catalogProjects.map { ($0.projectId, $0.displayName) }
+        }
+        var seen: Set<String> = []
+        var list: [(id: String, label: String)] = []
+        for worker in viewModel.workers {
+            let pid = worker.projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pname = worker.duAn.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = pid.isEmpty ? pname : pid
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            list.append((key, pname.isEmpty ? key : pname))
+        }
+        return list.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
+    }
+
+    private var availableRecruiters: [(id: String, label: String)] {
+        if !viewModel.directEntryOptions.catalogRecruiters.isEmpty {
+            return viewModel.directEntryOptions.catalogRecruiters.map { ($0.recruiterId, $0.label) }
+        }
+        var seen: Set<String> = []
+        var list: [(id: String, label: String)] = []
+        for worker in viewModel.workers {
+            let rid = worker.recruiterId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rname = worker.nguoiTuyen.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = rid.isEmpty ? rname : rid
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            list.append((key, rname.isEmpty ? key : rname))
+        }
+        return list.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
+    }
+
+    var body: some View {
+        let projectDisplayName: String = {
+            let clean = draftProjectId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return "Tất cả dự án" }
+            return availableProjects.first(where: { $0.id == clean })?.label ?? clean
+        }()
+
+        let recruiterDisplayName: String = {
+            let cleanId = draftRecruiterId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanId.isEmpty else { return "Tất cả người tuyển" }
+            if !draftRecruiterLabel.isEmpty { return draftRecruiterLabel }
+            return availableRecruiters.first(where: { $0.id == cleanId })?.label ?? cleanId
+        }()
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // 1. Nguồn tuyển
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Nguồn tuyển")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(SemanticColors.textPrimary)
+                        HrpFlowLayout(spacing: 8) {
+                            ForEach(WorkerDirectorySourceFilter.allCases) { filter in
+                                HrpTonalChip(
+                                    title: filter.displayTitle,
+                                    isSelected: draftSource == filter
+                                ) {
+                                    draftSource = filter
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    // 2. Trạng thái
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Trạng thái")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(SemanticColors.textPrimary)
+                        HrpFlowLayout(spacing: 8) {
+                            ForEach(Self.statusFilterOptions, id: \.code) { opt in
+                                HrpTonalChip(
+                                    title: opt.label,
+                                    isSelected: draftStatus.caseInsensitiveCompare(opt.code) == .orderedSame
+                                ) {
+                                    draftStatus = opt.code
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    // 3. Dự án
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Dự án")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(SemanticColors.textPrimary)
+                            Spacer()
+                            if !draftProjectId.isEmpty {
+                                Button("Xóa chọn") {
+                                    draftProjectId = ""
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(Color(hex: 0xEA580C))
+                            }
+                        }
+                        Button {
+                            showProjectPicker = true
+                        } label: {
+                            HStack {
+                                Text(projectDisplayName)
+                                    .font(.subheadline)
+                                    .foregroundColor(draftProjectId.isEmpty ? SemanticColors.textSecondary : SemanticColors.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 11)
+                            .background(SemanticColors.chipIdleBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Divider()
+
+                    // 4. Người tuyển
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Người tuyển")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(SemanticColors.textPrimary)
+                            Spacer()
+                            if !draftRecruiterId.isEmpty {
+                                Button("Xóa chọn") {
+                                    draftRecruiterId = ""
+                                    draftRecruiterLabel = ""
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(Color(hex: 0xEA580C))
+                            }
+                        }
+                        Button {
+                            showRecruiterPicker = true
+                        } label: {
+                            HStack {
+                                Text(recruiterDisplayName)
+                                    .font(.subheadline)
+                                    .foregroundColor(draftRecruiterId.isEmpty ? SemanticColors.textSecondary : SemanticColors.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 11)
+                            .background(SemanticColors.chipIdleBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if MiniBiUser.canonicalWorkerDirectoryScopes.contains(viewModel.selectedWorkerScope) {
+                        Divider()
+                        Button {
+                            HapticsManager.lightImpact()
+                            dismiss()
+                            onExportExcel()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "square.and.arrow.up")
+                                Text("Xuất danh sách nhân sự (Excel)")
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                            }
+                            .foregroundColor(SemanticColors.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 11)
+                            .background(SemanticColors.chipIdleBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+                .padding(.bottom, 24)
+            }
+            .background(Color.white)
+            .navigationTitle("Bộ lọc NLĐ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Rectangle()
+                        .fill(SemanticColors.cardHairline)
+                        .frame(height: 0.5)
+                    HStack(spacing: 10) {
+                        Button {
+                            HapticsManager.selection()
+                            draftSource = .all
+                            draftStatus = ""
+                            draftProjectId = ""
+                            draftRecruiterId = ""
+                            draftRecruiterLabel = ""
+                        } label: {
+                            Text("Đặt lại")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(SemanticColors.chipIdleBg)
+                                .foregroundColor(SemanticColors.textPrimary)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            HapticsManager.selection()
+                            viewModel.workerSourceFilter = draftSource
+                            viewModel.workerStatusFilter = draftStatus
+                            viewModel.workerProjectFilter = draftProjectId
+                            selectedRecruiterId = draftRecruiterId
+                            selectedRecruiterLabel = draftRecruiterLabel
+                            dismiss()
+                            Task { await viewModel.loadWorkers(resetPage: true) }
+                        } label: {
+                            Text("Áp dụng")
+                                .font(.subheadline.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(Color(hex: 0xEA580C))
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(Color.white)
+                }
+            }
+            .onAppear {
+                if !hasInitialized {
+                    hasInitialized = true
+                    draftSource = viewModel.workerSourceFilter
+                    draftStatus = viewModel.workerStatusFilter
+                    draftProjectId = viewModel.workerProjectFilter
+                    draftRecruiterId = selectedRecruiterId
+                    draftRecruiterLabel = selectedRecruiterLabel
+                }
+                if viewModel.directEntryOptions.catalogProjects.isEmpty,
+                   viewModel.currentUser?.canLoadDirectEntryCatalog == true {
+                    Task { await viewModel.loadDirectEntryAssigneeOptions(allowForDirectEdit: true) }
+                }
+            }
+            .sheet(isPresented: $showProjectPicker) {
+                DirectEntrySearchablePickerSheet(
+                    title: "Chọn Dự án",
+                    placeholder: "Tìm tên dự án...",
+                    items: [("", "Tất cả dự án")] + availableProjects,
+                    allowCustomInput: false
+                ) { id, _ in
+                    draftProjectId = id
+                }
+                .hrpSheetPresentation(detents: [.medium, .large])
+            }
+            .sheet(isPresented: $showRecruiterPicker) {
+                DirectEntrySearchablePickerSheet(
+                    title: "Chọn Người tuyển",
+                    placeholder: "Tìm tên người tuyển...",
+                    items: [("", "Tất cả người tuyển")] + availableRecruiters,
+                    allowCustomInput: false
+                ) { id, label in
+                    draftRecruiterId = id
+                    draftRecruiterLabel = id.isEmpty ? "" : (label.components(separatedBy: " · ").first ?? label)
+                }
+                .hrpSheetPresentation(detents: [.medium, .large])
+            }
+        }
+    }
 }
 
 // MARK: - Worker Detail Sheet (Strictly Read-Only — "Xem chi tiết")
@@ -2774,12 +3363,14 @@ struct WorkerDetailSheet: View {
     @ObservedObject var viewModel: MiniBiViewModel
     let worker: WorkerItem
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var entryDetail: WorkerEntryDetail?
     @State private var isLoadingEntryDetail: Bool = false
     @State private var downloadingDocType: String?
     @State private var downloadedShareUrl: URL?
     @State private var showPrivilegedProfileEditSheet: Bool = false
+    @State private var showProposeChangeSheet: Bool = false
 
     private func pickNonEmpty(_ candidates: String?...) -> String {
         for candidate in candidates {
@@ -2803,6 +3394,15 @@ struct WorkerDetailSheet: View {
         let resolvedIssuePlace = pickNonEmpty(profileDetail?.nationalIdIssuedPlace, entryDetail?.noiCapCccd, worker.noiCapCccd)
         let resolvedHometown = pickNonEmpty(profileDetail?.address, entryDetail?.queQuan, worker.queQuan)
         let resolvedPhone = pickNonEmpty(profileDetail?.phone, entryDetail?.sdt, worker.sdt)
+        let isPhoneMasked = HrpMaskedPhone.isMasked(
+            resolvedPhone,
+            phoneMaskedFlag: (profileDetail?.phoneMasked == true)
+                || (entryDetail?.phoneMasked == true)
+                || worker.phoneMasked
+        )
+        let displayPhone = HrpMaskedPhone.readOnlyDisplay(resolvedPhone, phoneMaskedFlag: isPhoneMasked)
+        let dialablePhoneDigits = resolvedPhone.filter { $0.isNumber || $0 == "+" }
+        let zaloPhoneDigits = resolvedPhone.filter(\.isNumber)
         let resolvedProject = pickNonEmpty(entryDetail?.duAn, worker.duAn)
         let resolvedLaborType = pickNonEmpty(entryDetail?.nganhNghe, worker.nganhNghe)
         let resolvedManager = pickNonEmpty(worker.quanLy)
@@ -2823,6 +3423,20 @@ struct WorkerDetailSheet: View {
         let resolvedBank = pickNonEmpty(entryDetail?.nganHang, worker.nganHang)
         let canPrivilegedEditProfile = (profileDetail?.allowedActions.canPrivilegedEdit == true)
             || (profileDetail?.allowedActions.canPrivilegedEditCccd == true)
+
+        // PR #101 Temporary Loan resolved fields (7 canonical fields)
+        let isTemporaryLoan = (entryDetail?.isTemporaryLoan == true) || worker.isTemporaryLoan
+        let loanHomeEntryId = pickNonEmpty(entryDetail?.loanHomeEntryId, worker.loanHomeEntryId)
+        let loanHomeProjectName = pickNonEmpty(entryDetail?.loanHomeProjectName, worker.loanHomeProjectName)
+        let countsForRecruitmentKpi = entryDetail?.countsForRecruitmentKpi ?? worker.countsForRecruitmentKpi
+        let activeLoanOutProjectName = pickNonEmpty(entryDetail?.activeLoanOutProjectName, worker.activeLoanOutProjectName)
+        let pendingLoanTargetEntryId = pickNonEmpty(entryDetail?.pendingLoanTargetEntryId, worker.pendingLoanTargetEntryId)
+        let pendingLoanTargetProjectName = pickNonEmpty(entryDetail?.pendingLoanTargetProjectName, worker.pendingLoanTargetProjectName)
+        let hasEpisodeRecord = !pickNonEmpty(entryDetail?.entryId, worker.entryId, worker.maNld).isEmpty
+        let isEpisodeActive = rawEmpStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "OFF"
+            && !rawEmpStatus.lowercased().contains("nghỉ")
+        let canDirectEditEpisode = (worker.canDirectEdit || entryDetail?.canDirectEdit == true) && hasEpisodeRecord
+        let canProposeEpisodeChange = worker.canProposeChange && !canDirectEditEpisode && entryDetail != nil
 
         let portraitDoc = entryDetail?.documents.first(where: { $0.docType == DirectEntryContract.docTypeWorkerPortrait })
         let portraitPreviewPath = pickNonEmpty(entryDetail?.portraitPreviewPath, portraitDoc?.previewPath)
@@ -2878,7 +3492,7 @@ struct WorkerDetailSheet: View {
                                     }
                                 }
 
-                                Text("Dự án: \(resolvedProject.isEmpty ? "—" : resolvedProject)")
+                                Text("Dự án: \(resolvedProject.isEmpty ? "Chưa gắn dự án" : resolvedProject)")
                                     .font(.subheadline)
                                     .foregroundColor(SemanticColors.textSecondary)
                             }
@@ -2889,26 +3503,176 @@ struct WorkerDetailSheet: View {
                             }
                         }
 
-                        if canPrivilegedEditProfile, profileDetail != nil {
-                            Button {
-                                HapticsManager.selection()
-                                viewModel.privilegedProfileEditError = nil
-                                viewModel.privilegedProfileEditConflictBanner = nil
-                                showPrivilegedProfileEditSheet = true
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "shield.lefthalf.filled")
-                                    Text("Sửa hồ sơ gốc (Đặc quyền)")
+                        // PR #101 Temporary Loan Status Banners
+                        if !activeLoanOutProjectName.isEmpty || isTemporaryLoan || !pendingLoanTargetEntryId.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if !activeLoanOutProjectName.isEmpty {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "arrow.up.right.circle.fill")
+                                            .font(.caption)
+                                        Text("Đang tăng cường tại \(activeLoanOutProjectName)")
+                                            .font(.caption.weight(.semibold))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(SemanticColors.infoBg)
+                                    .foregroundColor(SemanticColors.infoText)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
-                                .font(.caption.weight(.bold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(theme.primaryLight)
-                                .foregroundColor(theme.primary)
-                                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+
+                                if isTemporaryLoan {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "arrow.down.left.circle.fill")
+                                                .font(.caption)
+                                            Text(loanHomeProjectName.isEmpty ? "Đợt làm việc tăng cường tạm thời" : "Tăng cường từ \(loanHomeProjectName)")
+                                                .font(.caption.weight(.semibold))
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        if countsForRecruitmentKpi != true {
+                                            Text("Không tính trùng KPI 30 ngày")
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundColor(SemanticColors.textSecondary)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(SemanticColors.chipSelectedBg)
+                                    .foregroundColor(SemanticColors.chipSelectedText)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+
+                                if !pendingLoanTargetEntryId.isEmpty {
+                                    Button {
+                                        HapticsManager.selection()
+                                        let targetId = pendingLoanTargetEntryId
+                                        let homeName = resolvedProject.isEmpty ? (loanHomeProjectName.isEmpty ? nil : loanHomeProjectName) : resolvedProject
+                                        let targetName = pendingLoanTargetProjectName.isEmpty ? nil : pendingLoanTargetProjectName
+                                        let wName = resolvedName.isEmpty ? worker.hoTen : resolvedName
+                                        viewModel.selectedWorkerDetail = nil
+                                        dismiss()
+                                        Task {
+                                            try? await Task.sleep(nanoseconds: 220_000_000)
+                                            viewModel.temporaryLoanDecisionError = nil
+                                            viewModel.activeTemporaryLoanDecisionContext = TemporaryLoanDecisionContext(
+                                                targetEntryId: targetId,
+                                                workerName: wName,
+                                                homeProjectName: homeName,
+                                                targetProjectName: targetName,
+                                                notificationId: nil
+                                            )
+                                        }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "clock.badge.exclamationmark.fill")
+                                                .font(.caption)
+                                            Text(
+                                                pendingLoanTargetProjectName.isEmpty
+                                                    ? "Chờ duyệt tăng cường — Bấm để xử lý"
+                                                    : "Chờ duyệt tăng cường tại \(pendingLoanTargetProjectName)"
+                                            )
+                                            .font(.caption.weight(.semibold))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            Spacer()
+                                            Text("Xử lý")
+                                                .font(.caption.weight(.bold))
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption2.weight(.bold))
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(SemanticColors.chipSelectedBg)
+                                        .foregroundColor(SemanticColors.chipSelectedText)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .stroke(SemanticColors.chipSelectedBorder, lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("worker_detail_pending_loan_button")
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("worker_detail_privileged_edit_button")
+                        }
+
+                        // Action Buttons Row (Privileged Edit, Offboard / Kết thúc tăng cường, Propose Change)
+                        if canPrivilegedEditProfile || (canDirectEditEpisode && isEpisodeActive) || canProposeEpisodeChange {
+                            HrpFlowLayout(spacing: 8) {
+                                if canPrivilegedEditProfile, profileDetail != nil {
+                                    Button {
+                                        HapticsManager.selection()
+                                        viewModel.privilegedProfileEditError = nil
+                                        viewModel.privilegedProfileEditConflictBanner = nil
+                                        showPrivilegedProfileEditSheet = true
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "shield.lefthalf.filled")
+                                            Text("Sửa hồ sơ gốc (Đặc quyền)")
+                                        }
+                                        .font(.caption.weight(.bold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(theme.primaryLight)
+                                        .foregroundColor(theme.primary)
+                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("worker_detail_privileged_edit_button")
+                                }
+
+                                if canDirectEditEpisode && isEpisodeActive {
+                                    Button {
+                                        HapticsManager.selection()
+                                        var editableWorker = worker
+                                        editableWorker.canDirectEdit = true
+                                        let entryKey = pickNonEmpty(entryDetail?.entryId, worker.entryId, worker.maNld)
+                                        WorkerDirectEditSheet.pendingPreselectOffboardEntryId = entryKey
+                                        viewModel.selectedWorkerDetail = nil
+                                        dismiss()
+                                        Task {
+                                            try? await Task.sleep(nanoseconds: 220_000_000)
+                                            await viewModel.openDirectEdit(editableWorker)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: isTemporaryLoan ? "arrow.uturn.backward.circle.fill" : "person.crop.circle.badge.xmark")
+                                            Text(isTemporaryLoan ? "Kết thúc tăng cường" : "Cho nghỉ")
+                                        }
+                                        .font(.caption.weight(.bold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(SemanticColors.dangerBg)
+                                        .foregroundColor(SemanticColors.dangerText)
+                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier(isTemporaryLoan ? "worker_detail_end_loan_button" : "worker_detail_offboard_button")
+                                }
+
+                                if canProposeEpisodeChange {
+                                    Button {
+                                        HapticsManager.selection()
+                                        showProposeChangeSheet = true
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "pencil.line")
+                                            Text("Đề xuất chỉnh sửa")
+                                        }
+                                        .font(.caption.weight(.bold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(SemanticColors.chipIdleBg)
+                                        .foregroundColor(SemanticColors.textPrimary)
+                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("worker_detail_propose_change_button")
+                                }
+                            }
                         }
 
                         if !portraitPreviewPath.isEmpty {
@@ -2938,7 +3702,93 @@ struct WorkerDetailSheet: View {
                             detailRow("Ngày cấp CCCD", resolvedIssueDate)
                             detailRow("Nơi cấp CCCD", resolvedIssuePlace)
                             detailRow("Địa chỉ / Quê quán", resolvedHometown)
-                            detailRow("Số điện thoại", resolvedPhone)
+                            // BREAKING #3 Masked Phone Protection:
+                            // Show masked indicator and HIDE Gọi / Mở Zalo / Sao chép whenever masked
+                            HStack(alignment: .top) {
+                                Text("Số điện thoại")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textMuted)
+                                Spacer()
+                                if isPhoneMasked {
+                                    Text(displayPhone)
+                                        .font(.caption.weight(.medium))
+                                        .monospacedDigit()
+                                        .foregroundColor(SemanticColors.textSecondary)
+                                        .multilineTextAlignment(.trailing)
+                                } else {
+                                    Text(displayPhone)
+                                        .font(.caption.weight(.medium))
+                                        .monospacedDigit()
+                                        .textSelection(.enabled)
+                                        .foregroundColor(SemanticColors.textPrimary)
+                                        .multilineTextAlignment(.trailing)
+                                }
+                            }
+                            if !resolvedPhone.isEmpty && !isPhoneMasked {
+                                HStack(spacing: 8) {
+                                    if !dialablePhoneDigits.isEmpty, let telUrl = URL(string: "tel://\(dialablePhoneDigits)") {
+                                        Button {
+                                            HapticsManager.lightImpact()
+                                            openURL(telUrl)
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "phone.fill")
+                                                Text("Gọi")
+                                            }
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(SemanticColors.successBg)
+                                            .foregroundColor(SemanticColors.successText)
+                                            .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("worker_detail_call_phone_button")
+                                    }
+
+                                    if !zaloPhoneDigits.isEmpty, let zaloUrl = URL(string: "https://zalo.me/\(zaloPhoneDigits)") {
+                                        Button {
+                                            HapticsManager.lightImpact()
+                                            openURL(zaloUrl)
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "message.fill")
+                                                Text("Mở Zalo")
+                                            }
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(SemanticColors.infoBg)
+                                            .foregroundColor(SemanticColors.infoText)
+                                            .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("worker_detail_zalo_phone_button")
+                                    }
+
+                                    Button {
+                                        HapticsManager.lightImpact()
+                                        UIPasteboard.general.string = resolvedPhone
+                                        viewModel.showBanner("Đã sao chép số điện thoại.")
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "doc.on.doc")
+                                            Text("Sao chép")
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(SemanticColors.chipIdleBg)
+                                        .foregroundColor(SemanticColors.chipIdleText)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("worker_detail_copy_phone_button")
+
+                                    Spacer()
+                                }
+                                .padding(.top, 2)
+                            }
                         }
                         Divider()
                         Group {
@@ -2957,6 +3807,27 @@ struct WorkerDetailSheet: View {
                             }
                             if !resolvedEffectiveDate.isEmpty {
                                 detailRow("Ngày hiệu lực", resolvedEffectiveDate)
+                            }
+                            if isTemporaryLoan {
+                                detailRow("Hình thức phân công", "Tăng cường tạm thời")
+                                if !loanHomeProjectName.isEmpty {
+                                    detailRow("Tăng cường từ dự án", loanHomeProjectName)
+                                } else if !loanHomeEntryId.isEmpty {
+                                    detailRow("Đợt gốc tăng cường", loanHomeEntryId)
+                                }
+                                detailRow(
+                                    "Tính KPI tuyển dụng 30 ngày",
+                                    countsForRecruitmentKpi == true ? "Có tính KPI" : "Không tính trùng KPI 30 ngày"
+                                )
+                            }
+                            if !activeLoanOutProjectName.isEmpty {
+                                detailRow("Đang tăng cường tại", activeLoanOutProjectName)
+                            }
+                            if !pendingLoanTargetProjectName.isEmpty || !pendingLoanTargetEntryId.isEmpty {
+                                detailRow(
+                                    "Chờ duyệt tăng cường tại",
+                                    pendingLoanTargetProjectName.isEmpty ? "Đang chờ xác nhận" : pendingLoanTargetProjectName
+                                )
                             }
                         }
                         Divider()
@@ -3159,6 +4030,12 @@ struct WorkerDetailSheet: View {
                         .hrpSheetPresentation(detents: [.medium, .large])
                 }
             }
+            .sheet(isPresented: $showProposeChangeSheet) {
+                if let detail = entryDetail {
+                    WorkerProposeChangeSheet(viewModel: viewModel, detail: detail)
+                        .hrpSheetPresentation(detents: [.medium, .large])
+                }
+            }
             .sheet(isPresented: Binding(
                 get: { downloadedShareUrl != nil },
                 set: { if !$0 { downloadedShareUrl = nil } }
@@ -3171,17 +4048,15 @@ struct WorkerDetailSheet: View {
     }
 
     private func loadFullWorkerDetail() async {
-        let entryKey = worker.maNld.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? worker.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            : worker.maNld.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !entryKey.isEmpty else { return }
+        let entryKey = pickNonEmpty(worker.entryId, worker.maNld, worker.id)
+        if !entryKey.isEmpty {
+            isLoadingEntryDetail = true
+            let detailRes = await viewModel.directEntryService.fetchWorkerEntryDetail(entryId: entryKey)
+            isLoadingEntryDetail = false
 
-        isLoadingEntryDetail = true
-        let detailRes = await viewModel.directEntryService.fetchWorkerEntryDetail(entryId: entryKey)
-        isLoadingEntryDetail = false
-
-        if case .success(let loadedDetail, _) = detailRes {
-            entryDetail = loadedDetail
+            if case .success(let loadedDetail, _) = detailRes {
+                entryDetail = loadedDetail
+            }
         }
 
         let resolvedWorkerId = pickNonEmpty(entryDetail?.workerId, worker.workerId)
@@ -3329,6 +4204,248 @@ struct WorkerDetailSheet: View {
     }
 }
 
+// MARK: - PR #101 Temporary Loan Decision Sheet ("Xác nhận tăng cường tạm thời")
+
+public struct TemporaryLoanDecisionSheet: View {
+    @ObservedObject var viewModel: MiniBiViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var note: String = ""
+
+    public init(viewModel: MiniBiViewModel) {
+        self.viewModel = viewModel
+    }
+
+    public var body: some View {
+        let context = viewModel.activeTemporaryLoanDecisionContext
+        let homeProject = (context?.homeProjectName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetProject = (context?.targetProjectName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let workerName = (context?.workerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let context {
+                        // Calm Summary Card
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                HrpInitialsAvatar(
+                                    fullName: workerName.isEmpty ? "NLĐ" : workerName,
+                                    tint: Color(hex: 0xEA580C),
+                                    size: 40
+                                )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(workerName.isEmpty ? "Người lao động" : workerName)
+                                        .font(.headline)
+                                        .foregroundColor(SemanticColors.textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text("Yêu cầu tăng cường tạm thời")
+                                        .font(.caption)
+                                        .foregroundColor(SemanticColors.textSecondary)
+                                }
+                            }
+
+                            Divider()
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(alignment: .top) {
+                                    Text("Tăng cường từ")
+                                        .font(.caption)
+                                        .foregroundColor(SemanticColors.textMuted)
+                                    Spacer()
+                                    Text(homeProject.isEmpty ? "Dự án gốc" : homeProject)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(SemanticColors.textPrimary)
+                                        .multilineTextAlignment(.trailing)
+                                }
+
+                                HStack(alignment: .top) {
+                                    Text("Đến dự án")
+                                        .font(.caption)
+                                        .foregroundColor(SemanticColors.textMuted)
+                                    Spacer()
+                                    Text(targetProject.isEmpty ? "Dự án nhận tăng cường" : targetProject)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(Color(hex: 0xEA580C))
+                                        .multilineTextAlignment(.trailing)
+                                }
+                            }
+
+                            HStack(spacing: 6) {
+                                Image(systemName: "info.circle.fill")
+                                    .font(.caption2)
+                                Text("Không tính trùng KPI 30 ngày")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.chipSelectedBg)
+                            .foregroundColor(SemanticColors.chipSelectedText)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .padding(14)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                .stroke(SemanticColors.cardHairline, lineWidth: 0.75)
+                        )
+                        .accessibilityIdentifier("temporary_loan_decision_card_\(context.targetEntryId)")
+
+                        // Optional Note Field
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Ghi chú (tùy chọn)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            TextField("Nhập ghi chú phản hồi (không bắt buộc)...", text: $note, axis: .vertical)
+                                .lineLimit(2...4)
+                                .submitLabel(.done)
+                                .font(.subheadline)
+                                .foregroundColor(SemanticColors.textPrimary)
+                                .padding(11)
+                                .background(Color.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                                )
+                                .disabled(viewModel.temporaryLoanDecisionSubmitting)
+                                .accessibilityIdentifier("temporary_loan_decision_note_field")
+                        }
+
+                        if let err = viewModel.temporaryLoanDecisionError, !err.isEmpty {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.dangerText)
+                                Text(err)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(SemanticColors.dangerText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.dangerBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+
+                        if viewModel.temporaryLoanDecisionSubmitting {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .scaleEffect(0.85)
+                                Text("Đang gửi quyết định tăng cường...")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(SemanticColors.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 6)
+                        }
+                    } else {
+                        Text("Không có yêu cầu tăng cường nào đang chọn.")
+                            .font(.subheadline)
+                            .foregroundColor(SemanticColors.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 32)
+                    }
+                }
+                .padding(16)
+                .padding(.bottom, 24)
+            }
+            .background(SemanticColors.canvasCalm)
+            .dismissKeyboardOnTapOutside()
+            .navigationTitle("Xử lý tăng cường tạm thời")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") {
+                        viewModel.temporaryLoanDecisionError = nil
+                        viewModel.activeTemporaryLoanDecisionContext = nil
+                        dismiss()
+                    }
+                    .disabled(viewModel.temporaryLoanDecisionSubmitting)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if viewModel.activeTemporaryLoanDecisionContext != nil {
+                    VStack(spacing: 0) {
+                        Rectangle()
+                            .fill(SemanticColors.cardHairline)
+                            .frame(height: 0.5)
+                        VStack(spacing: 8) {
+                            Button {
+                                KeyboardDismissal.dismiss()
+                                HapticsManager.success()
+                                Task {
+                                    let ok = await viewModel.submitTemporaryLoanDecision(
+                                        decision: "APPROVE",
+                                        note: note
+                                    )
+                                    if ok {
+                                        dismiss()
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if viewModel.temporaryLoanDecisionSubmitting {
+                                        ProgressView().tint(.white).scaleEffect(0.85)
+                                    } else {
+                                        Image(systemName: "checkmark.circle.fill")
+                                    }
+                                    Text("Xác nhận tăng cường")
+                                        .font(.subheadline.weight(.bold))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .background(Color(hex: 0xEA580C))
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(HrpPressableButtonStyle())
+                            .disabled(viewModel.temporaryLoanDecisionSubmitting)
+                            .accessibilityIdentifier("temporary_loan_approve_button")
+
+                            Button {
+                                KeyboardDismissal.dismiss()
+                                HapticsManager.warning()
+                                Task {
+                                    let ok = await viewModel.submitTemporaryLoanDecision(
+                                        decision: "REJECT",
+                                        note: note
+                                    )
+                                    if ok {
+                                        dismiss()
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "xmark.circle.fill")
+                                    Text("Từ chối tăng cường")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(SemanticColors.dangerBg)
+                                .foregroundColor(SemanticColors.dangerText)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(SemanticColors.dangerBorder, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(HrpPressableButtonStyle())
+                            .disabled(viewModel.temporaryLoanDecisionSubmitting)
+                            .accessibilityIdentifier("temporary_loan_reject_button")
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(Color.white)
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Privileged Worker Profile / CCCD Edit Sheet (`POST /worker-profiles/{workerId}/privileged-edit`)
 
 struct PrivilegedWorkerProfileEditSheet: View {
@@ -3343,6 +4460,10 @@ struct PrivilegedWorkerProfileEditSheet: View {
         let theme = viewModel.selectedTheme
         let liveProfile = viewModel.selectedWorkerProfileDetail ?? initialProfile
         let canEditCccd = liveProfile.allowedActions.canPrivilegedEditCccd && !liveProfile.cccdLocked
+        let isOriginalPhoneMasked = HrpMaskedPhone.isMasked(
+            liveProfile.phone,
+            phoneMaskedFlag: liveProfile.phoneMasked
+        )
 
         NavigationStack {
             ScrollView {
@@ -3474,7 +4595,21 @@ struct PrivilegedWorkerProfileEditSheet: View {
                     }
 
                     privilegedField("Ngày sinh (dd/MM/yyyy)", text: $input.dateOfBirth, placeholder: "VD: 15/08/1995")
-                    privilegedField("Số điện thoại", text: $input.phone, placeholder: "09...", keyboard: .phonePad)
+                    VStack(alignment: .leading, spacing: 4) {
+                        privilegedField(
+                            "Số điện thoại",
+                            text: $input.phone,
+                            placeholder: isOriginalPhoneMasked
+                                ? HrpMaskedPhone.placeholder(maskedPhone: liveProfile.phone)
+                                : "09...",
+                            keyboard: .phonePad
+                        )
+                        if isOriginalPhoneMasked {
+                            Text(HrpMaskedPhone.keepUnchangedHint)
+                                .font(.caption2)
+                                .foregroundColor(SemanticColors.textSecondary)
+                        }
+                    }
                     privilegedField("Địa chỉ / Quê quán", text: $input.address)
                     privilegedField("Ngày cấp CCCD (dd/MM/yyyy)", text: $input.nationalIdIssuedAt, placeholder: "VD: 20/10/2021")
                     privilegedField("Nơi cấp CCCD", text: $input.nationalIdIssuedPlace)
@@ -3517,12 +4652,16 @@ struct PrivilegedWorkerProfileEditSheet: View {
             .onAppear {
                 guard !hasInitialized else { return }
                 hasInitialized = true
+                let maskedPhoneBaseline = HrpMaskedPhone.isMasked(
+                    liveProfile.phone,
+                    phoneMaskedFlag: liveProfile.phoneMasked
+                )
                 input = WorkerProfilePrivilegedEditInput(
                     displayName: liveProfile.displayName,
                     nationalId: liveProfile.nationalId ?? "",
                     dateOfBirth: HrpDateFormatting.isoToDisplay(liveProfile.dateOfBirth),
                     gender: MiniBiViewModel.workerIdentityGenderToUi(liveProfile.gender),
-                    phone: liveProfile.phone ?? "",
+                    phone: maskedPhoneBaseline ? "" : (liveProfile.phone ?? ""),
                     address: liveProfile.address ?? "",
                     nationalIdIssuedAt: HrpDateFormatting.isoToDisplay(liveProfile.nationalIdIssuedAt),
                     nationalIdIssuedPlace: liveProfile.nationalIdIssuedPlace ?? "",
@@ -3561,6 +4700,8 @@ struct PrivilegedWorkerProfileEditSheet: View {
 // MARK: - Worker Direct Edit Sheet ("Sửa trực tiếp hồ sơ NLĐ")
 
 struct WorkerDirectEditSheet: View {
+    @MainActor static var pendingPreselectOffboardEntryId: String? = nil
+
     @ObservedObject var viewModel: MiniBiViewModel
     let worker: WorkerItem
     @Environment(\.dismiss) private var dismiss
@@ -3568,6 +4709,8 @@ struct WorkerDirectEditSheet: View {
     @State private var form: DirectEditFormInput = DirectEditFormInput()
     @State private var syncedEntryVersion: Int = -1
     @State private var stagedFiles: [String: [LocalAttachmentItem]] = [:]
+    @State private var reopenReason: String = ""
+    @State private var localReopenReasonError: String? = nil
 
     @State private var showProjectPicker: Bool = false
     @State private var showRecruiterPicker: Bool = false
@@ -3638,8 +4781,8 @@ struct WorkerDirectEditSheet: View {
                                 Spacer()
                             }
                         } else if let detail {
-                            personalSection()
-                            employmentSection()
+                            personalSection(detail: detail)
+                            employmentSection(detail: detail)
                             paymentSection()
                             if viewModel.currentUser?.hasCapability("document_upload") == true {
                                 documentsSection(detail: detail)
@@ -3670,10 +4813,24 @@ struct WorkerDirectEditSheet: View {
 
                     Button {
                         KeyboardDismissal.dismiss()
+                        localReopenReasonError = nil
+                        let baselineWasOff = (detail?.employmentStatus ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .uppercased() == "OFF"
+                        let nextStatusUpper = form.employmentStatusCode
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .uppercased()
+                        let isReopeningFromOff = baselineWasOff && (nextStatusUpper == "ON" || nextStatusUpper == "UNCONFIRMED")
+                        let trimmedReopenReason = reopenReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if isReopeningFromOff && trimmedReopenReason.isEmpty {
+                            localReopenReasonError = "Vui lòng nhập lý do khôi phục trạng thái."
+                            return
+                        }
                         Task {
                             await viewModel.submitDirectEditProfileAndDocuments(
                                 form: form,
                                 stagedFiles: stagedFiles,
+                                reason: isReopeningFromOff ? trimmedReopenReason : nil,
                                 onAllComplete: {
                                     dismiss()
                                 }
@@ -3707,7 +4864,9 @@ struct WorkerDirectEditSheet: View {
                 guard let newDetail else { return }
                 if syncedEntryVersion < 0 {
                     syncedEntryVersion = newDetail.entryVersion
-                    form = DirectEntryService.buildDirectEditFormInput(from: newDetail)
+                    var initialForm = DirectEntryService.buildDirectEditFormInput(from: newDetail)
+                    applyPendingOffboardPreselectIfNeeded(for: newDetail, into: &initialForm)
+                    form = initialForm
                 } else if syncedEntryVersion != newDetail.entryVersion {
                     // Preserve user's unsaved draft edits when baseline version is refreshed after a 409 conflict
                     syncedEntryVersion = newDetail.entryVersion
@@ -3716,7 +4875,9 @@ struct WorkerDirectEditSheet: View {
             .onAppear {
                 if let detail = viewModel.directEditBaselineDetail, syncedEntryVersion < 0 {
                     syncedEntryVersion = detail.entryVersion
-                    form = DirectEntryService.buildDirectEditFormInput(from: detail)
+                    var initialForm = DirectEntryService.buildDirectEditFormInput(from: detail)
+                    applyPendingOffboardPreselectIfNeeded(for: detail, into: &initialForm)
+                    form = initialForm
                 }
             }
             .sheet(isPresented: $showProjectPicker) {
@@ -3829,6 +4990,23 @@ struct WorkerDirectEditSheet: View {
         }
     }
 
+    @MainActor
+    private func applyPendingOffboardPreselectIfNeeded(
+        for detail: WorkerEntryDetail,
+        into targetForm: inout DirectEditFormInput
+    ) {
+        guard let pendingId = Self.pendingPreselectOffboardEntryId,
+              !pendingId.isEmpty,
+              (pendingId == detail.entryId || pendingId == detail.employeeCode || pendingId == worker.entryId || pendingId == worker.maNld) else {
+            return
+        }
+        Self.pendingPreselectOffboardEntryId = nil
+        targetForm.employmentStatusCode = "OFF"
+        if targetForm.employmentEffectiveDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            targetForm.employmentEffectiveDate = DirectEntryContract.isoDateToUiDate(LeaveContract.todayVietnamIsoDate())
+        }
+    }
+
     private func fieldError(_ primaryKey: String, _ fallbackKey: String? = nil) -> String? {
         if let err = viewModel.directEditFieldErrors[primaryKey], !err.isEmpty {
             return err
@@ -3840,8 +5018,10 @@ struct WorkerDirectEditSheet: View {
     }
 
     @ViewBuilder
-    private func personalSection() -> some View {
+    private func personalSection(detail: WorkerEntryDetail) -> some View {
         let theme = viewModel.selectedTheme
+        let isPhoneMasked = HrpMaskedPhone.isMasked(detail.phone, phoneMaskedFlag: detail.phoneMasked)
+        let isBlankOnMaskedPhone = isPhoneMasked && form.sdt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 10) {
             Text("Thông tin cá nhân")
                 .font(.subheadline.weight(.bold))
@@ -3900,12 +5080,22 @@ struct WorkerDirectEditSheet: View {
                 text: $form.queQuan,
                 error: fieldError("address", "que_quan")
             )
-            directEditTextField(
-                "Số điện thoại",
-                text: $form.sdt,
-                keyboard: .phonePad,
-                error: fieldError("phone", "sdt")
-            )
+            VStack(alignment: .leading, spacing: 4) {
+                directEditTextField(
+                    "Số điện thoại",
+                    text: $form.sdt,
+                    placeholder: isPhoneMasked
+                        ? HrpMaskedPhone.placeholder(maskedPhone: detail.phone)
+                        : "Nhập số điện thoại",
+                    keyboard: .phonePad,
+                    error: isBlankOnMaskedPhone ? nil : fieldError("phone", "sdt")
+                )
+                if isPhoneMasked {
+                    Text(HrpMaskedPhone.keepUnchangedHint)
+                        .font(.caption2)
+                        .foregroundColor(SemanticColors.textSecondary)
+                }
+            }
         }
         .padding(14)
         .background(Color.white)
@@ -3913,8 +5103,15 @@ struct WorkerDirectEditSheet: View {
     }
 
     @ViewBuilder
-    private func employmentSection() -> some View {
+    private func employmentSection(detail: WorkerEntryDetail) -> some View {
         let theme = viewModel.selectedTheme
+        let baselineWasOff = detail.employmentStatus
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() == "OFF"
+        let nextStatusUpper = form.employmentStatusCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let isReopeningFromOff = baselineWasOff && (nextStatusUpper == "ON" || nextStatusUpper == "UNCONFIRMED")
         VStack(alignment: .leading, spacing: 10) {
             Text("Thông tin công việc")
                 .font(.subheadline.weight(.bold))
@@ -4035,11 +5232,12 @@ struct WorkerDirectEditSheet: View {
 
                     Button {
                         form.employmentStatusCode = "OFF"
+                        localReopenReasonError = nil
                         if form.employmentEffectiveDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             form.employmentEffectiveDate = DirectEntryContract.isoDateToUiDate(LeaveContract.todayVietnamIsoDate())
                         }
                     } label: {
-                        Text("Đã nghỉ")
+                        Text(detail.isTemporaryLoan ? "Kết thúc tăng cường" : "Đã nghỉ")
                             .font(.caption.weight(isOff ? .bold : .medium))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
@@ -4051,17 +5249,40 @@ struct WorkerDirectEditSheet: View {
                 }
             }
 
+            if isReopeningFromOff {
+                directEditTextField(
+                    "Lý do khôi phục trạng thái *",
+                    text: Binding(
+                        get: { reopenReason },
+                        set: {
+                            reopenReason = $0
+                            if !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                localReopenReasonError = nil
+                            }
+                        }
+                    ),
+                    placeholder: "Nhập lý do khôi phục trạng thái làm việc...",
+                    error: localReopenReasonError ?? fieldError("reason", "edit_reason")
+                )
+            }
+
             if form.employmentStatusCode.uppercased() == "OFF" {
                 directEditTextField(
-                    "Ngày hiệu lực nghỉ việc (DD/MM/YYYY) *",
+                    detail.isTemporaryLoan
+                        ? "Ngày kết thúc tăng cường (DD/MM/YYYY) *"
+                        : "Ngày hiệu lực nghỉ việc (DD/MM/YYYY) *",
                     text: $form.employmentEffectiveDate,
                     placeholder: "VD: 30/10/2026",
                     error: fieldError("employment_effective_date", "effective_date")
                 )
                 directEditTextField(
-                    "Lý do nghỉ việc *",
+                    detail.isTemporaryLoan
+                        ? "Lý do kết thúc tăng cường *"
+                        : "Lý do nghỉ việc *",
                     text: $form.leaveReason,
-                    placeholder: "Nhập lý do nghỉ việc...",
+                    placeholder: detail.isTemporaryLoan
+                        ? "Nhập lý do kết thúc tăng cường..."
+                        : "Nhập lý do nghỉ việc...",
                     error: fieldError("employment_leave_reason", "reason")
                 )
             }
@@ -4431,7 +5652,174 @@ struct WorkerDirectEditSheet: View {
     }
 }
 
+// MARK: - Worker Propose Change Sheet ("Đề xuất chỉnh sửa hồ sơ NLĐ")
+
+struct WorkerProposeChangeSheet: View {
+    @ObservedObject var viewModel: MiniBiViewModel
+    let detail: WorkerEntryDetail
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var form: DirectEditFormInput = DirectEditFormInput()
+    @State private var reason: String = ""
+    @State private var localError: String? = nil
+    @State private var isSubmitting: Bool = false
+    @State private var hasInitialized: Bool = false
+
+    var body: some View {
+        let isPhoneMasked = HrpMaskedPhone.isMasked(detail.phone, phoneMaskedFlag: detail.phoneMasked)
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let localError, !localError.isEmpty {
+                        Text(localError)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.dangerBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Lý do đề xuất chỉnh sửa *")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                        TextField("Nhập lý do đề xuất chỉnh sửa (bắt buộc)...", text: $reason, axis: .vertical)
+                            .lineLimit(2...4)
+                            .submitLabel(.done)
+                            .font(.subheadline)
+                            .foregroundColor(SemanticColors.textPrimary)
+                            .padding(10)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(
+                                        reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                            ? SemanticColors.dangerBorder
+                                            : SemanticColors.cardHairline,
+                                        lineWidth: 1
+                                    )
+                            )
+                    }
+
+                    proposeField("Họ và tên *", text: $form.hoTen)
+                    proposeField("Ngày sinh (DD/MM/YYYY)", text: $form.ngaySinh, placeholder: "VD: 15/08/1995")
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        proposeField(
+                            "Số điện thoại",
+                            text: $form.sdt,
+                            placeholder: isPhoneMasked
+                                ? HrpMaskedPhone.placeholder(maskedPhone: detail.phone)
+                                : "09...",
+                            keyboard: .phonePad
+                        )
+                        if isPhoneMasked {
+                            Text(HrpMaskedPhone.keepUnchangedHint)
+                                .font(.caption2)
+                                .foregroundColor(SemanticColors.textSecondary)
+                        }
+                    }
+
+                    proposeField("Địa chỉ / Quê quán", text: $form.queQuan)
+                    proposeField("Chủ tài khoản", text: $form.chuTaiKhoan)
+                    proposeField("Số tài khoản", text: $form.soTaiKhoan)
+                }
+                .padding(14)
+                .padding(.bottom, 24)
+            }
+            .background(SemanticColors.canvasCalm)
+            .dismissKeyboardOnTapOutside()
+            .navigationTitle("Đề xuất chỉnh sửa")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                        .disabled(isSubmitting)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        localError = nil
+                        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cleanReason.isEmpty else {
+                            localError = "Vui lòng nhập lý do đề xuất chỉnh sửa."
+                            return
+                        }
+                        let cleanPhone = form.sdt.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !isPhoneMasked && cleanPhone.contains("*") {
+                            localError = BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                                ?? "Số điện thoại người lao động chưa hợp lệ."
+                            return
+                        }
+                        isSubmitting = true
+                        Task {
+                            let ok = await viewModel.submitWorkerChangeRequest(
+                                entryId: detail.entryId,
+                                expectedVersion: detail.entryVersion,
+                                baseline: detail,
+                                input: form,
+                                reason: cleanReason
+                            )
+                            isSubmitting = false
+                            if ok {
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        if isSubmitting {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Text("Gửi đề xuất")
+                                .fontWeight(.bold)
+                        }
+                    }
+                    .disabled(isSubmitting)
+                }
+            }
+            .onAppear {
+                guard !hasInitialized else { return }
+                hasInitialized = true
+                form = DirectEntryService.buildDirectEditFormInput(from: detail)
+            }
+        }
+    }
+
+    private func proposeField(
+        _ label: String,
+        text: Binding<String>,
+        placeholder: String = "",
+        keyboard: UIKeyboardType = .default
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(SemanticColors.textSecondary)
+            TextField(placeholder, text: text)
+                .keyboardType(keyboard)
+                .submitLabel(.done)
+                .font(.subheadline)
+                .foregroundColor(SemanticColors.textPrimary)
+                .padding(10)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                )
+        }
+    }
+}
+
 // MARK: - Salary Advance Standalone Workspace ("Ứng lương" for QLDA)
+
+private enum SalaryAdvanceSubTab: String, Identifiable, Hashable, CaseIterable {
+    case create
+    case list
+    var id: String { rawValue }
+}
 
 struct SalaryAdvanceWorkspaceView: View {
     @ObservedObject var viewModel: MiniBiViewModel
@@ -4459,62 +5847,34 @@ struct SalaryAdvanceWorkspaceView: View {
         let requestCount = viewModel.salaryAdvanceRequests.count
         let badgeCount = viewModel.salaryAdvancePmBadgeCount
 
-        VStack(spacing: 0) {
-            // Compact 2-Tab Navigation Bar (+ Tạo yêu cầu | Yêu cầu (N))
-            HStack(spacing: 8) {
-                Button {
-                    KeyboardDismissal.dismiss()
-                    viewModel.selectSalaryAdvanceWorkspaceTab("CREATE")
-                } label: {
-                    Text("+ Tạo yêu cầu")
-                        .font(.subheadline.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(!isListMode ? theme.primary : Color.white)
-                        .foregroundColor(!isListMode ? .white : SemanticColors.textPrimary)
-                        .cornerRadius(9)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9)
-                                .stroke(!isListMode ? theme.primary : SemanticColors.borderSubtle, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-
-                let listTabLabel: String = {
-                    if badgeCount > 0 {
-                        return "Yêu cầu (\(requestCount)) · \(badgeCount) cần xử lý"
-                    } else if requestCount > 0 {
-                        return "Yêu cầu (\(requestCount))"
-                    } else {
-                        return "Yêu cầu dự án"
-                    }
-                }()
-
-                Button {
-                    KeyboardDismissal.dismiss()
-                    viewModel.selectSalaryAdvanceWorkspaceTab("LIST")
-                } label: {
-                    Text(listTabLabel)
-                        .font(.subheadline.weight(.bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(isListMode ? theme.primary : Color.white)
-                        .foregroundColor(isListMode ? .white : SemanticColors.textPrimary)
-                        .cornerRadius(9)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9)
-                                .stroke(isListMode ? theme.primary : SemanticColors.borderSubtle, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
+        let tabSelection = Binding<SalaryAdvanceSubTab>(
+            get: { isListMode ? .list : .create },
+            set: { next in
+                KeyboardDismissal.dismiss()
+                viewModel.selectSalaryAdvanceWorkspaceTab(next == .create ? "CREATE" : "LIST")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color.white)
+        )
 
-            Divider()
+        VStack(spacing: 0) {
+            // Visual Calm Underline Sub-Tab Bar
+            HrpUnderlineTabs(
+                items: SalaryAdvanceSubTab.allCases,
+                selection: tabSelection,
+                title: { tab in
+                    switch tab {
+                    case .create:
+                        return "Tạo yêu cầu"
+                    case .list:
+                        return requestCount > 0 ? "Yêu cầu (\(requestCount))" : "Yêu cầu dự án"
+                    }
+                },
+                badgeCount: { tab in
+                    tab == .list && badgeCount > 0 ? badgeCount : nil
+                },
+                accentColor: Color(hex: 0xEA580C),
+                scrollable: false,
+                accessibilityIdPrefix: "salary_advance_subtab"
+            )
 
             switch activeTab {
             case "LIST":
@@ -4525,7 +5885,7 @@ struct SalaryAdvanceWorkspaceView: View {
                 createRequestTab(theme: theme)
             }
         }
-        .background(theme.background)
+        .background(SemanticColors.canvasCalm)
         .sheet(isPresented: $viewModel.salaryAdvanceHistoryOpen) {
             SalaryAdvanceWorkerHistorySheet(viewModel: viewModel)
         }
@@ -4725,12 +6085,8 @@ struct SalaryAdvanceWorkspaceView: View {
                                     }
                                 }
                                 .padding(10)
-                                .background(Color.white)
-                                .cornerRadius(8)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                                )
+                                .background(SemanticColors.chipIdleBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 .id(FocusedField.workerSearch)
 
                                 if let workerErr = viewModel.salaryAdvanceWorkersError, !workerErr.isEmpty {
@@ -4740,10 +6096,7 @@ struct SalaryAdvanceWorkspaceView: View {
                                 }
 
                                 if trimmedQuery.isEmpty {
-                                    Text("Nhập họ tên hoặc mã NLĐ vào ô tìm kiếm phía trên để tra cứu người lao động thuộc dự án.")
-                                        .font(.caption)
-                                        .foregroundColor(SemanticColors.textSecondary)
-                                        .padding(.vertical, 4)
+                                    EmptyView()
                                 } else if viewModel.salaryAdvanceWorkersLoading {
                                     HStack(spacing: 8) {
                                         ProgressView().scaleEffect(0.85)
@@ -4825,7 +6178,7 @@ struct SalaryAdvanceWorkspaceView: View {
                                                                 .foregroundColor(SemanticColors.textPrimary)
                                                                 .lineLimit(1)
                                                             Spacer()
-                                                            Text(eligibilityDesc.isEligible ? "Đủ điều kiện (ON)" : "Chưa đủ ĐK")
+                                                            Text(eligibilityDesc.isEligible ? "Đủ điều kiện" : "Chưa đủ ĐK")
                                                                 .font(.caption2.weight(.bold))
                                                                 .padding(.horizontal, 7)
                                                                 .padding(.vertical, 2)
@@ -4880,15 +6233,14 @@ struct SalaryAdvanceWorkspaceView: View {
                                 }
                             }
                         }
-                        .padding(10)
-                        .background(Color(hex: 0xF8FAFC))
-                        .cornerRadius(10)
 
                         // Selected Worker 30d Summary & Eligibility Banner
                         if let worker = selectedWorker {
                             let eligibilityDesc = SalaryAdvanceContract.describeWorkerEligibility(worker)
                             let sumCount = worker.advance30dSummary?.totalCount ?? 0
                             let sumAmountRaw = worker.advance30dSummary?.totalAmountVnd ?? "0"
+
+                            Divider()
 
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Tóm tắt ứng trong 30 ngày gần nhất")
@@ -4925,18 +6277,14 @@ struct SalaryAdvanceWorkspaceView: View {
                                     .font(.caption.weight(.bold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 8)
-                                    .background(Color.white)
+                                    .background(SemanticColors.chipIdleBg)
                                     .foregroundColor(theme.primary)
-                                    .cornerRadius(8)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
 
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(eligibilityDesc.isEligible ? "Đủ điều kiện (ON)" : "Chưa đủ điều kiện")
+                                    Text(eligibilityDesc.isEligible ? "Đủ điều kiện" : "Chưa đủ điều kiện")
                                         .font(.caption.weight(.bold))
                                         .foregroundColor(eligibilityDesc.isEligible ? SemanticColors.successText : SemanticColors.dangerText)
                                     Text(eligibilityDesc.isEligible ? "Đã có ảnh chân dung" : (eligibilityDesc.blockingMessage ?? "NLĐ chưa đủ điều kiện ứng lương."))
@@ -4946,11 +6294,8 @@ struct SalaryAdvanceWorkspaceView: View {
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(eligibilityDesc.isEligible ? SemanticColors.successBg : SemanticColors.dangerBg)
-                                .cornerRadius(8)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
-                            .padding(10)
-                            .background(Color(hex: 0xF8FAFC))
-                            .cornerRadius(10)
                         }
 
                         // Phương thức nhận tiền, Số tiền ứng & Nội dung đề nghị
@@ -5070,44 +6415,52 @@ struct SalaryAdvanceWorkspaceView: View {
                             .submitLabel(.done)
                             .font(.subheadline)
                             .padding(10)
-                            .background(Color(hex: 0xF8FAFC))
-                            .cornerRadius(8)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                            )
+                            .background(SemanticColors.chipIdleBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .id(FocusedField.initialContent)
-
-                        // Full-width compact submit button
-                        Button {
-                            KeyboardDismissal.dismiss()
-                            Task { await viewModel.submitSalaryAdvanceRequest() }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if viewModel.salaryAdvanceCreateSubmitting {
-                                    ProgressView().tint(.white).scaleEffect(0.85)
-                                }
-                                Text(viewModel.salaryAdvanceCreateSubmitting ? "Đang gửi yêu cầu..." : "Gửi yêu cầu ứng lương")
-                                    .font(.subheadline.weight(.bold))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(canSubmit ? theme.primary : Color.gray.opacity(0.45))
-                            .foregroundColor(.white)
-                            .cornerRadius(10)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canSubmit)
                     }
                     .padding(14)
                     .background(Color.white)
-                    .cornerRadius(12)
+                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                            .stroke(SemanticColors.cardHairline, lineWidth: 0.75)
+                    )
                 }
                 .padding(14)
-                .padding(.bottom, focusedField != nil ? 120 : 12)
+                .padding(.bottom, focusedField != nil ? 140 : 100)
             }
             .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Rectangle()
+                        .fill(SemanticColors.cardHairline)
+                        .frame(height: 0.5)
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        Task { await viewModel.submitSalaryAdvanceRequest() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if viewModel.salaryAdvanceCreateSubmitting {
+                                ProgressView().tint(.white).scaleEffect(0.85)
+                            }
+                            Text(viewModel.salaryAdvanceCreateSubmitting ? "Đang gửi yêu cầu..." : "Gửi yêu cầu ứng lương")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(canSubmit ? Color(hex: 0xEA580C) : Color.gray.opacity(0.45))
+                        .foregroundColor(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSubmit)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.white)
+                }
+            }
             .refreshable {
                 await viewModel.performRefreshable {
                     await viewModel.refreshSalaryAdvanceCreateTab()

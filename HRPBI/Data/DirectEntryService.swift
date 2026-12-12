@@ -219,6 +219,53 @@ public final class WorkerIdentityCapabilityCache: @unchecked Sendable {
     }
 }
 
+/// Response contract for `POST /api/direct-entry/entries/{targetEntryId}/temporary-loan/decision` (PR #101).
+public struct TemporaryLoanDecisionResult: Equatable, Sendable {
+    public let decision: String
+    public let changed: Bool
+    public let replayed: Bool
+    public let alreadyConfirmed: Bool?
+    public let alreadyRejected: Bool?
+    public let targetEntryId: String
+    public let homeEntryId: String
+    public let homeProjectName: String
+    public let targetProjectName: String
+    public let intakeConfirmationStatus: String
+    public let countsForRecruitmentKpi: Bool
+    public let duplicateKpiSuppressed: Bool
+    public let notificationsResolvedCount: Int
+
+    public init(
+        decision: String,
+        changed: Bool = false,
+        replayed: Bool = false,
+        alreadyConfirmed: Bool? = nil,
+        alreadyRejected: Bool? = nil,
+        targetEntryId: String = "",
+        homeEntryId: String = "",
+        homeProjectName: String = "",
+        targetProjectName: String = "",
+        intakeConfirmationStatus: String = "CONFIRMED",
+        countsForRecruitmentKpi: Bool = false,
+        duplicateKpiSuppressed: Bool = false,
+        notificationsResolvedCount: Int = 0
+    ) {
+        self.decision = decision
+        self.changed = changed
+        self.replayed = replayed
+        self.alreadyConfirmed = alreadyConfirmed
+        self.alreadyRejected = alreadyRejected
+        self.targetEntryId = targetEntryId
+        self.homeEntryId = homeEntryId
+        self.homeProjectName = homeProjectName
+        self.targetProjectName = targetProjectName
+        self.intakeConfirmationStatus = intakeConfirmationStatus
+        self.countsForRecruitmentKpi = countsForRecruitmentKpi
+        self.duplicateKpiSuppressed = duplicateKpiSuppressed
+        self.notificationsResolvedCount = notificationsResolvedCount
+    }
+}
+
 public final class DirectEntryService: @unchecked Sendable {
     public static let shared = DirectEntryService()
 
@@ -783,6 +830,14 @@ public final class DirectEntryService: @unchecked Sendable {
             d.hoTen.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256)
         )
 
+        let safePhoneField: [String: Any] = {
+            let trimmed = d.sdt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if HrpMaskedPhone.isMasked(trimmed, phoneMaskedFlag: d.phoneMasked) || trimmed.contains("*") {
+                return ["state": "omitted"]
+            }
+            return optionalTextField(trimmed, maxLength: 64)
+        }()
+
         let workerObj: [String: Any] = [
             "gender": genderField,
             "date_of_birth": optionalFreeDateField(d.ngaySinh),
@@ -793,7 +848,7 @@ public final class DirectEntryService: @unchecked Sendable {
             "national_id_issued_at": optionalFreeDateField(d.ngayCap),
             "national_id_issued_place": ["state": "omitted"],
             "address": optionalTextField(d.queQuan, maxLength: 1024),
-            "phone": optionalTextField(d.sdt, maxLength: 64)
+            "phone": safePhoneField
         ]
 
         let bankName = d.nganHang.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1248,6 +1303,90 @@ public final class DirectEntryService: @unchecked Sendable {
         return trimmed.allSatisfy(\.isNumber) && trimmed.count == 12 && trimmed != "000000000000"
     }
 
+    private static func optNullableBool(_ dict: [String: Any], _ keys: String...) -> Bool? {
+        for key in keys {
+            guard let raw = dict[key], !(raw is NSNull) else { continue }
+            if let b = raw as? Bool { return b }
+            if let n = raw as? NSNumber { return n.boolValue }
+            if let s = raw as? String {
+                let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["true", "1", "yes"].contains(lower) { return true }
+                if ["false", "0", "no"].contains(lower) { return false }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - BREAKING #3 Masked Phone Protection Helpers
+
+    /// Protects masked phone values on root profile edits (`PATCH /worker-profiles/{id}` and
+    /// `POST /worker-profiles/{id}/privileged-edit`).
+    /// - When the original phone was masked (`phone_masked == true` or contains `"*"`) and the user
+    ///   left input blank or unchanged masked (`"*"`), returns `(false, nil)` so callers OMIT `"phone"`
+    ///   from `patch` instead of wiping the real DB phone or sending `"*"`.
+    /// - Never returns `shouldInclude == true` for any string containing `"*"`.
+    public static func sanitizePhoneForRootPatch(
+        input: String?,
+        originalPhone: String?,
+        originalPhoneMasked: Bool
+    ) -> (shouldInclude: Bool, value: Any?) {
+        let trimmedInput = input?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isOriginalMasked = HrpMaskedPhone.isMasked(originalPhone, phoneMaskedFlag: originalPhoneMasked)
+        if isOriginalMasked {
+            if trimmedInput.isEmpty || trimmedInput.contains("*") {
+                return (false, nil)
+            }
+            return (true, trimmedInput)
+        }
+        if trimmedInput.contains("*") {
+            return (false, nil)
+        }
+        let trimmedOriginal = originalPhone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmedInput.isEmpty {
+            return trimmedOriginal.isEmpty ? (false, nil) : (true, NSNull())
+        }
+        if trimmedInput == trimmedOriginal {
+            return (false, nil)
+        }
+        return (true, trimmedInput)
+    }
+
+    /// Protects masked phone values on tri-state `worker_details.phone` entry edits
+    /// (`privileged-edit` and `change-requests`).
+    /// - When the baseline phone was masked and the user left input blank or unchanged masked (`"*"`),
+    ///   strictly keeps `["state": "omitted"]` with `changed == false` (NEVER sends `provided` with `"*"`
+    ///   and NEVER sends `intentionally_blank`).
+    public static func sanitizeTriStatePhoneForEntryEdit(
+        input: String?,
+        baselinePhone: String?,
+        baselinePhoneMasked: Bool,
+        baselineState: String? = nil
+    ) -> (dict: [String: Any], changed: Bool) {
+        let trimmedInput = input?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isBaseMasked = HrpMaskedPhone.isMasked(baselinePhone, phoneMaskedFlag: baselinePhoneMasked)
+        if isBaseMasked {
+            if trimmedInput.isEmpty || trimmedInput.contains("*") {
+                return (["state": "omitted"], false)
+            }
+            return (["state": "provided", "value": trimmedInput], true)
+        }
+        if trimmedInput.contains("*") {
+            return (["state": "omitted"], false)
+        }
+        let baseVal = baselinePhone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectiveBaseState = baselineState ?? (baseVal.isEmpty ? "omitted" : "provided")
+        if trimmedInput.isEmpty {
+            if effectiveBaseState == "provided" {
+                return (["state": "intentionally_blank"], true)
+            }
+            return (["state": effectiveBaseState], false)
+        }
+        if effectiveBaseState == "provided" && trimmedInput == baseVal {
+            return (["state": "provided", "value": trimmedInput], false)
+        }
+        return (["state": "provided", "value": trimmedInput], true)
+    }
+
     public static func parseWorkerEntryDetail(_ root: [String: Any]) -> WorkerEntryDetail {
         let entryObj = (root["entry"] as? [String: Any])
             ?? (root["data"] as? [String: Any])
@@ -1483,6 +1622,21 @@ public final class DirectEntryService: @unchecked Sendable {
             fileVers["WORKER_PORTRAIT"] = portraitVer
         }
 
+        let resolvedPhone = phonePair.value ?? entryObj.optNullableString("phone", "phone_number")
+        let phoneFieldObj = wdObj["phone"] as? [String: Any]
+        let rawPhoneMaskedFlag = entryObj.optBool("phone_masked", "phoneMasked", defaultValue: false)
+            || wdObj.optBool("phone_masked", "phoneMasked", defaultValue: false)
+            || (phoneFieldObj?.optBool("phone_masked", "masked", defaultValue: false) ?? false)
+        let phoneMasked = HrpMaskedPhone.isMasked(resolvedPhone, phoneMaskedFlag: rawPhoneMaskedFlag)
+
+        let assignmentKind = entryObj.optNullableString("assignment_kind")
+        let loanHomeEntryId = entryObj.optNullableString("loan_home_entry_id")
+        let loanHomeProjectName = entryObj.optNullableString("loan_home_project_name")
+        let countsForRecruitmentKpi = Self.optNullableBool(entryObj, "counts_for_recruitment_kpi")
+        let activeLoanOutProjectName = entryObj.optNullableString("active_loan_out_project_name")
+        let pendingLoanTargetEntryId = entryObj.optNullableString("pending_loan_target_entry_id")
+        let pendingLoanTargetProjectName = entryObj.optNullableString("pending_loan_target_project_name")
+
         return WorkerEntryDetail(
             entryId: entryId,
             submissionId: submissionId,
@@ -1506,7 +1660,7 @@ public final class DirectEntryService: @unchecked Sendable {
             nationalIdIssuedAt: issuedAtPair.value ?? entryObj.optNullableString("national_id_issued_at", "national_id_issued_date"),
             nationalIdIssuedPlace: issuedPlacePair.value ?? entryObj.optNullableString("national_id_issued_place"),
             address: addressPair.value ?? entryObj.optNullableString("address"),
-            phone: phonePair.value ?? entryObj.optNullableString("phone", "phone_number"),
+            phone: resolvedPhone,
             generalNote: generalNote,
             paymentState: paymentState,
             bankId: bankId,
@@ -1530,7 +1684,15 @@ public final class DirectEntryService: @unchecked Sendable {
             intakeConfirmationStatus: entryObj.optNullableString("intake_confirmation_status"),
             intakeConfirmedAt: entryObj.optNullableString("intake_confirmed_at"),
             transferSourceEntryId: entryObj.optNullableString("transfer_source_entry_id"),
-            inheritedFromEntryId: entryObj.optNullableString("inherited_from_entry_id")
+            inheritedFromEntryId: entryObj.optNullableString("inherited_from_entry_id"),
+            phoneMasked: phoneMasked,
+            assignmentKind: assignmentKind,
+            loanHomeEntryId: loanHomeEntryId,
+            loanHomeProjectName: loanHomeProjectName,
+            countsForRecruitmentKpi: countsForRecruitmentKpi,
+            activeLoanOutProjectName: activeLoanOutProjectName,
+            pendingLoanTargetEntryId: pendingLoanTargetEntryId,
+            pendingLoanTargetProjectName: pendingLoanTargetProjectName
         )
     }
 
@@ -1540,6 +1702,9 @@ public final class DirectEntryService: @unchecked Sendable {
             bankName: detail.rawBankName ?? detail.bankName
         )
         let resolvedSource = detail.resolvedSourceMode
+        let initialPhone = HrpMaskedPhone.isMasked(detail.phone, phoneMaskedFlag: detail.phoneMasked)
+            ? ""
+            : (detail.phone ?? "")
         return DirectEditFormInput(
             employeeCode: detail.employeeCode,
             projectId: detail.projectId,
@@ -1564,7 +1729,7 @@ public final class DirectEntryService: @unchecked Sendable {
             nationalIdIssuedAtUi: DirectEntryContract.isoDateToUiDate(detail.nationalIdIssuedAt ?? ""),
             nationalIdIssuedPlace: detail.nationalIdIssuedPlace ?? "",
             address: detail.address ?? "",
-            phone: detail.phone ?? "",
+            phone: initialPhone,
             accountHolderName: detail.accountHolderName ?? "",
             accountNumber: detail.accountNumber ?? "",
             bankId: resolvedBank.bankId,
@@ -1666,6 +1831,16 @@ public final class DirectEntryService: @unchecked Sendable {
             let baseIssuedUi = DirectEntryContract.isoDateToUiDate(baseline.nationalIdIssuedAt ?? "")
             if cleanIssuedAt != baseIssuedUi && DirectEntryContract.uiDateToIsoDate(cleanIssuedAt).isEmpty {
                 errors["national_id_issued_at"] = "Ngày cấp CCCD không hợp lệ. Hãy nhập đúng DD/MM/YYYY (ví dụ: 20/08/2021) hoặc xóa trống."
+            }
+        }
+
+        let cleanPhone = input.phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanPhone.contains("*") {
+            let isOriginalMasked = HrpMaskedPhone.isMasked(baseline.phone, phoneMaskedFlag: baseline.phoneMasked)
+            let basePhoneTrimmed = (baseline.phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !isOriginalMasked || cleanPhone != basePhoneTrimmed {
+                errors["phone"] = BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                    ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên."
             }
         }
 
@@ -1784,7 +1959,12 @@ public final class DirectEntryService: @unchecked Sendable {
         let issuedAtRes = resolveOptionalField(fieldKey: "national_id_issued_at", baselineValue: baseline.nationalIdIssuedAt, rawInput: input.nationalIdIssuedAtUi, isDate: true)
         let issuedPlaceRes = resolveOptionalField(fieldKey: "national_id_issued_place", baselineValue: baseline.nationalIdIssuedPlace, rawInput: input.nationalIdIssuedPlace, isDate: false)
         let addressRes = resolveOptionalField(fieldKey: "address", baselineValue: baseline.address, rawInput: input.address, isDate: false)
-        let phoneRes = resolveOptionalField(fieldKey: "phone", baselineValue: baseline.phone, rawInput: input.phone, isDate: false)
+        let phoneRes = Self.sanitizeTriStatePhoneForEntryEdit(
+            input: input.phone,
+            baselinePhone: baseline.phone,
+            baselinePhoneMasked: baseline.phoneMasked,
+            baselineState: baseline.workerDetailsStates["phone"]
+        )
 
         let cleanDisplayName = input.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let personalChanged = cleanDisplayName != baseline.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1797,7 +1977,7 @@ public final class DirectEntryService: @unchecked Sendable {
                 "date_of_birth": dobRes.dict ?? ["state": "omitted"],
                 "national_id": nidRes.dict ?? ["state": "omitted"],
                 "address": addressRes.dict ?? ["state": "omitted"],
-                "phone": phoneRes.dict ?? ["state": "omitted"]
+                "phone": phoneRes.dict
             ]
             if let gDict = genderRes.dict { wd["gender"] = gDict }
             if let iaDict = issuedAtRes.dict { wd["national_id_issued_at"] = iaDict }
@@ -1938,17 +2118,79 @@ public final class DirectEntryService: @unchecked Sendable {
         entryId: String,
         expectedEntryVersion: Int,
         patch: [String: Any],
-        reason: String? = nil
+        reason: String? = nil,
+        originalEmploymentStatus: String? = nil,
+        originalPhone: String? = nil,
+        originalPhoneMasked: Bool = false
     ) async -> MiniBiApiResult<WorkerEntryDetail> {
         let cleanId = entryId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else {
             return .failure(message: "Không tìm thấy mã định danh hồ sơ NLĐ.")
         }
+
+        // PR #104 Forward-Compat: reopening status `OFF -> ON` or `OFF -> UNCONFIRMED` requires non-empty `reason`.
+        let normalizedOriginalStatus = originalEmploymentStatus?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if normalizedOriginalStatus == "OFF",
+           let empDict = patch["employment_status"] as? [String: Any] {
+            let nextStatus = empDict.optString("status").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if !nextStatus.isEmpty && nextStatus != "OFF" {
+                let cleanReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if cleanReason.isEmpty {
+                    return .failure(
+                        message: BackendHttpClient.codeMessagesVi["WORKER_EDIT_REASON_REQUIRED"]
+                            ?? "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc.",
+                        httpStatus: 400,
+                        errorCode: "WORKER_EDIT_REASON_REQUIRED"
+                    )
+                }
+            }
+        }
+
+        // BREAKING #3 Masked Phone Protection on `worker_details.phone`:
+        // Never send `"*"` to server and never overwrite a masked DB phone with `intentionally_blank`.
+        var effectivePatch = patch
+        if var wd = effectivePatch["worker_details"] as? [String: Any], let rawPhone = wd["phone"] {
+            let isOriginalMasked = HrpMaskedPhone.isMasked(originalPhone, phoneMaskedFlag: originalPhoneMasked)
+            if let phoneDict = rawPhone as? [String: Any] {
+                let state = phoneDict.optString("state").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let value = phoneDict.optNullableString("value")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if isOriginalMasked {
+                    if state == "intentionally_blank" || (state == "provided" && (value.isEmpty || value.contains("*"))) {
+                        wd["phone"] = ["state": "omitted"]
+                    }
+                } else if value.contains("*") {
+                    return .failure(
+                        message: BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                            ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên.",
+                        httpStatus: 400,
+                        errorCode: "WORKER_PHONE_INVALID"
+                    )
+                }
+            } else if let strPhone = rawPhone as? String {
+                let trimmed = strPhone.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isOriginalMasked {
+                    if trimmed.isEmpty || trimmed.contains("*") {
+                        wd["phone"] = ["state": "omitted"]
+                    }
+                } else if trimmed.contains("*") {
+                    return .failure(
+                        message: BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                            ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên.",
+                        httpStatus: 400,
+                        errorCode: "WORKER_PHONE_INVALID"
+                    )
+                }
+            } else if rawPhone is NSNull, isOriginalMasked {
+                wd["phone"] = ["state": "omitted"]
+            }
+            effectivePatch["worker_details"] = wd
+        }
+
         let encoded = cleanId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanId
         let idemKey = UUID().uuidString.lowercased()
         var body: [String: Any] = [
             "expected_entry_version": max(1, expectedEntryVersion),
-            "patch": patch
+            "patch": effectivePatch
         ]
         if let r = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
             body["reason"] = r
@@ -1965,7 +2207,7 @@ public final class DirectEntryService: @unchecked Sendable {
         guard response.isSuccess else {
             if response.errorCode == "PRIVILEGED_EDIT_INVALID" {
                 return .failure(
-                    message: Self.describePrivilegedEditInvalidError(patch: patch),
+                    message: Self.describePrivilegedEditInvalidError(patch: effectivePatch),
                     httpStatus: response.statusCode,
                     errorCode: response.errorCode
                 )
@@ -1986,6 +2228,166 @@ public final class DirectEntryService: @unchecked Sendable {
         return await fetchWorkerEntryDetail(entryId: cleanId)
     }
 
+    /// Canonical alias for `submitPrivilegedEdit` (entry-level privileged edit with masked-phone and PR #104 reopen guards).
+    public func privilegedEditEntry(
+        entryId: String,
+        expectedEntryVersion: Int,
+        patch: [String: Any],
+        reason: String? = nil,
+        originalEmploymentStatus: String? = nil,
+        originalPhone: String? = nil,
+        originalPhoneMasked: Bool = false
+    ) async -> MiniBiApiResult<WorkerEntryDetail> {
+        await submitPrivilegedEdit(
+            entryId: entryId,
+            expectedEntryVersion: expectedEntryVersion,
+            patch: patch,
+            reason: reason,
+            originalEmploymentStatus: originalEmploymentStatus,
+            originalPhone: originalPhone,
+            originalPhoneMasked: originalPhoneMasked
+        )
+    }
+
+    /// Builds a canonical `POST /api/direct-entry/change-requests` payload with BREAKING #3 masked phone protection.
+    /// When `baseline.phone` was masked and the user left `input.phone` blank or unchanged masked (`"*"`),
+    /// `worker_details.phone` is strictly kept as `["state": "omitted"]` (never `provided` with `"*"` and never `intentionally_blank`).
+    public static func buildChangeRequestPayload(
+        entryId: String,
+        expectedVersion: Int,
+        baseline: WorkerEntryDetail,
+        input: DirectEditFormInput,
+        reason: String,
+        idempotencyKey: String,
+        canEditEmploymentStatus: Bool = true
+    ) -> MiniBiApiResult<[String: Any]> {
+        let cleanEntryId = entryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanEntryId.isEmpty else {
+            return .failure(
+                message: "Không tìm thấy mã định danh hồ sơ NLĐ.",
+                httpStatus: 400,
+                errorCode: "ENTRY_ID_INVALID"
+            )
+        }
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanReason.isEmpty else {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["WORKER_EDIT_REASON_REQUIRED"]
+                    ?? "Vui lòng nhập lý do đề xuất chỉnh sửa.",
+                httpStatus: 400,
+                errorCode: "WORKER_EDIT_REASON_REQUIRED"
+            )
+        }
+
+        let cleanPhone = input.phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanPhone.contains("*") {
+            let isBaseMasked = HrpMaskedPhone.isMasked(baseline.phone, phoneMaskedFlag: baseline.phoneMasked)
+            let basePhoneTrimmed = (baseline.phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !isBaseMasked || cleanPhone != basePhoneTrimmed {
+                return .failure(
+                    message: BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                        ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên.",
+                    httpStatus: 400,
+                    errorCode: "WORKER_PHONE_INVALID"
+                )
+            }
+        }
+
+        let patch = buildDirectEditPatch(
+            baseline: baseline,
+            input: input,
+            canEditEmploymentStatus: canEditEmploymentStatus
+        )
+        let safeVersion = max(1, expectedVersion)
+        var items: [[String: Any]] = []
+
+        var entryFieldProposal: [String: Any] = [:]
+        for key in ["project_id", "first_work_date", "employee_code", "recruiter_id", "collaborator_id", "labor_type", "worker_details"] {
+            if let val = patch[key] {
+                entryFieldProposal[key] = val
+            }
+        }
+        if !entryFieldProposal.isEmpty {
+            items.append([
+                "entry_id": cleanEntryId,
+                "target_kind": "ENTRY_FIELD",
+                "expected_version": safeVersion,
+                "proposal": entryFieldProposal
+            ])
+        }
+        if let paymentProposal = patch["payment"] as? [String: Any] {
+            items.append([
+                "entry_id": cleanEntryId,
+                "target_kind": "PAYMENT",
+                "expected_version": safeVersion,
+                "proposal": paymentProposal
+            ])
+        }
+        if let statusProposal = patch["employment_status"] as? [String: Any] {
+            items.append([
+                "entry_id": cleanEntryId,
+                "target_kind": "WORK_STATUS",
+                "expected_version": safeVersion,
+                "proposal": statusProposal
+            ])
+        }
+
+        guard !items.isEmpty else {
+            return .failure(
+                message: "Chưa có thay đổi thông tin nào để gửi đề xuất.",
+                httpStatus: 400,
+                errorCode: "CHANGE_REQUEST_INVALID"
+            )
+        }
+
+        let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+        return .success([
+            "items": items,
+            "reason": cleanReason,
+            "idempotency_key": cleanIdemKey
+        ])
+    }
+
+    /// Submits a change request to `POST /api/direct-entry/change-requests` with BREAKING #3 masked phone protection.
+    public func submitChangeRequest(
+        entryId: String,
+        expectedVersion: Int,
+        baseline: WorkerEntryDetail,
+        input: DirectEditFormInput,
+        reason: String,
+        idempotencyKey: String,
+        canEditEmploymentStatus: Bool = true
+    ) async -> MiniBiApiResult<[String: Any]> {
+        let payloadResult = Self.buildChangeRequestPayload(
+            entryId: entryId,
+            expectedVersion: expectedVersion,
+            baseline: baseline,
+            input: input,
+            reason: reason,
+            idempotencyKey: idempotencyKey,
+            canEditEmploymentStatus: canEditEmploymentStatus
+        )
+        guard case .success(let payload, _) = payloadResult else {
+            return payloadResult
+        }
+        let headerIdemKey = (payload["idempotency_key"] as? String)
+            ?? DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/change-requests",
+            jsonBody: payload,
+            additionalHeaders: ["Idempotency-Key": headerIdemKey]
+        )
+        guard response.isSuccess else {
+            return .failure(
+                message: response.errorMessage ?? "Gửi đề xuất chỉnh sửa thất bại.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        return .success(response.jsonObject ?? [:], statusCode: response.statusCode)
+    }
+
     // MARK: - Phase 4 Canonical Worker Identity APIs (`/api/direct-entry/worker-profiles/**`)
 
     private static let workerProfileWritableKeys: Set<String> = [
@@ -2000,9 +2402,13 @@ public final class DirectEntryService: @unchecked Sendable {
 
     private func sanitizeProfilePatch(
         _ rawPatch: [String: Any],
-        allowNationalId: Bool
-    ) -> [String: Any] {
+        allowNationalId: Bool,
+        originalPhone: String? = nil,
+        originalPhoneMasked: Bool = false
+    ) -> (patch: [String: Any], errorCode: String?, errorMessage: String?) {
         var sanitized: [String: Any] = [:]
+        let isOriginalPhoneMasked = HrpMaskedPhone.isMasked(originalPhone, phoneMaskedFlag: originalPhoneMasked)
+
         for (rawKey, rawValue) in rawPatch {
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
             if key == "national_id" {
@@ -2013,6 +2419,43 @@ public final class DirectEntryService: @unchecked Sendable {
                 continue
             }
             guard Self.workerProfileWritableKeys.contains(key) else { continue }
+
+            if key == "phone" {
+                if rawValue is NSNull {
+                    // Never wipe real DB phone when original phone was masked.
+                    if !isOriginalPhoneMasked {
+                        sanitized["phone"] = NSNull()
+                    }
+                    continue
+                }
+                guard let str = rawValue as? String else {
+                    return (
+                        [:],
+                        "WORKER_PHONE_INVALID",
+                        BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                            ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên."
+                    )
+                }
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isOriginalPhoneMasked {
+                    // Masked + blank OR masked `"*"` -> OMIT `"phone"` completely from `patch`.
+                    if trimmed.isEmpty || trimmed.contains("*") {
+                        continue
+                    }
+                    sanitized["phone"] = trimmed
+                    continue
+                }
+                if trimmed.contains("*") {
+                    return (
+                        [:],
+                        "WORKER_PHONE_INVALID",
+                        BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                            ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên."
+                    )
+                }
+                sanitized["phone"] = trimmed.isEmpty ? NSNull() : trimmed
+                continue
+            }
 
             if rawValue is NSNull {
                 if key != "display_name" {
@@ -2045,7 +2488,7 @@ public final class DirectEntryService: @unchecked Sendable {
                 }
             }
         }
-        return sanitized
+        return (sanitized, nil, nil)
     }
 
     /// `POST /api/direct-entry/worker-profiles/lookup` (Zero CCCD in URL; caches 404 per `baseUrl`).
@@ -2239,6 +2682,14 @@ public final class DirectEntryService: @unchecked Sendable {
             body["gender"] = normalizedGender
         }
         if let cleanPhone = phone?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanPhone.isEmpty {
+            if cleanPhone.contains("*") {
+                return .failure(
+                    message: BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
+                        ?? "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên.",
+                    httpStatus: 400,
+                    errorCode: "WORKER_PHONE_INVALID"
+                )
+            }
             body["phone"] = cleanPhone
         }
         if let cleanAddress = address?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanAddress.isEmpty {
@@ -2285,12 +2736,14 @@ public final class DirectEntryService: @unchecked Sendable {
         )
     }
 
-    /// `PATCH /api/direct-entry/worker-profiles/[workerId]` (strictly strips `national_id`, Header-only `Idempotency-Key`).
+    /// `PATCH /api/direct-entry/worker-profiles/[workerId]` (strictly strips `national_id`, Header-only `Idempotency-Key`, BREAKING #3 masked phone protection).
     public func patchWorkerProfile(
         workerId: String,
         expectedVersion: Int,
         patch: [String: Any],
-        idempotencyKey: String
+        idempotencyKey: String,
+        originalPhone: String? = nil,
+        originalPhoneMasked: Bool = false
     ) async -> MiniBiApiResult<WorkerProfilePatchResult> {
         let cleanWorkerId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanWorkerId.isEmpty else {
@@ -2300,7 +2753,20 @@ public final class DirectEntryService: @unchecked Sendable {
                 errorCode: "WORKER_PROFILE_ID_REQUIRED"
             )
         }
-        let sanitizedPatch = sanitizeProfilePatch(patch, allowNationalId: false)
+        let sanitizedResult = sanitizeProfilePatch(
+            patch,
+            allowNationalId: false,
+            originalPhone: originalPhone,
+            originalPhoneMasked: originalPhoneMasked
+        )
+        if let errCode = sanitizedResult.errorCode {
+            return .failure(
+                message: sanitizedResult.errorMessage ?? "Số điện thoại người lao động chưa hợp lệ.",
+                httpStatus: 400,
+                errorCode: errCode
+            )
+        }
+        let sanitizedPatch = sanitizedResult.patch
         guard !sanitizedPatch.isEmpty else {
             return .failure(
                 message: "Không có trường thông tin hợp lệ để cập nhật hồ sơ gốc.",
@@ -2344,7 +2810,7 @@ public final class DirectEntryService: @unchecked Sendable {
         )
     }
 
-    /// `POST /api/direct-entry/worker-profiles/[workerId]/projects` (Step 2 attach; flat `employment_status`, omits bank fields when `state != "provided"`, keeps `recruiter_id` + `collaborator_id` separate, never emits stage IDs).
+    /// `POST /api/direct-entry/worker-profiles/[workerId]/projects` (Step 2 attach; flat `employment_status`, omits bank fields when `state != "provided"`, keeps `recruiter_id` + `collaborator_id` separate, never emits stage IDs, supports PR #101 `TEMPORARY_LOAN`).
     public func attachWorkerProfileToProject(
         workerId: String,
         projectId: String,
@@ -2360,6 +2826,8 @@ public final class DirectEntryService: @unchecked Sendable {
         generalNote: String? = nil,
         payment: WorkerAttachPaymentInput? = nil,
         submissionState: String = "SUBMITTED",
+        assignmentKind: String? = nil,
+        loanHomeEntryId: String? = nil,
         idempotencyKey: String
     ) async -> MiniBiApiResult<WorkerProfileAttachResult> {
         let cleanWorkerId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2394,6 +2862,56 @@ public final class DirectEntryService: @unchecked Sendable {
             return ["SUBMITTED", "DRAFT"].contains(s) ? s : "SUBMITTED"
         }()
 
+        let normalizedAssignmentKind: String? = {
+            guard let raw = assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            return raw.uppercased()
+        }()
+        if let kind = normalizedAssignmentKind, kind != "STANDARD" && kind != "TEMPORARY_LOAN" {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["ASSIGNMENT_KIND_INVALID"]
+                    ?? "Loại điều động hồ sơ không hợp lệ.",
+                httpStatus: 400,
+                errorCode: "ASSIGNMENT_KIND_INVALID"
+            )
+        }
+
+        let normalizedProviderLower = providerType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let cleanCollabTrimmed = collaboratorId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasActiveCollaborator = !cleanCollabTrimmed.isEmpty && cleanCollabTrimmed != "__system_vendor__"
+        let cleanLoanHomeEntryId = loanHomeEntryId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if normalizedAssignmentKind == "TEMPORARY_LOAN" {
+            if normalizedProviderLower == "vendor"
+                || normalizedProviderLower == "ctv"
+                || normalizedProviderLower == "hrp_ctv"
+                || hasActiveCollaborator {
+                return .failure(
+                    message: BackendHttpClient.codeMessagesVi["LOAN_INTERNAL_HRP_ONLY"]
+                        ?? "Mượn tạm chỉ áp dụng cho người lao động nội bộ HRP.",
+                    httpStatus: 400,
+                    errorCode: "LOAN_INTERNAL_HRP_ONLY"
+                )
+            }
+            guard normalizedEmpStatus == "ON" else {
+                return .failure(
+                    message: BackendHttpClient.codeMessagesVi["LOAN_REQUIRES_ACTIVE_STATUS"]
+                        ?? "Chỉ có thể tạo đợt mượn tạm khi người lao động đang ở trạng thái Đang làm.",
+                    httpStatus: 400,
+                    errorCode: "LOAN_REQUIRES_ACTIVE_STATUS"
+                )
+            }
+            guard !cleanLoanHomeEntryId.isEmpty else {
+                return .failure(
+                    message: BackendHttpClient.codeMessagesVi["LOAN_HOME_ENTRY_REQUIRED"]
+                        ?? "Vui lòng chọn hồ sơ dự án gốc đang hoạt động để mượn tạm.",
+                    httpStatus: 400,
+                    errorCode: "LOAN_HOME_ENTRY_REQUIRED"
+                )
+            }
+        }
+
         var body: [String: Any] = [
             "project_id": cleanProjectId,
             "first_work_date": isoFirstWorkDate,
@@ -2402,6 +2920,13 @@ public final class DirectEntryService: @unchecked Sendable {
             "employment_status": normalizedEmpStatus,
             "submission_state": normalizedSubState
         ]
+
+        if normalizedAssignmentKind == "TEMPORARY_LOAN" {
+            body["assignment_kind"] = "TEMPORARY_LOAN"
+            body["loan_home_entry_id"] = cleanLoanHomeEntryId
+        } else if normalizedAssignmentKind == "STANDARD" {
+            body["assignment_kind"] = "STANDARD"
+        }
 
         if let cleanTeamId = teamId?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanTeamId.isEmpty {
             body["team_id"] = cleanTeamId
@@ -2496,13 +3021,15 @@ public final class DirectEntryService: @unchecked Sendable {
         return .success(Self.parseWorkerProfileDetail(root), statusCode: response.statusCode)
     }
 
-    /// `POST /api/direct-entry/worker-profiles/[workerId]/privileged-edit` (Header-only `Idempotency-Key`).
+    /// `POST /api/direct-entry/worker-profiles/[workerId]/privileged-edit` (Header-only `Idempotency-Key`, BREAKING #3 masked phone protection).
     public func privilegedEditWorkerProfile(
         workerId: String,
         expectedVersion: Int,
         patch: [String: Any],
         reason: String,
-        idempotencyKey: String
+        idempotencyKey: String,
+        originalPhone: String? = nil,
+        originalPhoneMasked: Bool = false
     ) async -> MiniBiApiResult<WorkerProfilePatchResult> {
         let cleanWorkerId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanWorkerId.isEmpty else {
@@ -2521,7 +3048,20 @@ public final class DirectEntryService: @unchecked Sendable {
                 errorCode: "WORKER_EDIT_REASON_REQUIRED"
             )
         }
-        let sanitizedPatch = sanitizeProfilePatch(patch, allowNationalId: true)
+        let sanitizedResult = sanitizeProfilePatch(
+            patch,
+            allowNationalId: true,
+            originalPhone: originalPhone,
+            originalPhoneMasked: originalPhoneMasked
+        )
+        if let errCode = sanitizedResult.errorCode {
+            return .failure(
+                message: sanitizedResult.errorMessage ?? "Số điện thoại người lao động chưa hợp lệ.",
+                httpStatus: 400,
+                errorCode: errCode
+            )
+        }
+        let sanitizedPatch = sanitizedResult.patch
         guard !sanitizedPatch.isEmpty else {
             return .failure(
                 message: "Không có trường thông tin hợp lệ để chỉnh sửa đặc quyền.",
@@ -2671,6 +3211,73 @@ public final class DirectEntryService: @unchecked Sendable {
         return .success(updatedCount, statusCode: response.statusCode)
     }
 
+    /// `POST /api/direct-entry/entries/{targetEntryId}/temporary-loan/decision` (PR #101).
+    /// Header-only `Idempotency-Key`; strict `z.strictObject` body `{ "decision": "APPROVE" | "REJECT", "note"?: "<trimmed>" }`
+    /// with ZERO `"idempotency_key"` in body. Never marks Worker Identity unavailable on domain 404 (`LOAN_TARGET_NOT_FOUND`).
+    public func submitTemporaryLoanDecision(
+        targetEntryId: String,
+        decision: String,
+        note: String? = nil,
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<TemporaryLoanDecisionResult> {
+        let cleanTargetEntryId = targetEntryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTargetEntryId.isEmpty else {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["LOAN_TARGET_ENTRY_INVALID"]
+                    ?? "Hồ sơ dự án mượn tạm cần xác nhận không hợp lệ.",
+                httpStatus: 400,
+                errorCode: "LOAN_TARGET_ENTRY_INVALID"
+            )
+        }
+
+        let normalizedDecision = decision.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard normalizedDecision == "APPROVE" || normalizedDecision == "REJECT" else {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["LOAN_DECISION_INVALID"]
+                    ?? "Quyết định xử lý yêu cầu mượn tạm không hợp lệ.",
+                httpStatus: 400,
+                errorCode: "LOAN_DECISION_INVALID"
+            )
+        }
+
+        var body: [String: Any] = [
+            "decision": normalizedDecision
+        ]
+        if let rawNote = note {
+            let trimmedNote = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedNote.isEmpty {
+                let hasControlChars = trimmedNote.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+                if trimmedNote.count > 1000 || hasControlChars {
+                    return .failure(
+                        message: BackendHttpClient.codeMessagesVi["LOAN_NOTE_INVALID"]
+                            ?? "Ghi chú xử lý mượn tạm không hợp lệ hoặc vượt quá độ dài cho phép.",
+                        httpStatus: 400,
+                        errorCode: "LOAN_NOTE_INVALID"
+                    )
+                }
+                body["note"] = trimmedNote
+            }
+        }
+
+        let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+        let encodedTargetId = cleanTargetEntryId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanTargetEntryId
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/entries/\(encodedTargetId)/temporary-loan/decision",
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanIdemKey]
+        )
+        // NEVER mark Worker Identity unavailable on domain 404 (`LOAN_TARGET_NOT_FOUND`).
+        guard response.isSuccess, let root = response.jsonObject else {
+            return .failure(
+                message: response.errorMessage ?? "Không thể xử lý yêu cầu mượn tạm người lao động.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        return .success(Self.parseTemporaryLoanDecisionResult(root), statusCode: response.statusCode)
+    }
+
     /// `GET /api/direct-entry/session` — parses `actor.can_manage_worker_review_holds` (default `false`) and canonical session metadata.
     public func fetchDirectEntrySession() async -> MiniBiApiResult<(
         appUserId: String,
@@ -2705,7 +3312,40 @@ public final class DirectEntryService: @unchecked Sendable {
         )
     }
 
-    // MARK: - Phase 4 Worker Identity Parsers
+    // MARK: - Phase 4 Worker Identity & PR #101 Temporary Loan Parsers
+
+    public static func parseLoanHomeCandidates(_ obj: [String: Any]) -> [WorkerLoanHomeCandidate] {
+        obj.optObjectArray("loan_home_candidates").compactMap { item in
+            let entryId = item.optString("entry_id", "id")
+            guard !entryId.isEmpty else { return nil }
+            return WorkerLoanHomeCandidate(
+                entryId: entryId,
+                employeeCode: item.optString("employee_code", "ma_nld"),
+                projectId: item.optString("project_id"),
+                projectName: item.optString("project_name", "project_display"),
+                firstWorkDate: item.optString("first_work_date")
+            )
+        }
+    }
+
+    public static func parseTemporaryLoanDecisionResult(_ root: [String: Any]) -> TemporaryLoanDecisionResult {
+        let obj = (root["data"] as? [String: Any]) ?? root
+        return TemporaryLoanDecisionResult(
+            decision: obj.optString("decision").uppercased(),
+            changed: obj.optBool("changed", defaultValue: false),
+            replayed: obj.optBool("replayed", defaultValue: false),
+            alreadyConfirmed: Self.optNullableBool(obj, "already_confirmed"),
+            alreadyRejected: Self.optNullableBool(obj, "already_rejected"),
+            targetEntryId: obj.optString("target_entry_id"),
+            homeEntryId: obj.optString("home_entry_id"),
+            homeProjectName: obj.optString("home_project_name"),
+            targetProjectName: obj.optString("target_project_name"),
+            intakeConfirmationStatus: obj.optString("intake_confirmation_status", defaultValue: "CONFIRMED").uppercased(),
+            countsForRecruitmentKpi: obj.optBool("counts_for_recruitment_kpi", defaultValue: false),
+            duplicateKpiSuppressed: obj.optBool("duplicate_kpi_suppressed", defaultValue: false),
+            notificationsResolvedCount: obj.optInt("notifications_resolved_count", defaultValue: 0)
+        )
+    }
 
     public static func parseWorkerProfileEpisodeSummary(_ obj: [String: Any]) -> WorkerProfileEpisodeSummary {
         WorkerProfileEpisodeSummary(
@@ -2735,6 +3375,12 @@ public final class DirectEntryService: @unchecked Sendable {
             canAttachProject: actionsObj?.optBool("can_attach_project", defaultValue: false) ?? false
         )
         let activeEpisodes = obj.optObjectArray("active_episodes").map { Self.parseWorkerProfileEpisodeSummary($0) }
+        let phone = obj.optNullableString("phone")
+        let phoneMasked = HrpMaskedPhone.isMasked(
+            phone,
+            phoneMaskedFlag: obj.optBool("phone_masked", "phoneMasked", defaultValue: false)
+        )
+        let loanHomeCandidates = Self.parseLoanHomeCandidates(obj)
         return WorkerProfileSummary(
             workerId: obj.optString("worker_id", "id"),
             workerCode: obj.optString("worker_code"),
@@ -2742,7 +3388,8 @@ public final class DirectEntryService: @unchecked Sendable {
             displayName: obj.optString("display_name"),
             dateOfBirth: obj.optNullableString("date_of_birth"),
             gender: obj.optNullableString("gender"),
-            phone: obj.optNullableString("phone"),
+            phone: phone,
+            phoneMasked: phoneMasked,
             address: obj.optNullableString("address"),
             nationalIdKind: obj.optNullableString("national_id_kind"),
             nationalId: obj.optNullableString("national_id"),
@@ -2756,7 +3403,8 @@ public final class DirectEntryService: @unchecked Sendable {
             updatedAt: obj.optString("updated_at"),
             allowedActions: allowedActions,
             episodeCount: obj.optInt("episode_count", defaultValue: activeEpisodes.count),
-            activeEpisodes: activeEpisodes
+            activeEpisodes: activeEpisodes,
+            loanHomeCandidates: loanHomeCandidates
         )
     }
 
@@ -2811,6 +3459,12 @@ public final class DirectEntryService: @unchecked Sendable {
             return arr.map { Self.parseWorkerProfileRevision($0) }
         }()
         let workerId = obj.optString("worker_id", "id")
+        let phone = obj.optNullableString("phone")
+        let phoneMasked = HrpMaskedPhone.isMasked(
+            phone,
+            phoneMaskedFlag: obj.optBool("phone_masked", "phoneMasked", defaultValue: false)
+        )
+        let loanHomeCandidates = Self.parseLoanHomeCandidates(obj)
         return WorkerProfileDetail(
             workerId: workerId,
             requestedWorkerId: obj.optNullableString("requested_worker_id") ?? workerId,
@@ -2820,7 +3474,8 @@ public final class DirectEntryService: @unchecked Sendable {
             displayName: obj.optString("display_name"),
             dateOfBirth: obj.optNullableString("date_of_birth"),
             gender: obj.optNullableString("gender"),
-            phone: obj.optNullableString("phone"),
+            phone: phone,
+            phoneMasked: phoneMasked,
             address: obj.optNullableString("address"),
             nationalIdKind: obj.optNullableString("national_id_kind"),
             nationalId: obj.optNullableString("national_id"),
@@ -2835,13 +3490,19 @@ public final class DirectEntryService: @unchecked Sendable {
             allowedActions: allowedActions,
             episodeCount: obj.optInt("episode_count", defaultValue: episodes.count),
             episodes: episodes,
-            revisions: revisions
+            revisions: revisions,
+            loanHomeCandidates: loanHomeCandidates
         )
     }
 
     public static func parseWorkerSearchHit(_ obj: [String: Any]) -> WorkerSearchHit {
         let linked: Bool? = (obj["worker_account_linked"] as? Bool)
         let canReset: Bool? = (obj["can_reset_worker_password"] as? Bool)
+        let phone = obj.optNullableString("phone")
+        let phoneMasked = HrpMaskedPhone.isMasked(
+            phone,
+            phoneMaskedFlag: obj.optBool("phone_masked", "phoneMasked", defaultValue: false)
+        )
         return WorkerSearchHit(
             workerId: obj.optString("worker_id", "id"),
             workerCode: obj.optString("worker_code"),
@@ -2849,7 +3510,8 @@ public final class DirectEntryService: @unchecked Sendable {
             displayName: obj.optString("display_name"),
             dateOfBirth: obj.optNullableString("date_of_birth"),
             gender: obj.optNullableString("gender"),
-            phone: obj.optNullableString("phone"),
+            phone: phone,
+            phoneMasked: phoneMasked,
             address: obj.optNullableString("address"),
             nationalIdKind: obj.optNullableString("national_id_kind"),
             nationalId: obj.optNullableString("national_id"),
@@ -2888,7 +3550,8 @@ public final class DirectEntryService: @unchecked Sendable {
             readAt: obj.optNullableString("read_at"),
             resolvedAt: obj.optNullableString("resolved_at"),
             resolutionReason: obj.optNullableString("resolution_reason"),
-            createdAt: obj.optString("created_at")
+            createdAt: obj.optString("created_at"),
+            notificationKind: obj.optNullableString("notification_kind")
         )
     }
 
@@ -2918,7 +3581,14 @@ public final class DirectEntryService: @unchecked Sendable {
             intakeConfirmedAt: root.optNullableString("intake_confirmed_at"),
             transferSourceEntryId: root.optNullableString("transfer_source_entry_id"),
             conflictingEpisode: conflictingEpisode,
-            reconciliationHoldId: root.optNullableString("reconciliation_hold_id")
+            reconciliationHoldId: root.optNullableString("reconciliation_hold_id"),
+            assignmentKind: root.optNullableString("assignment_kind"),
+            loanHomeEntryId: root.optNullableString("loan_home_entry_id"),
+            loanHomeProjectName: root.optNullableString("loan_home_project_name"),
+            countsForRecruitmentKpi: Self.optNullableBool(root, "counts_for_recruitment_kpi"),
+            activeLoanOutProjectName: root.optNullableString("active_loan_out_project_name"),
+            pendingLoanTargetEntryId: root.optNullableString("pending_loan_target_entry_id"),
+            pendingLoanTargetProjectName: root.optNullableString("pending_loan_target_project_name")
         )
     }
 

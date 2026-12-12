@@ -3836,6 +3836,12 @@ public final class WorkReportsAndReportingService {
         let workingCount = kpiObj.optInt("working_count", "workingCount", "on_count", "onCount")
         let waitingCount = kpiObj.optInt("waiting_count", "waitingCount", "unconfirmed_count", "unconfirmedCount")
         let leftCount = kpiObj.optInt("left_count", "leftCount", "off_count", "offCount")
+        let temporaryLoanActiveCount = kpiObj.optNullableInt(
+            "temporary_loan_active_count", "temporaryLoanActiveCount"
+        )
+        let temporaryLoanHiredCount = kpiObj.optNullableInt(
+            "temporary_loan_hired_count", "temporaryLoanHiredCount"
+        )
 
         let workingRatePct: Double? = {
             if kpiObj["working_rate_pct"] != nil || kpiObj["workingRatePct"] != nil {
@@ -4021,7 +4027,9 @@ public final class WorkReportsAndReportingService {
             dedupeKey: dedupeKey,
             hiredInPeriodCount: hiredInPeriodCount,
             allScopeTotal: allScopeTotal,
-            providerFilter: providerFilter
+            providerFilter: providerFilter,
+            temporaryLoanActiveCount: temporaryLoanActiveCount,
+            temporaryLoanHiredCount: temporaryLoanHiredCount
         )
 
         let legacyModels = buildLegacyOverviewAndTeamReport(

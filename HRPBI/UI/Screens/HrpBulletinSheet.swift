@@ -731,11 +731,13 @@ public struct HrpBulletinSheet: View {
                 }
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.86), value: selectedBulletinId)
-            .background(theme.background.ignoresSafeArea())
+            .background(SemanticColors.canvasCalm.ignoresSafeArea())
             .navigationTitle(HrpBulletinContract.screenTitle)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color.white, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     if selectedBulletinId != nil {
                         Button {
                             HapticsManager.selection()
@@ -749,23 +751,35 @@ public struct HrpBulletinSheet: View {
                                 Image(systemName: "chevron.left")
                                     .font(.caption.weight(.bold))
                                 Text("Danh sách")
+                                    .font(.subheadline.weight(.medium))
                             }
+                            .foregroundColor(SemanticColors.textPrimary)
                         }
-                    } else {
-                        Button("Đóng") {
-                            viewModel.selectedBulletinDetailId = nil
-                            dismiss()
-                        }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if selectedBulletinId == nil && viewModel.unreadBulletinCount > 0 {
+                        .buttonStyle(.plain)
+                    } else if viewModel.unreadBulletinCount > 0 {
                         Button("Đọc tất cả") {
                             HapticsManager.selection()
                             viewModel.markAllBulletinsRead()
                         }
                         .font(.subheadline.weight(.semibold))
+                        .foregroundColor(theme.primary)
                     }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        HapticsManager.selection()
+                        viewModel.selectedBulletinDetailId = nil
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Đóng")
+                    .accessibilityIdentifier("bulletin_close_button")
                 }
             }
             .onAppear {
@@ -805,39 +819,24 @@ public struct HrpBulletinSheet: View {
     private func bulletinListView(theme: MiniBiThemePalette) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                // Category Filter Bar
+                // Category Filter Bar (Visual Calm borderless tonal chips — 34pt Capsule)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(HrpBulletinCategory.filterCases) { category in
                             let isSelected = viewModel.selectedBulletinCategory == category
-                            Button {
-                                HapticsManager.selection()
+                            HrpTonalChip(
+                                title: category.titleVi,
+                                isSelected: isSelected,
+                                systemImage: category.iconName,
+                                accessibilityId: "bulletin_category_\(category.rawValue)"
+                            ) {
                                 withAnimation(.easeOut(duration: 0.18)) {
                                     viewModel.selectedBulletinCategory = category
                                 }
                                 if HrpBulletinContract.REMOTE_API_ENABLED {
                                     Task { await viewModel.selectBulletinCategory(category) }
                                 }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: category.iconName)
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text(category.titleVi)
-                                        .font(.caption.weight(isSelected ? .bold : .medium))
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(isSelected ? theme.primary.opacity(0.14) : Color.white)
-                                )
-                                .foregroundColor(isSelected ? theme.primary : SemanticColors.textSecondary)
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .stroke(isSelected ? theme.primary.opacity(0.75) : SemanticColors.borderSubtle, lineWidth: 1)
-                                )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.vertical, 2)
@@ -1072,7 +1071,10 @@ public struct HrpBulletinSheet: View {
             .padding(14)
             .hrpCardSurface(
                 cornerRadius: HrpDesignTokens.radiusCard,
-                borderColor: !item.isRead ? theme.primary.opacity(0.34) : SemanticColors.borderSubtle.opacity(0.85)
+                fill: .white,
+                borderColor: !item.isRead ? theme.primary.opacity(0.32) : SemanticColors.cardHairline,
+                lineWidth: !item.isRead ? 0.85 : 0.5,
+                showShadow: false
             )
         }
         .buttonStyle(HrpPressableButtonStyle())
