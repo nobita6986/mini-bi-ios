@@ -1,15 +1,13 @@
 import SwiftUI
 
-// MARK: - Login Screen
-// Mirrors Android's `ui/screens/LoginScreen.kt` 100%
+// MARK: - Login Screen (Internal HRP Staff Only — Partner/CTV Portal Closed in v1.1.7)
 
-// MARK: - Account Type Selector
+// MARK: - Account Type Selector (HRP Only)
 public enum LoginAccountType: String, CaseIterable {
     case hrp = "HRP"
-    case partner = "Vendor / CTV"
 
     public var savedAccountKind: SavedLoginAccountKind {
-        self == .partner ? .partner : .hrp
+        .hrp
     }
 }
 
@@ -23,10 +21,16 @@ public struct LoginScreen: View {
     @State private var isPasswordVisible: Bool = false
     @State private var accountPendingDeletion: SavedLoginAccount?
     @FocusState private var focusedField: LoginFocusField?
-    @State private var selectedAccountType: LoginAccountType = .hrp
 
     public init(viewModel: MiniBiViewModel) {
         self.viewModel = viewModel
+    }
+
+    private var savedHrpAccounts: [SavedLoginAccount] {
+        viewModel.savedAccounts(for: .hrp).filter { account in
+            account.accountKind == .hrp
+                && SavedLoginAccount.inferLegacyAccountKind(role: account.role) == .hrp
+        }
     }
 
     public var body: some View {
@@ -78,53 +82,19 @@ public struct LoginScreen: View {
                     }
                     .padding(.bottom, 4)
 
-                    // Account type selector (HRP / Vendor · CTV)
-                    HStack(spacing: 0) {
-                        ForEach(LoginAccountType.allCases, id: \.self) { type in
-                            Button {
-                                HapticsManager.selection()
-                                selectedAccountType = type
-                                viewModel.loginIdentifierInput = ""
-                                viewModel.loginPasswordInput = ""
-                                viewModel.loginErrorMessage = nil
-                                viewModel.pendingLoginMode = (type == .partner) ? "partner" : nil
-                            } label: {
-                                Text(type.rawValue)
-                                    .font(.subheadline.weight(selectedAccountType == type ? .bold : .regular))
-                                    .foregroundColor(
-                                        selectedAccountType == type ? .white : SemanticColors.textSecondary
-                                    )
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(
-                                        selectedAccountType == type ? theme.primary : Color.clear
-                                    )
-                            }
-                            .disabled(viewModel.isLoggingIn)
-                            .accessibilityLabel(type.rawValue)
-                            .accessibilityAddTraits(selectedAccountType == type ? .isSelected : [])
-                        }
-                    }
-                    .background(SemanticColors.borderSubtle.opacity(0.3))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .accessibilityIdentifier("login_account_type_row")
-                    .padding(.horizontal, 18)
-
-                    // Login Card (22pt continuous squircle)
+                    // Login Card (22pt continuous squircle — Internal HRP Staff Only)
                     VStack(alignment: .leading, spacing: 16) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Đăng Nhập Tài Khoản")
                                 .font(.title3.weight(.bold))
                                 .foregroundColor(SemanticColors.textPrimary)
-                            Text(selectedAccountType == .partner
-                                ? "Nhập mã Vendor hoặc CTV đã được cấp"
-                                : "Sử dụng email hoặc mã nhân viên đã đăng ký")
+                            Text("Sử dụng email hoặc mã nhân viên nội bộ HRP đã đăng ký")
                                 .font(.caption)
                                 .foregroundColor(SemanticColors.textMuted)
                         }
 
-                        // Saved Login Accounts (isolated per account type: HRP vs Vendor / CTV)
-                        let currentSavedAccounts = viewModel.savedAccounts(for: selectedAccountType.savedAccountKind)
+                        // Saved HRP Login Accounts (strictly filtered to internal HRP staff)
+                        let currentSavedAccounts = savedHrpAccounts
                         if !currentSavedAccounts.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Tài khoản đã lưu (chạm để đăng nhập nhanh)")
@@ -191,33 +161,27 @@ public struct LoginScreen: View {
                                     .hrpMutedTile(cornerRadius: HrpDesignTokens.radiusMD)
                                 }
                             }
-                            .accessibilityIdentifier(
-                                selectedAccountType == .partner
-                                    ? "saved_partner_accounts_section"
-                                    : "saved_hrp_accounts_section"
-                            )
+                            .accessibilityIdentifier("saved_hrp_accounts_section")
                             Divider()
                         }
 
                         // Identifier Input
-                        let identifierLabel = selectedAccountType == .partner ? "Mã Vendor / CTV" : "Email hoặc ID nhân viên"
-                        let identifierPlaceholder = selectedAccountType == .partner ? "Nhập mã tài khoản" : "Nhập email hoặc mã ID"
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(identifierLabel)
+                            Text("Email hoặc ID nhân viên")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(SemanticColors.textSecondary)
 
                             HStack(spacing: 10) {
-                                Image(systemName: selectedAccountType == .partner ? "building.2.fill" : "person.fill")
+                                Image(systemName: "person.fill")
                                     .foregroundColor(theme.primary)
-                                TextField(identifierPlaceholder, text: $viewModel.loginIdentifierInput)
+                                TextField("Nhập email hoặc mã ID", text: $viewModel.loginIdentifierInput)
                                     .focused($focusedField, equals: .identifier)
                                     .submitLabel(.next)
                                     .onSubmit {
                                         focusedField = .password
                                     }
                                     .textContentType(.username)
-                                    .keyboardType(selectedAccountType == .partner ? .asciiCapable : .emailAddress)
+                                    .keyboardType(.emailAddress)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled(true)
                                     .foregroundColor(SemanticColors.textPrimary)
@@ -295,12 +259,8 @@ public struct LoginScreen: View {
                             .animation(.easeOut(duration: 0.15), value: focusedField)
                         }
 
-                        // Remember Login Toggle (separated for HRP and Vendor / CTV)
-                        Toggle(
-                            isOn: selectedAccountType == .partner
-                                ? $viewModel.rememberPartnerLoginChecked
-                                : $viewModel.rememberLoginChecked
-                        ) {
+                        // Remember Login Toggle (HRP internal accounts only)
+                        Toggle(isOn: $viewModel.rememberLoginChecked) {
                             Text("Lưu tài khoản đã đăng nhập")
                                 .font(.subheadline)
                                 .foregroundColor(SemanticColors.textSecondary)
@@ -391,7 +351,7 @@ public struct LoginScreen: View {
             }
         }
         .onAppear {
-            selectedAccountType = (viewModel.pendingLoginMode == "partner") ? .partner : .hrp
+            viewModel.pendingLoginMode = nil
         }
     }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SafariServices
 
 // MARK: - Universal Keyboard Dismissal Utilities
 
@@ -246,6 +247,16 @@ public enum SemanticColors {
     public static let textMuted = Color(hex: 0x64748B)
     public static let borderSubtle = Color(hex: 0xE2E8F0)
     public static let surfaceMuted = Color(hex: 0xF5F4F2)
+
+    // Visual Calm tokens (v1.1.7)
+    public static let canvasCalm = Color(hex: 0xF6F7F9)
+    public static let cardHairline = Color(hex: 0xE6E9EF)
+    public static let chipIdleBg = Color(hex: 0xF1F3F7)
+    public static let chipIdleText = Color(hex: 0x334155)
+    public static let chipSelectedBg = Color(hex: 0xFFF1E6)
+    public static let chipSelectedBorder = Color(hex: 0xFDBA74)
+    public static let chipSelectedText = Color(hex: 0xC2410C)
+    public static let switcherTrackBg = Color(hex: 0xECEFF4)
 }
 
 // MARK: - Appllama Design Tokens, Haptics & Reusable Modifiers
@@ -259,6 +270,16 @@ public enum HrpDesignTokens {
     public static let radiusCard: CGFloat = 16
     /// Login card, hero cards, bottom sheets (22pt continuous)
     public static let radiusHero: CGFloat = 22
+
+    // Visual Calm color token mirrors
+    public static let canvasCalm = SemanticColors.canvasCalm
+    public static let cardHairline = SemanticColors.cardHairline
+    public static let chipIdleBg = SemanticColors.chipIdleBg
+    public static let chipIdleText = SemanticColors.chipIdleText
+    public static let chipSelectedBg = SemanticColors.chipSelectedBg
+    public static let chipSelectedBorder = SemanticColors.chipSelectedBorder
+    public static let chipSelectedText = SemanticColors.chipSelectedText
+    public static let switcherTrackBg = SemanticColors.switcherTrackBg
 }
 
 public enum HapticsManager {
@@ -1253,5 +1274,388 @@ public extension Color {
         let g = Double((hex >> 8) & 0xFF) / 255.0
         let b = Double(hex & 0xFF) / 255.0
         self.init(.sRGB, red: r, green: g, blue: b, opacity: alpha)
+    }
+}
+
+// MARK: - Visual Calm Reusable UI Components (v1.1.7)
+
+public struct HrpUnderlineTabs<Item: Identifiable & Hashable>: View {
+    public let items: [Item]
+    @Binding public var selection: Item
+    public let title: (Item) -> String
+    public let badgeCount: ((Item) -> Int?)?
+    public let accentColor: Color
+    public let scrollable: Bool
+    public let accessibilityIdPrefix: String?
+    public let onSelect: ((Item) -> Void)?
+
+    @Namespace private var indicatorNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(
+        items: [Item],
+        selection: Binding<Item>,
+        title: @escaping (Item) -> String,
+        badgeCount: ((Item) -> Int?)? = nil,
+        accentColor: Color = Color(hex: 0xEA580C),
+        scrollable: Bool = false,
+        accessibilityIdPrefix: String? = nil,
+        onSelect: ((Item) -> Void)? = nil
+    ) {
+        self.items = items
+        self._selection = selection
+        self.title = title
+        self.badgeCount = badgeCount
+        self.accentColor = accentColor
+        self.scrollable = scrollable
+        self.accessibilityIdPrefix = accessibilityIdPrefix
+        self.onSelect = onSelect
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            if scrollable {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(items) { item in
+                            tabButton(for: item, equalWidth: false)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(items) { item in
+                        tabButton(for: item, equalWidth: true)
+                    }
+                }
+                .padding(.horizontal, 8)
+            }
+
+            Rectangle()
+                .fill(SemanticColors.cardHairline)
+                .frame(height: 0.5)
+        }
+        .background(Color.white)
+    }
+
+    @ViewBuilder
+    private func tabButton(for item: Item, equalWidth: Bool) -> some View {
+        let isSelected = selection == item
+        let count = badgeCount?(item)
+        let btn = Button {
+            if selection != item {
+                HapticsManager.selection()
+                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.25, dampingFraction: 0.82)) {
+                    selection = item
+                }
+            }
+            onSelect?(item)
+        } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: 5) {
+                    Text(title(item))
+                        .font(.subheadline.weight(isSelected ? .bold : .medium))
+                        .foregroundColor(isSelected ? accentColor : SemanticColors.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+
+                    if let count, count > 0 {
+                        Text(count > 99 ? "99+" : "\(count)")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(isSelected ? SemanticColors.chipSelectedBg : SemanticColors.chipIdleBg)
+                            .foregroundColor(isSelected ? SemanticColors.chipSelectedText : SemanticColors.textSecondary)
+                            .clipShape(Capsule())
+                    }
+                }
+                .padding(.horizontal, equalWidth ? 6 : 12)
+                .frame(minHeight: 42)
+                .frame(maxWidth: equalWidth ? .infinity : nil)
+
+                ZStack {
+                    Color.clear.frame(height: 2.5)
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 1.25, style: .continuous)
+                            .fill(accentColor)
+                            .frame(height: 2.5)
+                            .padding(.horizontal, equalWidth ? 8 : 6)
+                            .matchedGeometryEffect(id: "hrp_underline_tab_indicator", in: indicatorNamespace)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+
+        if let prefix = accessibilityIdPrefix {
+            btn.accessibilityIdentifier("\(prefix)_\(item.id)")
+        } else {
+            btn
+        }
+    }
+}
+
+public struct HrpTonalChip: View {
+    public let title: String
+    public let isSelected: Bool
+    public let systemImage: String?
+    public let badgeCount: Int?
+    public let accessibilityId: String?
+    public let action: () -> Void
+
+    public init(
+        title: String,
+        isSelected: Bool,
+        systemImage: String? = nil,
+        badgeCount: Int? = nil,
+        accessibilityId: String? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.isSelected = isSelected
+        self.systemImage = systemImage
+        self.badgeCount = badgeCount
+        self.accessibilityId = accessibilityId
+        self.action = action
+    }
+
+    public var body: some View {
+        let button = Button {
+            HapticsManager.selection()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                if let systemImage, !systemImage.isEmpty {
+                    Image(systemName: systemImage)
+                        .font(.caption.weight(.semibold))
+                }
+                Text(title)
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                if let badgeCount, badgeCount > 0 {
+                    Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule().fill(
+                                isSelected
+                                    ? SemanticColors.chipSelectedBorder.opacity(0.45)
+                                    : Color.white.opacity(0.85)
+                            )
+                        )
+                }
+            }
+            .foregroundColor(isSelected ? SemanticColors.chipSelectedText : SemanticColors.chipIdleText)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(minHeight: 34)
+            .background(
+                Capsule()
+                    .fill(isSelected ? SemanticColors.chipSelectedBg : SemanticColors.chipIdleBg)
+            )
+            .overlay(
+                Capsule()
+                    .stroke(isSelected ? SemanticColors.chipSelectedBorder : Color.clear, lineWidth: isSelected ? 1 : 0)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(HrpPressableButtonStyle(scaleAmount: 0.96))
+
+        if let accessibilityId, !accessibilityId.isEmpty {
+            button.accessibilityIdentifier(accessibilityId)
+        } else {
+            button
+        }
+    }
+}
+
+public struct HrpCompactFab: View {
+    public let title: String
+    public let systemImage: String
+    public let backgroundColor: Color
+    public let accessibilityId: String?
+    public let action: () -> Void
+
+    public init(
+        title: String,
+        systemImage: String = "plus",
+        backgroundColor: Color = Color(hex: 0xEA580C),
+        accessibilityId: String? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.backgroundColor = backgroundColor
+        self.accessibilityId = accessibilityId
+        self.action = action
+    }
+
+    public var body: some View {
+        let button = Button {
+            HapticsManager.lightImpact()
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 18, weight: .semibold))
+                if !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(height: 44)
+            .background(Capsule().fill(backgroundColor))
+            .shadow(color: backgroundColor.opacity(0.28), radius: 8, x: 0, y: 4)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(HrpPressableButtonStyle(scaleAmount: 0.96))
+
+        if let accessibilityId, !accessibilityId.isEmpty {
+            button.accessibilityIdentifier(accessibilityId)
+        } else {
+            button
+        }
+    }
+}
+
+public struct HrpSafariSheet: UIViewControllerRepresentable {
+    public let url: URL
+    public let preferredControlTintColor: UIColor
+
+    public init(
+        url: URL,
+        preferredControlTintColor: UIColor = UIColor(red: 234.0 / 255.0, green: 88.0 / 255.0, blue: 12.0 / 255.0, alpha: 1.0)
+    ) {
+        self.url = url
+        self.preferredControlTintColor = preferredControlTintColor
+    }
+
+    public static func isSupportedWebURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    public static func validatedWebURL(_ raw: String?) -> URL? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let parsed = URL(string: trimmed),
+              isSupportedWebURL(parsed) else {
+            return nil
+        }
+        return parsed
+    }
+
+    public func makeUIViewController(context: Context) -> UIViewController {
+        guard Self.isSupportedWebURL(url) else {
+            return UIHostingController(
+                rootView: VStack(spacing: 12) {
+                    Image(systemName: "link.badge.plus")
+                        .font(.title2)
+                        .foregroundColor(SemanticColors.textMuted)
+                    Text("Liên kết không hợp lệ hoặc không được hỗ trợ.")
+                        .font(.subheadline)
+                        .foregroundColor(SemanticColors.textSecondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+            )
+        }
+        let config = SFSafariViewController.Configuration()
+        config.entersReaderIfAvailable = false
+        config.barCollapsingEnabled = true
+        let safari = SFSafariViewController(url: url, configuration: config)
+        safari.preferredControlTintColor = preferredControlTintColor
+        safari.dismissButtonStyle = .close
+        return safari
+    }
+
+    public func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+}
+
+public struct HrpFlowLayout: Layout {
+    public var spacing: CGFloat
+    public var rowSpacing: CGFloat
+
+    public init(spacing: CGFloat = 8, rowSpacing: CGFloat = 8) {
+        self.spacing = spacing
+        self.rowSpacing = rowSpacing
+    }
+
+    private struct Placement {
+        let index: Int
+        let origin: CGPoint
+        let size: CGSize
+    }
+
+    public func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        computeLayout(maxWidth: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    public func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let result = computeLayout(maxWidth: bounds.width, subviews: subviews)
+        for placement in result.placements {
+            let point = CGPoint(
+                x: bounds.minX + placement.origin.x,
+                y: bounds.minY + placement.origin.y
+            )
+            subviews[placement.index].place(
+                at: point,
+                anchor: .topLeading,
+                proposal: ProposedViewSize(placement.size)
+            )
+        }
+    }
+
+    private func computeLayout(maxWidth: CGFloat, subviews: Subviews) -> (size: CGSize, placements: [Placement]) {
+        guard !subviews.isEmpty else { return (.zero, []) }
+        let isBounded = maxWidth.isFinite && maxWidth > 0
+        let childProposal = ProposedViewSize(width: isBounded ? maxWidth : nil, height: nil)
+
+        var placements: [Placement] = []
+        placements.reserveCapacity(subviews.count)
+
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var maxUsedWidth: CGFloat = 0
+
+        for (index, subview) in subviews.enumerated() {
+            let size = subview.sizeThatFits(childProposal)
+            if x > 0 && isBounded && (x + size.width > maxWidth) {
+                x = 0
+                y += rowHeight + rowSpacing
+                rowHeight = 0
+            }
+            placements.append(Placement(index: index, origin: CGPoint(x: x, y: y), size: size))
+            x += size.width
+            maxUsedWidth = max(maxUsedWidth, x)
+            x += spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+
+        let totalHeight = y + rowHeight
+        let totalWidth = isBounded ? maxWidth : maxUsedWidth
+        return (CGSize(width: totalWidth, height: totalHeight), placements)
     }
 }

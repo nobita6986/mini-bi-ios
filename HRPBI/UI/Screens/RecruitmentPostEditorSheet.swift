@@ -29,6 +29,19 @@ struct RecruitmentPostEditorSheet: View {
         return true
     }
 
+    private var isEditMode: Bool {
+        if case .edit = viewModel.recruitmentPostEditorMode {
+            return true
+        }
+        return false
+    }
+
+    private var isMissingManagedActorPhone: Bool {
+        guard !isEditMode, let context, context.hasActorPhoneField else { return false }
+        let phone = context.actorPhone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return phone.isEmpty
+    }
+
     private var submitButtonTitle: String {
         switch viewModel.recruitmentPostEditorMode {
         case .create: return "Đăng tin"
@@ -81,7 +94,7 @@ struct RecruitmentPostEditorSheet: View {
                             Text(submitButtonTitle).bold()
                         }
                     }
-                    .disabled(viewModel.recruitmentPostEditorSubmitting)
+                    .disabled(viewModel.recruitmentPostEditorSubmitting || isMissingManagedActorPhone)
                     .accessibilityIdentifier("recruitment_post_editor_submit_button")
                 }
             }
@@ -198,9 +211,50 @@ struct RecruitmentPostEditorSheet: View {
                     : "Chi tiết ca làm việc (tuỳ chọn)",
                 text: $viewModel.recruitmentPostEditorDraft.shiftDetails
             )
-            TextField("Quản lý phụ trách *", text: $viewModel.recruitmentPostEditorDraft.managerName)
-            TextField("SĐT quản lý *", text: $viewModel.recruitmentPostEditorDraft.managerPhone)
-                .keyboardType(.phonePad)
+            if isEditMode {
+                HStack {
+                    Text("Quản lý phụ trách")
+                        .foregroundColor(SemanticColors.textSecondary)
+                    Spacer()
+                    Text(viewModel.recruitmentPostEditorDraft.managerName)
+                        .multilineTextAlignment(.trailing)
+                }
+                HStack {
+                    Text("SĐT người đăng")
+                        .foregroundColor(SemanticColors.textSecondary)
+                    Spacer()
+                    Text(viewModel.recruitmentPostEditorDraft.managerPhone.isEmpty ? "—" : viewModel.recruitmentPostEditorDraft.managerPhone)
+                        .multilineTextAlignment(.trailing)
+                }
+            } else {
+                TextField("Quản lý phụ trách *", text: $viewModel.recruitmentPostEditorDraft.managerName)
+                if let context, context.hasActorPhoneField {
+                    if let actorPhone = context.actorPhone, !actorPhone.isEmpty {
+                        HStack {
+                            Text("SĐT người đăng")
+                                .foregroundColor(SemanticColors.textSecondary)
+                            Spacer()
+                            Text(actorPhone)
+                                .foregroundColor(SemanticColors.textPrimary)
+                                .multilineTextAlignment(.trailing)
+                        }
+                        .accessibilityIdentifier("recruitment_post_editor_actor_phone_readonly")
+                    } else {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(SemanticColors.dangerText)
+                            Text("Bạn cần cập nhật Số điện thoại trong Hồ sơ cá nhân trước khi đăng tin tuyển dụng.")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(SemanticColors.dangerText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityIdentifier("recruitment_post_editor_actor_phone_missing_warning")
+                    }
+                } else {
+                    TextField("SĐT quản lý *", text: $viewModel.recruitmentPostEditorDraft.managerPhone)
+                        .keyboardType(.phonePad)
+                }
+            }
             TextField("Lịch cung ứng / phỏng vấn", text: $viewModel.recruitmentPostEditorDraft.supplyScheduleText)
             TextField("Số lượng dự kiến", text: $viewModel.recruitmentPostEditorDraft.expectedHeadcountText)
                 .keyboardType(.numberPad)

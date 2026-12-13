@@ -1039,6 +1039,31 @@ public final class WorkReportsAndReportingService {
         return .success(items, statusCode: response.statusCode)
     }
 
+    public func fetchReviewSubmissionDetail(
+        obligationIdUuid: String,
+        fallback: WorkReportReviewItem? = nil
+    ) async -> MiniBiApiResult<WorkReportReviewItem> {
+        let cleanId = obligationIdUuid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else {
+            return .failure(message: "Không tìm thấy mã kỳ báo cáo cần xem.")
+        }
+        let encoded = cleanId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanId
+        let response = await httpClient.request(
+            method: "GET",
+            path: "/api/work-reports/reviews/\(encoded)"
+        )
+        guard response.isSuccess else {
+            return .failure(
+                message: response.errorMessage ?? "Không tải được chi tiết báo cáo chờ duyệt.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        let root = response.jsonObject ?? [:]
+        let item = Self.parseReviewDetailResponse(root, fallback: fallback)
+        return .success(item, statusCode: response.statusCode)
+    }
+
     public func decideReview(
         submissionId: Int64,
         decision: String,
@@ -1554,7 +1579,9 @@ public final class WorkReportsAndReportingService {
                 return ([:], verified, true)
             }
             let dataObj = (root["data"] as? [String: Any]) ?? root
-            let items = root.optObjectArray("items", "teams")
+            let listObj = (dataObj["list"] as? [String: Any]) ?? (root["list"] as? [String: Any])
+            let items = (listObj?.optObjectArray("teams", "items") ?? [])
+                .ifEmpty(root.optObjectArray("items", "teams"))
                 .ifEmpty(dataObj.optObjectArray("items", "teams"))
             for item in items {
                 let teamId = item.optString("team_id", "id")
@@ -3836,6 +3863,12 @@ public final class WorkReportsAndReportingService {
         let workingCount = kpiObj.optInt("working_count", "workingCount", "on_count", "onCount")
         let waitingCount = kpiObj.optInt("waiting_count", "waitingCount", "unconfirmed_count", "unconfirmedCount")
         let leftCount = kpiObj.optInt("left_count", "leftCount", "off_count", "offCount")
+        let temporaryLoanActiveCount = kpiObj.optNullableInt(
+            "temporary_loan_active_count", "temporaryLoanActiveCount"
+        )
+        let temporaryLoanHiredCount = kpiObj.optNullableInt(
+            "temporary_loan_hired_count", "temporaryLoanHiredCount"
+        )
 
         let workingRatePct: Double? = {
             if kpiObj["working_rate_pct"] != nil || kpiObj["workingRatePct"] != nil {
@@ -4021,7 +4054,9 @@ public final class WorkReportsAndReportingService {
             dedupeKey: dedupeKey,
             hiredInPeriodCount: hiredInPeriodCount,
             allScopeTotal: allScopeTotal,
-            providerFilter: providerFilter
+            providerFilter: providerFilter,
+            temporaryLoanActiveCount: temporaryLoanActiveCount,
+            temporaryLoanHiredCount: temporaryLoanHiredCount
         )
 
         let legacyModels = buildLegacyOverviewAndTeamReport(
@@ -5193,10 +5228,11 @@ public final class WorkReportsAndReportingService {
             ?? obObj.optNullableString("latest_rejection_reason", "review_note", "review_comment", "reject_reason", "comment")
             ?? submissionObj?.optNullableString("latest_rejection_reason", "review_note", "review_comment", "reject_reason", "comment")
             ?? fallback?.reviewComment
-        let unitName = obObj.optNullableString("org_unit_name", "unit_name", "department_name")
+        let unitName = obObj.optNullableString("team_display_name", "org_unit_name", "unit_name", "department_name")
+            ?? dataRoot.optNullableString("team_display_name", "org_unit_name", "unit_name", "department_name")
             ?? fallback?.unitName
-        let assigneeUserId = obObj.optString("assignee_user_id", "subject_user_id", "app_user_id", "user_id")
-            .ifEmpty(dataRoot.optString("assignee_user_id", "subject_user_id", "app_user_id", "user_id"))
+        let assigneeUserId = obObj.optString("assignee_app_user_id", "assignee_user_id", "subject_user_id", "app_user_id", "user_id")
+            .ifEmpty(dataRoot.optString("assignee_app_user_id", "assignee_user_id", "subject_user_id", "app_user_id", "user_id"))
             .ifEmpty(fallback?.assigneeUserId ?? "")
         let assigneeDisplayName = obObj.optString("assignee_display_name", "subject_display_name", "assignee_name", "employee_display_name")
             .ifEmpty(dataRoot.optString("assignee_display_name", "subject_display_name", "assignee_name", "employee_display_name"))
@@ -5287,9 +5323,9 @@ public final class WorkReportsAndReportingService {
         let templateName = obj.optString("template_display_name", "template_name", "display_name", "title", defaultValue: "Báo cáo công việc")
         let periodType = obj.optString("period_type", defaultValue: "WEEKLY")
         let periodKey = obj.optString("period_key", "period")
-        let reporterName = obj.optString("subject_display_name", "reporter_name", "author_name", "user_name", defaultValue: "Nhân sự")
-        let reporterCode = obj.optString("subject_user_id", "reporter_code", "author_code", "username")
-        let unitName = obj.optString("org_unit_name", "unit_name", "department_name")
+        let reporterName = obj.optString("assignee_display_name", "subject_display_name", "reporter_name", "author_name", "user_name", defaultValue: "Nhân sự")
+        let reporterCode = obj.optString("assignee_app_user_id", "assignee_user_id", "subject_user_id", "reporter_code", "author_code", "username")
+        let unitName = obj.optString("team_display_name", "org_unit_name", "unit_name", "department_name")
         let submittedAt = obj.optNullableString("submitted_at", "last_submitted_at", "created_at")
         let submissionState = obj.optString("submission_state", "state", "status", defaultValue: WorkReportsContract.stateSubmitted)
         let version = max(1, obj.optInt("submission_version", "version", defaultValue: 1))
@@ -5304,6 +5340,112 @@ public final class WorkReportsAndReportingService {
             ?? (obj["answers"] as? [String: Any])
             ?? [:]
         let formPayload = Self.extractFormPayloadStrings(rawPayloadDict)
+
+        return WorkReportReviewItem(
+            id: submissionId,
+            submissionIdUuid: submissionIdUuid.isEmpty ? String(submissionId) : submissionIdUuid,
+            obligationId: obligationId,
+            obligationIdUuid: obligationIdUuid.isEmpty ? String(obligationId) : obligationIdUuid,
+            templateName: templateName,
+            periodType: periodType,
+            periodKey: periodKey,
+            reporterName: reporterName,
+            reporterCode: reporterCode,
+            unitName: unitName,
+            submittedAt: submittedAt,
+            submissionState: submissionState,
+            version: version,
+            sections: sections,
+            formPayload: formPayload
+        )
+    }
+
+    public static func parseReviewDetailResponse(
+        _ root: [String: Any],
+        fallback: WorkReportReviewItem? = nil
+    ) -> WorkReportReviewItem {
+        let dataRoot = (root["detail"] as? [String: Any])
+            ?? (root["data"] as? [String: Any])
+            ?? root
+        let obObj = (dataRoot["obligation"] as? [String: Any]) ?? dataRoot
+        let templateObj = (dataRoot["template"] as? [String: Any]) ?? (obObj["template"] as? [String: Any])
+        let submissionObj = (dataRoot["submission"] as? [String: Any]) ?? (obObj["submission"] as? [String: Any])
+        let currentRevisionObj = (dataRoot["current_revision"] as? [String: Any]) ?? (obObj["current_revision"] as? [String: Any])
+        let revisionsArr = dataRoot.optObjectArray("revisions").ifEmpty(obObj.optObjectArray("revisions"))
+
+        let submissionIdUuid = submissionObj?.optString("submission_id", "id")
+            .ifEmpty(obObj.optString("submission_id"))
+            .ifEmpty(fallback?.submissionIdUuid ?? "")
+            ?? (fallback?.submissionIdUuid ?? "")
+        let obligationIdUuid = obObj.optString("obligation_id", "id")
+            .ifEmpty(fallback?.obligationIdUuid ?? "")
+            .ifEmpty(submissionIdUuid)
+        let submissionId = submissionObj?.optInt64("submission_id", "id")
+            ?? obObj.optInt64("submission_id")
+            ?? fallback?.id
+            ?? deterministicIdHash(submissionIdUuid)
+        let obligationId = obObj.optInt64("obligation_id", "id")
+            ?? fallback?.obligationId
+            ?? deterministicIdHash(obligationIdUuid)
+        let templateName = templateObj?.optString("display_name", "template_name", "name", "title")
+            .ifEmpty(obObj.optString("template_display_name", "template_name", "display_name", "title"))
+            .ifEmpty(fallback?.templateName ?? "Báo cáo công việc")
+            ?? (fallback?.templateName ?? "Báo cáo công việc")
+        let periodType = obObj.optString("period_type")
+            .ifEmpty(templateObj?.optString("period_type") ?? "")
+            .ifEmpty(fallback?.periodType ?? "WEEKLY")
+        let periodKey = obObj.optString("period_key", "period")
+            .ifEmpty(fallback?.periodKey ?? "")
+        let reporterName = dataRoot.optString("assignee_display_name", "subject_display_name")
+            .ifEmpty(obObj.optString("assignee_display_name", "subject_display_name", "reporter_name", "author_name", "user_name"))
+            .ifEmpty(fallback?.reporterName ?? "Nhân sự")
+        let reporterCode = dataRoot.optString("assignee_app_user_id", "assignee_user_id", "subject_user_id")
+            .ifEmpty(obObj.optString("assignee_app_user_id", "assignee_user_id", "subject_user_id", "reporter_code", "author_code", "username"))
+            .ifEmpty(fallback?.reporterCode ?? "")
+        let unitName = dataRoot.optString("team_display_name", "org_unit_name")
+            .ifEmpty(obObj.optString("team_display_name", "org_unit_name", "unit_name", "department_name"))
+            .ifEmpty(fallback?.unitName ?? "")
+        let submittedAt = submissionObj?.optNullableString("submitted_at", "last_submitted_at", "created_at")
+            ?? obObj.optNullableString("submitted_at", "last_submitted_at", "created_at")
+            ?? fallback?.submittedAt
+        let submissionState = submissionObj?.optString("state", "submission_state", "status")
+            .ifEmpty(obObj.optString("submission_state", "state", "status"))
+            .ifEmpty(fallback?.submissionState ?? WorkReportsContract.stateSubmitted)
+            ?? (fallback?.submissionState ?? WorkReportsContract.stateSubmitted)
+        let version = max(
+            1,
+            submissionObj?.optInt("version", "submission_version")
+                ?? obObj.optInt("submission_version", "version")
+                ?? fallback?.version
+                ?? 1
+        )
+
+        let schemaRaw: Any? = templateObj?["schema_json"]
+            ?? templateObj?["schema"]
+            ?? templateObj?["form_schema"]
+            ?? obObj["schema_json"]
+            ?? obObj["schema"]
+            ?? obObj["form_schema"]
+            ?? dataRoot["schema_json"]
+            ?? dataRoot["schema"]
+        let parsedSections = WorkReportsContract.parseDynamicSections(schemaRaw)
+        let sections = parsedSections.isEmpty ? (fallback?.sections ?? []) : parsedSections
+
+        let firstRevisionPayload = (revisionsArr.first?["payload_json"] as? [String: Any])
+            ?? (revisionsArr.first?["payload"] as? [String: Any])
+        let rawPayloadDict = (currentRevisionObj?["payload_json"] as? [String: Any])
+            ?? (currentRevisionObj?["payload"] as? [String: Any])
+            ?? firstRevisionPayload
+            ?? (submissionObj?["payload_json"] as? [String: Any])
+            ?? (submissionObj?["draft_payload_json"] as? [String: Any])
+            ?? (submissionObj?["form_payload"] as? [String: Any])
+            ?? (obObj["payload_json"] as? [String: Any])
+            ?? (dataRoot["payload_json"] as? [String: Any])
+            ?? [:]
+        var formPayload = Self.extractFormPayloadStrings(rawPayloadDict)
+        if formPayload.isEmpty, let fbPayload = fallback?.formPayload, !fbPayload.isEmpty {
+            formPayload = fbPayload
+        }
 
         return WorkReportReviewItem(
             id: submissionId,
