@@ -307,6 +307,8 @@ public struct RecruitmentPostContext: Equatable, Sendable {
     public let provinces: [RecruitmentPostProvinceOption]
     public let industrialParks: [RecruitmentPostIndustrialParkOption]
     public let laborTypes: [RecruitmentPostLaborTypeOption]
+    public let actorPhone: String?
+    public let hasActorPhoneField: Bool
 
     public init(
         canCreate: Bool,
@@ -314,7 +316,9 @@ public struct RecruitmentPostContext: Equatable, Sendable {
         filterProjects: [RecruitmentPostProjectSummary],
         provinces: [RecruitmentPostProvinceOption],
         industrialParks: [RecruitmentPostIndustrialParkOption],
-        laborTypes: [RecruitmentPostLaborTypeOption]
+        laborTypes: [RecruitmentPostLaborTypeOption],
+        actorPhone: String? = nil,
+        hasActorPhoneField: Bool = false
     ) {
         self.canCreate = canCreate
         self.managedProjects = managedProjects
@@ -322,6 +326,9 @@ public struct RecruitmentPostContext: Equatable, Sendable {
         self.provinces = provinces
         self.industrialParks = industrialParks
         self.laborTypes = laborTypes
+        let trimmedActorPhone = actorPhone?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.actorPhone = (trimmedActorPhone?.isEmpty == false) ? trimmedActorPhone : nil
+        self.hasActorPhoneField = hasActorPhoneField
     }
 }
 
@@ -1107,6 +1114,8 @@ public enum RecruitmentPostContract {
             return "Yêu cầu chứa trường quyền hạn không được phép."
         case "RECRUITMENT_POST_SNAPSHOT_INVALID":
             return "Danh sách tin tuyển dụng đã thay đổi, đang làm mới dữ liệu."
+        case "RECRUITMENT_POST_ACTOR_PHONE_REQUIRED":
+            return "Bạn cần cập nhật Số điện thoại trong Hồ sơ cá nhân trước khi đăng tin tuyển dụng."
         case "RECRUITMENT_POST_UNAVAILABLE":
             return "Không thể tải dữ liệu tin tuyển dụng lúc này. Vui lòng thử lại."
         default:
@@ -1157,8 +1166,10 @@ public enum RecruitmentPostContract {
         return "/api/recruitment-posts/\(encoded)"
     }
 
-    public static func buildContextPath() -> String {
-        "/api/recruitment-posts/context"
+    public static func buildContextPath(includeActorPhone: Bool = false) -> String {
+        includeActorPhone
+            ? "/api/recruitment-posts/context?include_actor_phone=true"
+            : "/api/recruitment-posts/context"
     }
 
     public static func buildMineListPath(
@@ -1594,13 +1605,19 @@ public enum RecruitmentPostContract {
             )
         }
 
+        let hasActorPhoneField = data.keys.contains("actor_phone")
+        let rawActorPhone = (data["actor_phone"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let actorPhone = (rawActorPhone?.isEmpty == false) ? rawActorPhone : nil
+
         return RecruitmentPostContext(
             canCreate: canCreate,
             managedProjects: managedProjects,
             filterProjects: filterProjects,
             provinces: provinces,
             industrialParks: industrialParks,
-            laborTypes: laborTypes
+            laborTypes: laborTypes,
+            actorPhone: actorPhone,
+            hasActorPhoneField: hasActorPhoneField
         )
     }
 
@@ -1627,8 +1644,7 @@ public enum RecruitmentPostContract {
         allowWithdrawn: Bool = false
     ) throws -> RecruitmentPostListResult {
         let actualKeys = Set(data.keys)
-        let allowedKeys = listDataKeys.union(listOptionalKeys)
-        if !listDataKeys.isSubset(of: actualKeys) || !actualKeys.isSubset(of: allowedKeys) {
+        if !listDataKeys.isSubset(of: actualKeys) {
             throw RecruitmentPostContractError.invalidContract("Cấu trúc list data không khớp contract.")
         }
         guard let rawItems = data["items"] as? [Any] else {
@@ -2140,7 +2156,7 @@ public enum RecruitmentPostContract {
 
     private static func requireExactKeys(_ obj: [String: Any], _ expectedKeys: Set<String>, label: String) throws {
         let actualKeys = Set(obj.keys)
-        if actualKeys != expectedKeys {
+        if !expectedKeys.isSubset(of: actualKeys) {
             throw RecruitmentPostContractError.invalidContract("Cấu trúc \(label) không khớp contract.")
         }
     }
@@ -2352,10 +2368,17 @@ public final class RecruitmentPostService: @unchecked Sendable {
     }
 
     public func getContext() async -> MiniBiApiResult<RecruitmentPostContext> {
-        let response = await httpClient.request(
+        var response = await httpClient.request(
             method: "GET",
-            path: RecruitmentPostContract.buildContextPath()
+            path: RecruitmentPostContract.buildContextPath(includeActorPhone: true)
         )
+        let normalizedCode = response.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if response.statusCode == 400 && normalizedCode == "RECRUITMENT_POST_INPUT_INVALID" {
+            response = await httpClient.request(
+                method: "GET",
+                path: RecruitmentPostContract.buildContextPath(includeActorPhone: false)
+            )
+        }
         guard response.isSuccess, let root = response.jsonObject else {
             let code = response.errorCode
             return .failure(

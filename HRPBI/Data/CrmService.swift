@@ -243,6 +243,8 @@ public enum CrmAttemptOutcome: String, CaseIterable, Identifiable, Equatable, Ha
     public var id: String { rawValue }
     public var labelVi: String { CrmLabels.attemptOutcomeLabel(self) }
 
+    public static let agentAllowedOutcomes: [CrmAttemptOutcome] = allCases.filter { $0 != .connectedDoNotContact }
+
     public var isMeaningfulTwoWayDefault: Bool {
         switch self {
         case .connectedInterested,
@@ -396,7 +398,11 @@ public enum CrmStopCareAction: String, CaseIterable, Identifiable, Equatable, Ha
         .cancelStopCareProposal
     ]
 
-    public static let managerActions: [CrmStopCareAction] = allCases
+    public static let managerActions: [CrmStopCareAction] = [
+        .moveToStopCare,
+        .rejectStopCareProposal,
+        .restoreToPool
+    ]
 
     public static func fromRaw(_ raw: String?) -> CrmStopCareAction? {
         guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), !clean.isEmpty else {
@@ -1337,6 +1343,10 @@ public struct CrmAccessContext: Equatable, Sendable {
 
     public var isManagerOrAdmin: Bool {
         canManageCrm || canAdminCrm || isFullAdmin
+    }
+
+    public var canAccessOperationalLeads: Bool {
+        canOperateLeads || isManagerOrAdmin
     }
 
     public var hasDisputeResolverAccess: Bool {
@@ -4532,6 +4542,12 @@ public enum CrmContract {
     ) -> Result<[String: Any], CrmValidationFailure> {
         guard expectedVersion >= 1 else {
             return .failure(CrmValidationFailure(code: "CRM_VALIDATION_ERROR", message: "Phiên bản hồ sơ không hợp lệ."))
+        }
+        if isAgentOnly && outcome == .connectedDoNotContact {
+            return .failure(CrmValidationFailure(
+                code: "CRM_FORBIDDEN",
+                message: "Nhân viên CRM không có quyền đánh dấu Không liên hệ (DNC)."
+            ))
         }
 
         let effectiveMarkDnc = isAgentOnly ? false : markDoNotContact

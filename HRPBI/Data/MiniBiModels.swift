@@ -3506,7 +3506,7 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         documents: [WorkerDocumentSummary] = [],
         workerDetailsStates: [String: String] = [:],
         fileVersions: [String: Int] = [:],
-        canDirectEdit: Bool = true,
+        canDirectEdit: Bool = false,
         workerId: String? = nil,
         workerCode: String? = nil,
         workerProfileVersion: Int? = nil,

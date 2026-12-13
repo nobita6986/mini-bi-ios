@@ -25,8 +25,13 @@ public struct CrmHubScreen: View {
     }
 
     private var visibleSubTabs: [CrmHubSubTab] {
-        var tabs: [CrmHubSubTab] = [.profiles, .inbox]
-        if viewModel.crmAccess.canManageCrm || viewModel.crmAccess.canViewBodAnalytics {
+        var tabs: [CrmHubSubTab] = []
+        if viewModel.crmAccess.canOperateLeads {
+            tabs.append(contentsOf: [.profiles, .inbox])
+        }
+        if viewModel.crmAccess.canManageCrm
+            || viewModel.crmAccess.canViewBodAnalytics
+            || viewModel.crmAccess.hasDisputeResolverAccess {
             tabs.append(.manage)
         }
         return tabs
@@ -36,7 +41,7 @@ public struct CrmHubScreen: View {
         if visibleSubTabs.contains(viewModel.crmSelectedSubTab) {
             return viewModel.crmSelectedSubTab
         }
-        return .profiles
+        return visibleSubTabs.first ?? .manage
     }
 
     private var subTabBinding: Binding<CrmHubSubTab> {
@@ -254,11 +259,14 @@ public struct CrmHubScreen: View {
         if !didInitialLoad {
             didInitialLoad = true
             async let catalogsTask: Void = viewModel.loadCrmCatalogs()
-            async let leadsTask: Void = viewModel.loadCrmLeads(reset: true)
-            async let presetsTask: Void = viewModel.loadCrmPolicyAndPresets()
             async let handoffsTask: Void = viewModel.loadCrmHandoffs()
-            _ = await (catalogsTask, leadsTask, presetsTask, handoffsTask)
-            if viewModel.crmAccess.hasDisputeResolverAccess {
+            _ = await (catalogsTask, handoffsTask)
+            if viewModel.crmAccess.canOperateLeads {
+                async let leadsTask: Void = viewModel.loadCrmLeads(reset: true)
+                async let presetsTask: Void = viewModel.loadCrmPolicyAndPresets()
+                _ = await (leadsTask, presetsTask)
+            }
+            if viewModel.crmAccess.canOperateLeads || viewModel.crmAccess.hasDisputeResolverAccess {
                 await viewModel.loadCrmDisputes(page: 1)
             }
         }
@@ -2530,7 +2538,10 @@ private struct CrmQuickLogSheet: View {
                             .font(.caption.weight(.semibold))
                             .foregroundColor(SemanticColors.textSecondary)
                         HrpFlowLayout(spacing: 8, rowSpacing: 8) {
-                            ForEach(CrmAttemptOutcome.allCases) { item in
+                            let allowedOutcomes = viewModel.crmAccess.isAgentOnly
+                                ? CrmAttemptOutcome.agentAllowedOutcomes
+                                : CrmAttemptOutcome.allCases
+                            ForEach(allowedOutcomes) { item in
                                 HrpTonalChip(
                                     title: CrmLabels.attemptOutcomeLabel(item),
                                     isSelected: outcome == item
@@ -3917,10 +3928,25 @@ private struct CrmStopCareSheet: View {
     let detail: CrmCareCycleDetail
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedAction: CrmStopCareAction = .proposeStopCare
+    @State private var selectedAction: CrmStopCareAction
     @State private var selectedReason: CrmStopCareReasonCode = .unreachableOrWrongNumber
     @State private var note: String = ""
     @State private var localError: String? = nil
+
+    init(viewModel: MiniBiViewModel, detail: CrmCareCycleDetail) {
+        self.viewModel = viewModel
+        self.detail = detail
+        let isAgentOnly = viewModel.crmAccess.isAgentOnly
+        let initialAction: CrmStopCareAction
+        if detail.cycle.archivedToStopCare && !isAgentOnly {
+            initialAction = .restoreToPool
+        } else if detail.cycle.hasStopCareProposal {
+            initialAction = isAgentOnly ? .cancelStopCareProposal : .moveToStopCare
+        } else {
+            initialAction = isAgentOnly ? .proposeStopCare : .moveToStopCare
+        }
+        self._selectedAction = State(initialValue: initialAction)
+    }
 
     private var availableActions: [CrmStopCareAction] {
         viewModel.crmAccess.isAgentOnly ? CrmStopCareAction.agentActions : CrmStopCareAction.managerActions
@@ -4060,7 +4086,7 @@ private struct CrmStopCareSheet: View {
             } else if detail.cycle.hasStopCareProposal {
                 selectedAction = viewModel.crmAccess.isAgentOnly ? .cancelStopCareProposal : .moveToStopCare
             } else {
-                selectedAction = .proposeStopCare
+                selectedAction = viewModel.crmAccess.isAgentOnly ? .proposeStopCare : .moveToStopCare
             }
         }
     }
@@ -4841,7 +4867,10 @@ private struct CrmHandoffsAndDisputesSheet: View {
                     Button {
                         Task {
                             await viewModel.loadCrmHandoffs()
-                            await viewModel.loadCrmDisputes(page: 1, status: disputeStatusFilter)
+                            if (viewModel.crmAccess.canOperateLeads || viewModel.crmAccess.hasDisputeResolverAccess)
+                                && !viewModel.crmAccess.isPureBodViewer {
+                                await viewModel.loadCrmDisputes(page: 1, status: disputeStatusFilter)
+                            }
                         }
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -4853,7 +4882,10 @@ private struct CrmHandoffsAndDisputesSheet: View {
             selectedTab = initialTab
             Task {
                 await viewModel.loadCrmHandoffs()
-                await viewModel.loadCrmDisputes(page: 1, status: disputeStatusFilter)
+                if (viewModel.crmAccess.canOperateLeads || viewModel.crmAccess.hasDisputeResolverAccess)
+                    && !viewModel.crmAccess.isPureBodViewer {
+                    await viewModel.loadCrmDisputes(page: 1, status: disputeStatusFilter)
+                }
             }
         }
         .sheet(item: $rejectingHandoff) { item in

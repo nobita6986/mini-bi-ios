@@ -616,10 +616,7 @@ public enum SalaryAdvanceContract {
     }
 
     public static func describeWorkerEligibility(_ worker: SalaryAdvanceWorkerOption) -> SalaryAdvanceEligibilityDescription {
-        var reasons = worker.ineligibleReasons.map { workerIneligibleReasonLabel($0) }
-        if !worker.hasPortrait && !worker.ineligibleReasons.contains("WORKER_PORTRAIT_MISSING") {
-            reasons.append("Thiếu ảnh chân dung NLĐ")
-        }
+        let reasons = worker.ineligibleReasons.map { workerIneligibleReasonLabel($0) }
         let portraitStatusLabel = worker.hasPortrait ? "Đã có ảnh chân dung" : "Thiếu ảnh chân dung"
         if worker.isEligible && reasons.isEmpty {
             return SalaryAdvanceEligibilityDescription(
@@ -1125,9 +1122,16 @@ public enum SalaryAdvanceContract {
             return "Yêu cầu vừa thay đổi hoặc bị trùng phiên gửi trước đó. Đã làm mới mã phiên, vui lòng bấm gửi lại."
         case "SALARY_ADVANCE_HISTORY_FILTER_INVALID":
             return "Bộ lọc kỳ lịch sử ứng lương không hợp lệ. Vui lòng kiểm tra lại tháng hoặc khoảng ngày."
+        case "SALARY_ADVANCE_STATE_CONFLICT":
+            return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_STATE_CONFLICT"]
+                ?? "Trạng thái đơn tạm ứng đã thay đổi trước đó. Vui lòng tải lại để cập nhật."
         case "SALARY_ADVANCE_UNAVAILABLE":
             return "Hệ thống tạm thời chưa xử lý được yêu cầu. Vui lòng thử lại."
         default:
+            if let upper = code?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+               let mapped = BackendHttpClient.codeMessagesVi[upper] {
+                return mapped
+            }
             if httpStatus == 409 {
                 return "Yêu cầu bị xung đột phiên gửi. Đã làm mới mã phiên, vui lòng thử lại."
             }
@@ -1619,12 +1623,21 @@ public final class SalaryAdvanceService {
     ) async -> MiniBiApiResult<SalaryAdvanceRequestListResponse> {
         var queryItems: [URLQueryItem] = [
             URLQueryItem(name: "queue", value: queue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()),
-            URLQueryItem(name: "project_id", value: projectFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "ALL" : projectFilter.trimmingCharacters(in: .whitespacesAndNewlines)),
-            URLQueryItem(name: "request_state", value: requestStateFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "ALL" : requestStateFilter.trimmingCharacters(in: .whitespacesAndNewlines)),
-            URLQueryItem(name: "evidence_review_state", value: evidenceStateFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "ALL" : evidenceStateFilter.trimmingCharacters(in: .whitespacesAndNewlines)),
             URLQueryItem(name: "page_size", value: String(min(100, max(1, pageSize)))),
             URLQueryItem(name: "include_badge", value: includeBadge ? "1" : "0")
         ]
+        let cleanProject = projectFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanProject.isEmpty && cleanProject.uppercased() != "ALL" {
+            queryItems.append(URLQueryItem(name: "project_id", value: cleanProject))
+        }
+        let cleanRequestState = requestStateFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanRequestState.isEmpty && cleanRequestState.uppercased() != "ALL" {
+            queryItems.append(URLQueryItem(name: "request_state", value: cleanRequestState))
+        }
+        let cleanEvidenceState = evidenceStateFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanEvidenceState.isEmpty && cleanEvidenceState.uppercased() != "ALL" {
+            queryItems.append(URLQueryItem(name: "evidence_review_state", value: cleanEvidenceState))
+        }
         let cleanSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSearch.isEmpty {
             queryItems.append(URLQueryItem(name: "search", value: cleanSearch))

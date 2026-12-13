@@ -1119,20 +1119,29 @@ struct WorkReportReviewDetailSheet: View {
     let review: WorkReportReviewItem
     @Environment(\.dismiss) private var dismiss
     @State private var commentInput: String = ""
+    @State private var loadedDetail: WorkReportReviewItem?
+    @State private var isLoadingDetail: Bool = false
+    @State private var detailErrorMessage: String?
+    @State private var detailReloadTick: Int = 0
+
+    private var effectiveReview: WorkReportReviewItem {
+        loadedDetail ?? review
+    }
 
     var body: some View {
         let theme = viewModel.selectedTheme
+        let displayReview = effectiveReview
 
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(review.templateName)
+                        Text(displayReview.templateName)
                             .font(.title3.weight(.bold))
-                        Text("Người nộp: \(review.reporterName) · Đơn vị: \(review.unitName)")
+                        Text("Người nộp: \(displayReview.reporterName) · Đơn vị: \(displayReview.unitName.isEmpty ? "—" : displayReview.unitName)")
                             .font(.caption)
                             .foregroundColor(SemanticColors.textSecondary)
-                        Text("Kỳ: \(WorkReportsContract.formatPeriodKeyVi(review.periodKey))")
+                        Text("Kỳ: \(WorkReportsContract.formatPeriodKeyVi(displayReview.periodKey)) · v\(displayReview.version)")
                             .font(.caption.weight(.semibold))
                             .monospacedDigit()
                             .foregroundColor(theme.primary)
@@ -1141,12 +1150,50 @@ struct WorkReportReviewDetailSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
 
-                    ForEach(review.sections) { sec in
+                    if isLoadingDetail && displayReview.sections.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Đang tải nội dung báo cáo...")
+                                .font(.subheadline)
+                                .foregroundColor(SemanticColors.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
+                    } else if let err = detailErrorMessage, !err.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(SemanticColors.dangerText)
+                                Text(err)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(SemanticColors.dangerText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Button("Thử lại") {
+                                detailReloadTick += 1
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(theme.primary)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
+                    } else if displayReview.sections.isEmpty {
+                        Text("Chưa có dữ liệu biểu mẫu chi tiết cho kỳ báo cáo này.")
+                            .font(.caption)
+                            .foregroundColor(SemanticColors.textSecondary)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
+                    }
+
+                    ForEach(displayReview.sections) { sec in
                         VStack(alignment: .leading, spacing: 8) {
                             Text(sec.title)
                                 .font(.headline)
                             ForEach(sec.fields) { f in
-                                let rawVal = review.formPayload[f.id] ?? ""
+                                let rawVal = displayReview.formPayload[f.id] ?? ""
                                 let displayVal: String = {
                                     if f.isBooleanType {
                                         let lower = rawVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1187,7 +1234,7 @@ struct WorkReportReviewDetailSheet: View {
                                 KeyboardDismissal.dismiss()
                                 Task {
                                     await viewModel.submitWorkReportReviewDecision(
-                                        review: review,
+                                        review: effectiveReview,
                                         decision: WorkReportsContract.decisionReject,
                                         comment: commentInput
                                     )
@@ -1202,13 +1249,14 @@ struct WorkReportReviewDetailSheet: View {
                                     .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                             }
                             .buttonStyle(HrpPressableButtonStyle())
+                            .disabled(isLoadingDetail)
 
                             Button {
                                 HapticsManager.success()
                                 KeyboardDismissal.dismiss()
                                 Task {
                                     await viewModel.submitWorkReportReviewDecision(
-                                        review: review,
+                                        review: effectiveReview,
                                         decision: WorkReportsContract.decisionApprove,
                                         comment: commentInput
                                     )
@@ -1223,6 +1271,7 @@ struct WorkReportReviewDetailSheet: View {
                                     .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                             }
                             .buttonStyle(HrpPressableButtonStyle())
+                            .disabled(isLoadingDetail)
                         }
                     }
                     .padding(14)
@@ -1234,6 +1283,20 @@ struct WorkReportReviewDetailSheet: View {
             .dismissKeyboardOnTapOutside()
             .navigationTitle("Duyệt báo cáo")
             .navigationBarTitleDisplayMode(.inline)
+            .task(id: detailReloadTick) {
+                isLoadingDetail = true
+                detailErrorMessage = nil
+                let res = await viewModel.fetchWorkReportReviewDetail(review: review)
+                isLoadingDetail = false
+                switch res {
+                case .success(let fetched, _):
+                    loadedDetail = fetched
+                case .failure(let message, _, _, _):
+                    if !res.isCancelledRequest {
+                        detailErrorMessage = message
+                    }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Đóng") {

@@ -1584,13 +1584,17 @@ public final class MiniBiViewModel: ObservableObject {
                     if self.crmCatalogs == nil {
                         await self.loadCrmCatalogs()
                     }
-                    if self.crmLeads.isEmpty && !self.crmLeadsLoading {
-                        await self.loadCrmLeads(reset: true)
+                    if self.crmAccess.canOperateLeads {
+                        if self.crmLeads.isEmpty && !self.crmLeadsLoading {
+                            await self.loadCrmLeads(reset: true)
+                        }
+                        if self.crmPresets.isEmpty {
+                            await self.loadCrmPolicyAndPresets()
+                        }
                     }
-                    if self.crmPresets.isEmpty {
-                        await self.loadCrmPolicyAndPresets()
-                    }
-                    if self.crmSelectedSubTab == .manage && self.crmAccess.hasDisputeResolverAccess && self.crmDisputes.isEmpty {
+                    if self.crmSelectedSubTab == .manage
+                        && (self.crmAccess.canOperateLeads || self.crmAccess.hasDisputeResolverAccess)
+                        && self.crmDisputes.isEmpty {
                         await self.loadCrmDisputes(page: 1)
                     }
                 }
@@ -2149,8 +2153,10 @@ public final class MiniBiViewModel: ObservableObject {
             case .crm:
                 if self.crmAccess.canAccess && !self.crmAccess.isPureBodViewer {
                     await self.loadCrmCatalogs()
-                    await self.loadCrmLeads(reset: true)
-                    await self.loadCrmPolicyAndPresets()
+                    if self.crmAccess.canOperateLeads {
+                        await self.loadCrmLeads(reset: true)
+                        await self.loadCrmPolicyAndPresets()
+                    }
                 }
             case .workReports:
                 if self.workReportObligations.isEmpty {
@@ -5458,8 +5464,11 @@ public final class MiniBiViewModel: ObservableObject {
                 }
 
             case .failure(let message, let httpStatus, let errorCode, _):
-                let codeUpper = (errorCode ?? "").uppercased()
-                if httpStatus == 409 || codeUpper.contains("CONFLICT") {
+                let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let isVersionConflict = codeUpper == "VERSION_CONFLICT"
+                    || codeUpper == "OPTIMISTIC_LOCK_CONFLICT"
+                    || (httpStatus == 409 && codeUpper.isEmpty)
+                if isVersionConflict {
                     let refreshRes = await directEntryService.fetchWorkerEntryDetail(entryId: targetEntryId)
                     guard !Task.isCancelled, isSessionValid(token) else { return }
                     if case .success(let refreshed, _) = refreshRes {
@@ -5467,6 +5476,13 @@ public final class MiniBiViewModel: ObservableObject {
                     }
                     directEditErrorMessage = "Hồ sơ đã được cập nhật ở phiên bản mới trên máy chủ. Nội dung bạn vừa chỉnh sửa vẫn được giữ nguyên — vui lòng kiểm tra và bấm Lưu lại để xác nhận."
                 } else {
+                    if httpStatus == 409 {
+                        let refreshRes = await directEntryService.fetchWorkerEntryDetail(entryId: targetEntryId)
+                        guard !Task.isCancelled, isSessionValid(token) else { return }
+                        if case .success(let refreshed, _) = refreshRes {
+                            directEditBaselineDetail = refreshed
+                        }
+                    }
                     directEditErrorMessage = message
                 }
                 return
@@ -5615,6 +5631,9 @@ public final class MiniBiViewModel: ObservableObject {
             if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" {
                 workerChangeRequestIdempotencyByIntent.removeValue(forKey: intentKey)
             }
+            if message.hasPrefix("Đã gửi ") {
+                await loadWorkers(resetPage: false, force: true)
+            }
             if !res.isCancelledRequest {
                 showBanner(message, isError: true)
             }
@@ -5684,8 +5703,11 @@ public final class MiniBiViewModel: ObservableObject {
                 status: .error,
                 message: errMsg
             )
-            let codeUpper = (errorCode ?? "").uppercased()
-            if httpStatus == 409 || codeUpper.contains("CONFLICT") {
+            let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let isVersionConflict = codeUpper == "VERSION_CONFLICT"
+                || codeUpper == "OPTIMISTIC_LOCK_CONFLICT"
+                || (httpStatus == 409 && codeUpper.isEmpty)
+            if isVersionConflict {
                 directEditErrorMessage = "Hồ sơ đã được cập nhật ở phiên bản mới trên máy chủ. Dữ liệu mới nhất đã được tải lại — vui lòng kiểm tra và bấm Thử lại để xác nhận."
             }
         }
@@ -8432,6 +8454,11 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
+    public func fetchWorkReportReviewDetail(review: WorkReportReviewItem) async -> MiniBiApiResult<WorkReportReviewItem> {
+        let targetId = review.obligationIdUuid.isEmpty ? review.submissionIdUuid : review.obligationIdUuid
+        return await workReportsService.fetchReviewSubmissionDetail(obligationIdUuid: targetId, fallback: review)
+    }
+
     public func submitWorkReportReviewDecision(
         review: WorkReportReviewItem,
         decision: String,
@@ -9315,6 +9342,9 @@ public final class MiniBiViewModel: ObservableObject {
             defaultManagerName: currentUser?.fullName ?? "",
             defaultLaborTypeKey: defaultLaborKey
         )
+        if ctx.hasActorPhoneField {
+            recruitmentPostEditorDraft.managerPhone = ctx.actorPhone ?? ""
+        }
         recruitmentPostEditorError = nil
         recruitmentPostEditorLoading = false
         recruitmentPostEditorSubmitting = false
@@ -9409,6 +9439,9 @@ public final class MiniBiViewModel: ObservableObject {
         recruitmentPostEditorProvinceId = sourceItem.province.provinceId
         recruitmentPostEditorIndustrialParkId = sourceItem.industrialPark.industrialParkId
         recruitmentPostEditorDraft = RecruitmentPostContentDraft.fromItem(sourceItem)
+        if let ctx = recruitmentPostContext, ctx.hasActorPhoneField {
+            recruitmentPostEditorDraft.managerPhone = ctx.actorPhone ?? ""
+        }
         recruitmentPostEditorError = nil
         recruitmentPostEditorSubmitting = false
         closeRecruitmentPostDetail()
@@ -9432,6 +9465,19 @@ public final class MiniBiViewModel: ObservableObject {
             return false
         }
         recruitmentPostEditorError = nil
+        switch recruitmentPostEditorMode {
+        case .create, .repost:
+            if let ctx = recruitmentPostContext, ctx.hasActorPhoneField {
+                let cleanActorPhone = (ctx.actorPhone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if cleanActorPhone.isEmpty {
+                    recruitmentPostEditorError = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
+                    return false
+                }
+                recruitmentPostEditorDraft.managerPhone = cleanActorPhone
+            }
+        case .edit:
+            break
+        }
         if let validationError = recruitmentPostEditorDraft.validateLocal() {
             recruitmentPostEditorError = validationError
             return false
@@ -9488,12 +9534,16 @@ public final class MiniBiViewModel: ObservableObject {
                     recruitmentPostEditorError = RecruitmentPostContract.errorMessageForCode(code)
                     return false
                 }
-                if httpStatus == 400 || httpStatus == 422 {
+                if httpStatus == 400 || httpStatus == 422 || code == "RECRUITMENT_POST_ACTOR_PHONE_REQUIRED" {
                     recruitmentPostMutationIdempotencyKeys.removeValue(forKey: "create")
                 }
-                recruitmentPostEditorError = message.isEmpty
-                    ? RecruitmentPostContract.errorMessageForCode(code)
-                    : message
+                if code == "RECRUITMENT_POST_ACTOR_PHONE_REQUIRED" {
+                    recruitmentPostEditorError = RecruitmentPostContract.errorMessageForCode(code)
+                } else {
+                    recruitmentPostEditorError = message.isEmpty
+                        ? RecruitmentPostContract.errorMessageForCode(code)
+                        : message
+                }
                 return false
             }
 
@@ -10752,7 +10802,7 @@ public final class MiniBiViewModel: ObservableObject {
                 self.isCrmUnavailable = false
                 self.crmAccess = access
                 self.crmAccessLoaded = true
-                if access.isPureBodViewer {
+                if !access.canOperateLeads && (access.isPureBodViewer || access.hasDisputeResolverAccess || access.canManageCrm) {
                     self.crmSelectedSubTab = .manage
                 }
             case .failure(_, let httpStatus, let errorCode, _):
@@ -10803,7 +10853,7 @@ public final class MiniBiViewModel: ObservableObject {
         guard isAuthenticated,
               currentUser?.isPartner != true,
               !isCrmUnavailable,
-              crmAccess.canAccess,
+              crmAccess.canOperateLeads,
               !crmAccess.isPureBodViewer,
               let token = captureSessionToken() else {
             return
@@ -10858,7 +10908,7 @@ public final class MiniBiViewModel: ObservableObject {
         guard isAuthenticated,
               currentUser?.isPartner != true,
               !isCrmUnavailable,
-              crmAccess.canAccess,
+              crmAccess.canOperateLeads,
               !crmAccess.isPureBodViewer,
               let token = captureSessionToken() else {
             return
@@ -11242,6 +11292,7 @@ public final class MiniBiViewModel: ObservableObject {
         guard !crmMutationBusy,
               isAuthenticated,
               currentUser?.isPartner != true,
+              crmAccess.canOperateLeads,
               !crmAccess.isPureBodViewer,
               let token = captureSessionToken() else {
             return false
@@ -11436,6 +11487,7 @@ public final class MiniBiViewModel: ObservableObject {
         guard isAuthenticated,
               currentUser?.isPartner != true,
               !isCrmUnavailable,
+              crmAccess.canOperateLeads || crmAccess.hasDisputeResolverAccess,
               !crmAccess.isPureBodViewer,
               let token = captureSessionToken() else {
             return
@@ -11473,7 +11525,10 @@ public final class MiniBiViewModel: ObservableObject {
         phoneOrCccd: String,
         careCycleId: String? = nil
     ) async -> MiniBiApiResult<[CrmDisputeLookupItem]> {
-        guard isAuthenticated, currentUser?.isPartner != true, !crmAccess.isPureBodViewer else {
+        guard isAuthenticated,
+              currentUser?.isPartner != true,
+              crmAccess.canOperateLeads,
+              !crmAccess.isPureBodViewer else {
             return .failure(message: "Không có quyền tra cứu khiếu nại CRM.", httpStatus: 403, errorCode: "CRM_FORBIDDEN")
         }
         let res = await crmService.lookupDisputes(phoneOrCccd: phoneOrCccd, careCycleId: careCycleId)
@@ -11535,6 +11590,7 @@ public final class MiniBiViewModel: ObservableObject {
         guard !crmMutationBusy,
               isAuthenticated,
               currentUser?.isPartner != true,
+              crmAccess.hasDisputeResolverAccess,
               !crmAccess.isPureBodViewer,
               let token = captureSessionToken() else {
             return false
@@ -11577,7 +11633,8 @@ public final class MiniBiViewModel: ObservableObject {
         guard isAuthenticated,
               currentUser?.isPartner != true,
               !isCrmUnavailable,
-              crmAccess.canAccess,
+              crmAccess.canOperateLeads,
+              !crmAccess.isPureBodViewer,
               let token = captureSessionToken() else {
             return
         }

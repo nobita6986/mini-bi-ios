@@ -1036,40 +1036,12 @@ public final class DirectEntryService: @unchecked Sendable {
         // Transition submission from DRAFT -> SUBMITTED (mirrors `DirectEntryService.kt:transitionSubmissionToSubmitted`)
         if !submissionIdUuid.isEmpty {
             let encodedSub = submissionIdUuid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? submissionIdUuid
-            var expectedVersion = submissionVersion
-            var duplicateFingerprint: String? = nil
-            var duplicateConflictCount: Int? = nil
-
-            let preflightRes = await httpClient.request(
-                method: "GET",
-                path: "/api/direct-entry/submissions/\(encodedSub)/duplicate-cccd-preflight"
-            )
-            if preflightRes.isSuccess, let pfRoot = preflightRes.jsonObject {
-                let pfObj = (pfRoot["preflight"] as? [String: Any])
-                    ?? (pfRoot["data"] as? [String: Any])
-                    ?? pfRoot
-                expectedVersion = max(1, pfObj.optInt("version", defaultValue: submissionVersion))
-                let fp = pfObj.optString("fingerprint")
-                let cCount = pfObj.optInt(
-                    "conflict_count",
-                    defaultValue: (pfObj["conflicts"] as? [[String: Any]])?.count ?? 0
-                )
-                if cCount > 0 && !fp.isEmpty {
-                    duplicateFingerprint = fp
-                    duplicateConflictCount = cCount
-                }
-            }
-
             let transitionIdemKey = UUID().uuidString.lowercased()
-            var transitionBody: [String: Any] = [
-                "expected_version": expectedVersion,
+            let transitionBody: [String: Any] = [
+                "expected_version": submissionVersion,
                 "target_state": "SUBMITTED",
                 "idempotency_key": transitionIdemKey
             ]
-            if let fp = duplicateFingerprint, let cCount = duplicateConflictCount, cCount > 0 {
-                transitionBody["duplicate_cccd_fingerprint"] = fp
-                transitionBody["duplicate_cccd_count"] = cCount
-            }
 
             let transitionRes = await httpClient.request(
                 method: "POST",
@@ -1465,8 +1437,8 @@ public final class DirectEntryService: @unchecked Sendable {
             return rawLaborTypeDisplay
         }()
         let allowedObj = entryObj["allowed_actions"] as? [String: Any]
-        let canDirectEdit = allowedObj?.optBool("direct_edit", "privileged_edit", defaultValue: true)
-            ?? entryObj.optBool("can_direct_edit", defaultValue: true)
+        let canDirectEdit = allowedObj?.optBool("direct_edit", "privileged_edit", defaultValue: false)
+            ?? entryObj.optBool("can_direct_edit", defaultValue: false)
 
         let wdObj = (entryObj["worker_details"] as? [String: Any])
             ?? (entryObj["worker"] as? [String: Any])
@@ -1550,9 +1522,7 @@ public final class DirectEntryService: @unchecked Sendable {
         let computedPortraitPreviewPath: String? = (!entryId.isEmpty && isPortraitReady)
             ? "/api/direct-entry/entries/\(entryId)/documents/\(portraitDocId)/preview"
             : nil
-        let computedPortraitDownloadPath: String? = (!entryId.isEmpty && isPortraitReady)
-            ? "/api/direct-entry/entries/\(entryId)/documents/\(portraitDocId)/download"
-            : nil
+        let computedPortraitDownloadPath: String? = nil
 
         var docs: [WorkerDocumentSummary] = []
         var fileVers: [String: Int] = [:]
@@ -1575,7 +1545,7 @@ public final class DirectEntryService: @unchecked Sendable {
                 }
                 return nil
             }()
-            let computedDownloadPath: String? = (!entryId.isEmpty && !docId.isEmpty && isReady)
+            let computedDownloadPath: String? = (!entryId.isEmpty && !docId.isEmpty && isReady && dType != "WORKER_PORTRAIT")
                 ? "/api/direct-entry/entries/\(entryId)/documents/\(docId)/download"
                 : nil
 
@@ -1598,12 +1568,14 @@ public final class DirectEntryService: @unchecked Sendable {
 
         let explicitPortraitPreview = entryObj.optNullableString("portrait_preview_path")
         let explicitPortraitDownload = entryObj.optNullableString("portrait_download_path")
+        let portraitDoc = docs.first(where: { $0.documentType == "WORKER_PORTRAIT" })
         let portraitPreviewPath = explicitPortraitPreview
             ?? computedPortraitPreviewPath
-            ?? docs.first(where: { $0.documentType == "WORKER_PORTRAIT" })?.previewPath
+            ?? portraitDoc?.previewPath
         let portraitDownloadPath = explicitPortraitDownload
             ?? computedPortraitDownloadPath
-            ?? docs.first(where: { $0.documentType == "WORKER_PORTRAIT" })?.downloadPath
+            ?? portraitDoc?.downloadPath
+            ?? portraitPreviewPath
 
         if !docs.contains(where: { $0.documentType == "WORKER_PORTRAIT" && $0.hasFile }) &&
             (isPortraitReady || portraitPreviewPath != nil || portraitDownloadPath != nil) {
@@ -2055,8 +2027,6 @@ public final class DirectEntryService: @unchecked Sendable {
                 ]
                 if cleanStatus == "OFF" {
                     empDict["leave_reason"] = cleanLeaveReason
-                } else {
-                    empDict["leave_reason"] = NSNull()
                 }
                 patch["employment_status"] = empDict
             }
@@ -2128,21 +2098,19 @@ public final class DirectEntryService: @unchecked Sendable {
             return .failure(message: "Không tìm thấy mã định danh hồ sơ NLĐ.")
         }
 
-        // PR #104 Forward-Compat: reopening status `OFF -> ON` or `OFF -> UNCONFIRMED` requires non-empty `reason`.
+        // PR #104 / Mục 5 (#058): Any edit to `employment_status` when currently `OFF`
+        // (reopen `OFF -> ON/UNCONFIRMED`, or `OFF -> OFF` updating `effective_date` / `leave_reason`) requires non-empty `reason`.
         let normalizedOriginalStatus = originalEmploymentStatus?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if normalizedOriginalStatus == "OFF",
-           let empDict = patch["employment_status"] as? [String: Any] {
-            let nextStatus = empDict.optString("status").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            if !nextStatus.isEmpty && nextStatus != "OFF" {
-                let cleanReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if cleanReason.isEmpty {
-                    return .failure(
-                        message: BackendHttpClient.codeMessagesVi["WORKER_EDIT_REASON_REQUIRED"]
-                            ?? "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc.",
-                        httpStatus: 400,
-                        errorCode: "WORKER_EDIT_REASON_REQUIRED"
-                    )
-                }
+           patch["employment_status"] != nil {
+            let cleanReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if cleanReason.isEmpty {
+                return .failure(
+                    message: BackendHttpClient.codeMessagesVi["WORKER_EDIT_REASON_REQUIRED"]
+                        ?? "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc.",
+                    httpStatus: 400,
+                    errorCode: "WORKER_EDIT_REASON_REQUIRED"
+                )
             }
         }
 
@@ -2249,10 +2217,9 @@ public final class DirectEntryService: @unchecked Sendable {
         )
     }
 
-    /// Builds a canonical `POST /api/direct-entry/change-requests` payload with BREAKING #3 masked phone protection.
-    /// When `baseline.phone` was masked and the user left `input.phone` blank or unchanged masked (`"*"`),
-    /// `worker_details.phone` is strictly kept as `["state": "omitted"]` (never `provided` with `"*"` and never `intentionally_blank`).
-    public static func buildChangeRequestPayload(
+    /// Splits multi-group direct-entry change requests into single-item payloads so each `POST /api/direct-entry/change-requests`
+    /// satisfies `UNIQUE (request_id, entry_id)`, strips `bank_name` from `PAYMENT` proposals, and applies BREAKING #3 masked phone protection.
+    public static func buildChangeRequestPayloads(
         entryId: String,
         expectedVersion: Int,
         baseline: WorkerEntryDetail,
@@ -2260,7 +2227,7 @@ public final class DirectEntryService: @unchecked Sendable {
         reason: String,
         idempotencyKey: String,
         canEditEmploymentStatus: Bool = true
-    ) -> MiniBiApiResult<[String: Any]> {
+    ) -> MiniBiApiResult<[[String: Any]]> {
         let cleanEntryId = entryId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanEntryId.isEmpty else {
             return .failure(
@@ -2299,7 +2266,7 @@ public final class DirectEntryService: @unchecked Sendable {
             canEditEmploymentStatus: canEditEmploymentStatus
         )
         let safeVersion = max(1, expectedVersion)
-        var items: [[String: Any]] = []
+        var groupedItems: [(suffix: String, item: [String: Any])] = []
 
         var entryFieldProposal: [String: Any] = [:]
         for key in ["project_id", "first_work_date", "employee_code", "recruiter_id", "collaborator_id", "labor_type", "worker_details"] {
@@ -2308,31 +2275,48 @@ public final class DirectEntryService: @unchecked Sendable {
             }
         }
         if !entryFieldProposal.isEmpty {
-            items.append([
-                "entry_id": cleanEntryId,
-                "target_kind": "ENTRY_FIELD",
-                "expected_version": safeVersion,
-                "proposal": entryFieldProposal
-            ])
+            groupedItems.append((
+                "entry",
+                [
+                    "entry_id": cleanEntryId,
+                    "target_kind": "ENTRY_FIELD",
+                    "expected_version": safeVersion,
+                    "proposal": entryFieldProposal
+                ]
+            ))
         }
-        if let paymentProposal = patch["payment"] as? [String: Any] {
-            items.append([
-                "entry_id": cleanEntryId,
-                "target_kind": "PAYMENT",
-                "expected_version": safeVersion,
-                "proposal": paymentProposal
-            ])
+        if let rawPaymentProposal = patch["payment"] as? [String: Any] {
+            var strictPaymentProposal: [String: Any] = [:]
+            for key in ["state", "account_number", "bank_id", "account_holder_name"] {
+                if let val = rawPaymentProposal[key] {
+                    strictPaymentProposal[key] = val
+                }
+            }
+            if !strictPaymentProposal.isEmpty {
+                groupedItems.append((
+                    "payment",
+                    [
+                        "entry_id": cleanEntryId,
+                        "target_kind": "PAYMENT",
+                        "expected_version": safeVersion,
+                        "proposal": strictPaymentProposal
+                    ]
+                ))
+            }
         }
         if let statusProposal = patch["employment_status"] as? [String: Any] {
-            items.append([
-                "entry_id": cleanEntryId,
-                "target_kind": "WORK_STATUS",
-                "expected_version": safeVersion,
-                "proposal": statusProposal
-            ])
+            groupedItems.append((
+                "status",
+                [
+                    "entry_id": cleanEntryId,
+                    "target_kind": "WORK_STATUS",
+                    "expected_version": safeVersion,
+                    "proposal": statusProposal
+                ]
+            ))
         }
 
-        guard !items.isEmpty else {
+        guard !groupedItems.isEmpty else {
             return .failure(
                 message: "Chưa có thay đổi thông tin nào để gửi đề xuất.",
                 httpStatus: 400,
@@ -2340,15 +2324,53 @@ public final class DirectEntryService: @unchecked Sendable {
             )
         }
 
-        let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
-        return .success([
-            "items": items,
-            "reason": cleanReason,
-            "idempotency_key": cleanIdemKey
-        ])
+        let cleanBaseKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+        let payloads: [[String: Any]] = groupedItems.map { entry in
+            let key = groupedItems.count == 1
+                ? cleanBaseKey
+                : DirectEntryContract.sanitizeIdempotencyKey("\(cleanBaseKey)-\(entry.suffix)")
+            return [
+                "items": [entry.item],
+                "reason": cleanReason,
+                "idempotency_key": key
+            ]
+        }
+        return .success(payloads)
     }
 
-    /// Submits a change request to `POST /api/direct-entry/change-requests` with BREAKING #3 masked phone protection.
+    public static func buildChangeRequestPayload(
+        entryId: String,
+        expectedVersion: Int,
+        baseline: WorkerEntryDetail,
+        input: DirectEditFormInput,
+        reason: String,
+        idempotencyKey: String,
+        canEditEmploymentStatus: Bool = true
+    ) -> MiniBiApiResult<[String: Any]> {
+        switch buildChangeRequestPayloads(
+            entryId: entryId,
+            expectedVersion: expectedVersion,
+            baseline: baseline,
+            input: input,
+            reason: reason,
+            idempotencyKey: idempotencyKey,
+            canEditEmploymentStatus: canEditEmploymentStatus
+        ) {
+        case .success(let payloads, let statusCode):
+            guard let first = payloads.first else {
+                return .failure(
+                    message: "Chưa có thay đổi thông tin nào để gửi đề xuất.",
+                    httpStatus: 400,
+                    errorCode: "CHANGE_REQUEST_INVALID"
+                )
+            }
+            return .success(first, statusCode: statusCode)
+        case .failure(let message, let httpStatus, let errorCode, _):
+            return .failure(message: message, httpStatus: httpStatus, errorCode: errorCode)
+        }
+    }
+
+    /// Submits change request payload(s) sequentially to `POST /api/direct-entry/change-requests` with BREAKING #3 masked phone protection.
     public func submitChangeRequest(
         entryId: String,
         expectedVersion: Int,
@@ -2358,7 +2380,7 @@ public final class DirectEntryService: @unchecked Sendable {
         idempotencyKey: String,
         canEditEmploymentStatus: Bool = true
     ) async -> MiniBiApiResult<[String: Any]> {
-        let payloadResult = Self.buildChangeRequestPayload(
+        let payloadsResult = Self.buildChangeRequestPayloads(
             entryId: entryId,
             expectedVersion: expectedVersion,
             baseline: baseline,
@@ -2367,25 +2389,56 @@ public final class DirectEntryService: @unchecked Sendable {
             idempotencyKey: idempotencyKey,
             canEditEmploymentStatus: canEditEmploymentStatus
         )
-        guard case .success(let payload, _) = payloadResult else {
-            return payloadResult
+        guard case .success(let payloads, _) = payloadsResult else {
+            switch payloadsResult {
+            case .failure(let message, let httpStatus, let errorCode, _):
+                return .failure(message: message, httpStatus: httpStatus, errorCode: errorCode)
+            case .success:
+                return .failure(message: "Không thể dựng yêu cầu chỉnh sửa.")
+            }
         }
-        let headerIdemKey = (payload["idempotency_key"] as? String)
-            ?? DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
-        let response = await httpClient.request(
-            method: "POST",
-            path: "/api/direct-entry/change-requests",
-            jsonBody: payload,
-            additionalHeaders: ["Idempotency-Key": headerIdemKey]
-        )
-        guard response.isSuccess else {
-            return .failure(
-                message: response.errorMessage ?? "Gửi đề xuất chỉnh sửa thất bại.",
-                httpStatus: response.statusCode,
-                errorCode: response.errorCode
+
+        func labelForTargetKind(_ kind: String) -> String {
+            switch kind {
+            case "ENTRY_FIELD": return "Thông tin hồ sơ"
+            case "PAYMENT": return "Tài khoản ngân hàng"
+            case "WORK_STATUS": return "Trạng thái làm việc"
+            default: return kind
+            }
+        }
+
+        var succeededLabels: [String] = []
+        var lastResponseObj: [String: Any] = [:]
+        var lastStatusCode = 200
+
+        for payload in payloads {
+            let items = payload["items"] as? [[String: Any]] ?? []
+            let targetKind = (items.first?["target_kind"] as? String) ?? ""
+            let label = labelForTargetKind(targetKind)
+            let headerIdemKey = (payload["idempotency_key"] as? String)
+                ?? DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+            let response = await httpClient.request(
+                method: "POST",
+                path: "/api/direct-entry/change-requests",
+                jsonBody: payload,
+                additionalHeaders: ["Idempotency-Key": headerIdemKey]
             )
+            guard response.isSuccess else {
+                let errMsg = response.errorMessage ?? "Gửi đề xuất chỉnh sửa thất bại."
+                let finalMsg = succeededLabels.isEmpty
+                    ? errMsg
+                    : "Đã gửi \(succeededLabels.joined(separator: ", ")), nhưng phần \(label) gặp lỗi: \(errMsg)"
+                return .failure(
+                    message: finalMsg,
+                    httpStatus: response.statusCode,
+                    errorCode: response.errorCode
+                )
+            }
+            succeededLabels.append(label)
+            lastResponseObj = response.jsonObject ?? [:]
+            lastStatusCode = response.statusCode
         }
-        return .success(response.jsonObject ?? [:], statusCode: response.statusCode)
+        return .success(lastResponseObj, statusCode: lastStatusCode)
     }
 
     // MARK: - Phase 4 Canonical Worker Identity APIs (`/api/direct-entry/worker-profiles/**`)

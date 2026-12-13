@@ -4074,7 +4074,9 @@ struct WorkerDetailSheet: View {
         fallbackDownloadPath: String?
     ) -> some View {
         let previewPath = pickNonEmpty(doc?.previewPath, fallbackPreviewPath)
-        let downloadPath = pickNonEmpty(doc?.downloadPath, fallbackDownloadPath, previewPath)
+        let downloadPath = docType == DirectEntryContract.docTypeWorkerPortrait
+            ? pickNonEmpty(previewPath, doc?.downloadPath, fallbackDownloadPath)
+            : pickNonEmpty(doc?.downloadPath, fallbackDownloadPath, previewPath)
         let hasFile = (doc?.hasFile == true) || !previewPath.isEmpty || !downloadPath.isEmpty
         let isInherited = !(doc?.inheritedFromEntryId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
@@ -4814,23 +4816,22 @@ struct WorkerDirectEditSheet: View {
                     Button {
                         KeyboardDismissal.dismiss()
                         localReopenReasonError = nil
-                        let baselineWasOff = (detail?.employmentStatus ?? "")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                            .uppercased() == "OFF"
+                        let requiresOffReason = detail.map { requiresOffEmploymentEditReason(detail: $0) } ?? false
                         let nextStatusUpper = form.employmentStatusCode
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                             .uppercased()
-                        let isReopeningFromOff = baselineWasOff && (nextStatusUpper == "ON" || nextStatusUpper == "UNCONFIRMED")
                         let trimmedReopenReason = reopenReason.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if isReopeningFromOff && trimmedReopenReason.isEmpty {
-                            localReopenReasonError = "Vui lòng nhập lý do khôi phục trạng thái."
+                        if requiresOffReason && trimmedReopenReason.isEmpty {
+                            localReopenReasonError = nextStatusUpper != "OFF"
+                                ? "Vui lòng nhập lý do khôi phục trạng thái."
+                                : "Vui lòng nhập lý do chỉnh sửa thông tin nghỉ việc."
                             return
                         }
                         Task {
                             await viewModel.submitDirectEditProfileAndDocuments(
                                 form: form,
                                 stagedFiles: stagedFiles,
-                                reason: isReopeningFromOff ? trimmedReopenReason : nil,
+                                reason: requiresOffReason ? trimmedReopenReason : nil,
                                 onAllComplete: {
                                     dismiss()
                                 }
@@ -5102,16 +5103,35 @@ struct WorkerDirectEditSheet: View {
         .cornerRadius(12)
     }
 
-    @ViewBuilder
-    private func employmentSection(detail: WorkerEntryDetail) -> some View {
-        let theme = viewModel.selectedTheme
+    private func requiresOffEmploymentEditReason(detail: WorkerEntryDetail) -> Bool {
         let baselineWasOff = detail.employmentStatus
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased() == "OFF"
+        guard baselineWasOff else { return false }
         let nextStatusUpper = form.employmentStatusCode
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
-        let isReopeningFromOff = baselineWasOff && (nextStatusUpper == "ON" || nextStatusUpper == "UNCONFIRMED")
+        if nextStatusUpper != "OFF" {
+            return true
+        }
+        let baseEff = (detail.employmentEffectiveDate.isEmpty ? detail.firstWorkDate : detail.employmentEffectiveDate)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextEff = DirectEntryContract.uiDateToIsoDate(form.employmentEffectiveDate)
+        if !nextEff.isEmpty && nextEff != baseEff {
+            return true
+        }
+        let baseLeave = (detail.employmentLeaveReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextLeave = form.leaveReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return nextLeave != baseLeave
+    }
+
+    @ViewBuilder
+    private func employmentSection(detail: WorkerEntryDetail) -> some View {
+        let theme = viewModel.selectedTheme
+        let requiresOffReason = requiresOffEmploymentEditReason(detail: detail)
+        let nextStatusUpper = form.employmentStatusCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
         VStack(alignment: .leading, spacing: 10) {
             Text("Thông tin công việc")
                 .font(.subheadline.weight(.bold))
@@ -5249,9 +5269,10 @@ struct WorkerDirectEditSheet: View {
                 }
             }
 
-            if isReopeningFromOff {
+            if requiresOffReason {
+                let isReopen = nextStatusUpper != "OFF"
                 directEditTextField(
-                    "Lý do khôi phục trạng thái *",
+                    isReopen ? "Lý do khôi phục trạng thái *" : "Lý do chỉnh sửa thông tin nghỉ việc *",
                     text: Binding(
                         get: { reopenReason },
                         set: {
@@ -5261,7 +5282,9 @@ struct WorkerDirectEditSheet: View {
                             }
                         }
                     ),
-                    placeholder: "Nhập lý do khôi phục trạng thái làm việc...",
+                    placeholder: isReopen
+                        ? "Nhập lý do khôi phục trạng thái làm việc..."
+                        : "Nhập lý do chỉnh sửa ngày/lý do nghỉ việc...",
                     error: localReopenReasonError ?? fieldError("reason", "edit_reason")
                 )
             }

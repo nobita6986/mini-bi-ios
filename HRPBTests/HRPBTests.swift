@@ -2145,9 +2145,9 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(MiniBiRepository.parseAllowedWorkerTabs(["managed": true]), [])
         XCTAssertEqual(MiniBiRepository.parseAllowedWorkerTabs(123), [])
 
-        // Non-string element, unknown scope, or duplicate element -> []
+        // Non-string element or duplicate element -> []; unknown scope -> skipped while preserving canonical entries
         XCTAssertEqual(MiniBiRepository.parseAllowedWorkerTabs(["managed", 123]), [])
-        XCTAssertEqual(MiniBiRepository.parseAllowedWorkerTabs(["managed", "unknown_scope"]), [])
+        XCTAssertEqual(MiniBiRepository.parseAllowedWorkerTabs(["managed", "unknown_scope"]), ["managed"])
         XCTAssertEqual(MiniBiRepository.parseAllowedWorkerTabs(["recruited", "recruited"]), [])
 
         // Valid canonical list -> preserved in order
@@ -3316,10 +3316,13 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(detailVm.section3CompensationBenefits.baseSalaryVndDisplay, "8.500.000 đ")
         XCTAssertEqual(detailVm.section3CompensationBenefits.seniorityAllowanceVndDisplay, "Chưa cung cấp")
 
-        // Fail-closed: extra key, WITHDRAWN status in feed, or float money string must throw
+        // Additive unknown keys must be ignored while missing required keys, WITHDRAWN status in feed, or float money string must throw
         var extraKeyItem = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(samplePostJson.utf8)) as? [String: Any])
-        extraKeyItem["unexpected_key"] = "boom"
-        XCTAssertThrowsError(try RecruitmentPostContract.parseDetailEnvelope(["ok": true, "data": ["post": extraKeyItem]]))
+        extraKeyItem["unexpected_key"] = "allow_additive"
+        XCTAssertNoThrow(try RecruitmentPostContract.parseDetailEnvelope(["ok": true, "data": ["post": extraKeyItem]]))
+        var missingReqItem = extraKeyItem
+        missingReqItem.removeValue(forKey: "status")
+        XCTAssertThrowsError(try RecruitmentPostContract.parseDetailEnvelope(["ok": true, "data": ["post": missingReqItem]]))
 
         var withdrawnItem = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(samplePostJson.utf8)) as? [String: Any])
         withdrawnItem["status"] = "WITHDRAWN"
@@ -14639,5 +14642,562 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.recruitmentHeaderBadgeText, "12/42")
         XCTAssertNotEqual(vm.recruitmentHeaderBadgeText, "10+")
         XCTAssertFalse(vm.recruitmentHeaderBadgeText?.contains("+") == true)
+    }
+
+    // MARK: - BE 769cbe18 + PR #107 Compatibility & Build 196 Fixes
+
+    func testV117Be769cbe18_057DirectEditPatchNoNullLeaveReason() throws {
+        let baseline = WorkerEntryDetail(
+            entryId: "ent-057",
+            version: 2,
+            projectId: "proj-1",
+            firstWorkDate: "2026-11-01",
+            employeeCode: "hrp-1126-000057",
+            recruiterId: "11111111-1111-4111-8111-111111111111",
+            laborType: "SEASONAL",
+            displayName: "Nguyễn Văn 057",
+            employmentStatus: "OFF",
+            employmentEffectiveDate: "2026-11-10",
+            employmentLeaveReason: "Nghỉ cá nhân",
+            canDirectEdit: true
+        )
+        var input = DirectEntryService.buildDirectEditFormInput(from: baseline)
+        input.statusCode = "ON"
+        input.statusEffectiveDateUi = "15/11/2026"
+        input.leaveReason = ""
+
+        let patch = DirectEntryService.buildDirectEditPatch(baseline: baseline, input: input, canEditEmploymentStatus: true)
+        let emp = try XCTUnwrap(patch["employment_status"] as? [String: Any])
+        XCTAssertEqual(emp["status"] as? String, "ON")
+        XCTAssertEqual(emp["effective_date"] as? String, "2026-11-15")
+        XCTAssertNil(emp["leave_reason"], "ON/UNCONFIRMED patch must omit leave_reason instead of sending NSNull()")
+    }
+
+    func testV117Be769cbe18_110SalaryAdvanceListOmitsAllFilters() async throws {
+        MockURLProtocol.resetRecordedUrls()
+        let baseUrl = "https://sa-filter-\(UUID().uuidString.prefix(8).lowercased()).test"
+        MockURLProtocol.requestHandler = { req in
+            Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"items":[],"has_more":false}}"#)
+        }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let service = SalaryAdvanceService(httpClient: client)
+
+        _ = await service.listRequests(
+            queue: "PM",
+            projectFilter: "ALL",
+            requestStateFilter: "all",
+            evidenceStateFilter: "  "
+        )
+        let allUrl = try XCTUnwrap(Self.recordedUrls(forBaseUrl: baseUrl).first)
+        XCTAssertFalse(allUrl.contains("project_id="))
+        XCTAssertFalse(allUrl.contains("request_state="))
+        XCTAssertFalse(allUrl.contains("evidence_review_state="))
+        XCTAssertTrue(allUrl.contains("queue=PM"))
+
+        MockURLProtocol.resetRecordedUrls()
+        _ = await service.listRequests(
+            queue: "ACCOUNTANT",
+            projectFilter: "proj-abc",
+            requestStateFilter: "OPEN",
+            evidenceStateFilter: "PENDING_REVIEW"
+        )
+        let filteredUrl = try XCTUnwrap(Self.recordedUrls(forBaseUrl: baseUrl).first)
+        XCTAssertTrue(filteredUrl.contains("project_id=proj-abc"))
+        XCTAssertTrue(filteredUrl.contains("request_state=OPEN"))
+        XCTAssertTrue(filteredUrl.contains("evidence_review_state=PENDING_REVIEW"))
+    }
+
+    @MainActor
+    func testV117Be769cbe18_RecruitmentContextDualCompatAndAdditiveKeys() async throws {
+        let baseUrl = "https://rec-dual-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let pId = "11111111-1111-4111-8111-111111111101"
+        let provId = "22222222-2222-4222-8222-222222222201"
+        let parkId = "33333333-3333-4333-8333-333333333301"
+
+        func contextJson(actorPhoneLine: String?) -> String {
+            let phoneProp = actorPhoneLine.map { ", \"actor_phone\": \($0)" } ?? ""
+            return """
+            {
+              "ok": true,
+              "data": {
+                "can_create": true,
+                "managed_projects": [{"project_id": "\(pId)", "display_name": "Dự án A", "extra_p": 1}],
+                "filter_projects": [{"project_id": "\(pId)", "display_name": "Dự án A"}],
+                "provinces": [{"province_id": "\(provId)", "province_code": "BAC_NINH", "display_name": "Bắc Ninh", "active": true}],
+                "industrial_parks": [{"industrial_park_id": "\(parkId)", "industrial_park_code": "QUE_VO", "province_id": "\(provId)", "display_name": "KCN Quế Võ", "active": true}],
+                "labor_types": [{"labor_type_key": "THOI_VU", "display_name": "Thời vụ", "active": true}],
+                "extra_context_field": "ignored"
+                \(phoneProp)
+              }
+            }
+            """
+        }
+
+        MockURLProtocol.resetRecordedUrls()
+        var return400ForQuery = true
+        MockURLProtocol.requestHandler = { req in
+            let abs = req.url?.absoluteString ?? ""
+            if abs.contains("include_actor_phone=true") && return400ForQuery {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 400,
+                    json: #"{"ok":false,"code":"RECRUITMENT_POST_INPUT_INVALID"}"#
+                )
+            }
+            if abs.contains("include_actor_phone=true") {
+                return Self.makeJsonResponse(req, statusCode: 200, json: contextJson(actorPhoneLine: "null"))
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: contextJson(actorPhoneLine: "\"0987654321\""))
+        }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let service = RecruitmentPostService(httpClient: client)
+
+        // PR #106 path: ?include_actor_phone=true -> 400 fallback to plain /context -> 200 with actor_phone
+        let fallbackRes = await service.getContext()
+        guard case .success(let ctx1, _) = fallbackRes else {
+            XCTFail("Expected getContext 400 fallback to succeed")
+            return
+        }
+        XCTAssertTrue(ctx1.hasActorPhoneField)
+        XCTAssertEqual(ctx1.actorPhone, "0987654321")
+        let recorded1 = Self.recordedUrls(forBaseUrl: baseUrl)
+        XCTAssertEqual(recorded1.count, 2)
+        XCTAssertTrue(recorded1[0].contains("include_actor_phone=true"))
+        XCTAssertFalse(recorded1[1].contains("include_actor_phone="))
+
+        // PR #107 path: ?include_actor_phone=true -> 200 with actor_phone = null blocks create submit cleanly
+        return400ForQuery = false
+        let directRes = await service.getContext()
+        guard case .success(let ctx2, _) = directRes else {
+            XCTFail("Expected getContext PR#107 query to succeed")
+            return
+        }
+        XCTAssertTrue(ctx2.hasActorPhoneField)
+        XCTAssertNil(ctx2.actorPhone)
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.rec.actorphone", baseUrl: baseUrl)
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(id: "u1", username: "rec.u1", fullName: "HR A", permissions: ["entry_create"], allowedWorkerTabs: [])
+        vm.isAuthenticated = true
+        vm.recruitmentPostContext = ctx2
+        vm.openCreateRecruitmentPostEditor()
+        vm.recruitmentPostEditorDraft.customerName = "Khách hàng X"
+        vm.recruitmentPostEditorDraft.jobDescription = "Sản xuất linh kiện"
+        vm.recruitmentPostEditorDraft.laborTypeKeys = ["THOI_VU"]
+        let blockedOk = await vm.submitRecruitmentPostEditor()
+        XCTAssertFalse(blockedOk)
+        XCTAssertEqual(
+            vm.recruitmentPostEditorError,
+            RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
+        )
+    }
+
+    func testV117Be769cbe18_036_048_037ChangeRequestsSplitAndDefaults() async throws {
+        // 1. Default canDirectEdit is fail-safe false (#036)
+        let defaultDetail = WorkerEntryDetail(
+            entryId: "ent-036",
+            projectId: "proj-1",
+            firstWorkDate: "2026-11-01",
+            employeeCode: "hrp-1126-000036",
+            recruiterId: "11111111-1111-4111-8111-111111111111",
+            laborType: "SEASONAL",
+            displayName: "Trần Văn B"
+        )
+        XCTAssertFalse(defaultDetail.canDirectEdit)
+        let omittedAllowedParsed = DirectEntryService.parseWorkerEntryDetail([
+            "entry": [
+                "entry_id": "ent-036",
+                "employee_code": "hrp-1126-000036",
+                "display_name": "Trần Văn B"
+            ]
+        ])
+        XCTAssertFalse(omittedAllowedParsed.canDirectEdit)
+
+        // 2. Modifying BOTH profile + payment splits into 2 single-item requests without `bank_name` (#048, #037)
+        var editedInput = DirectEntryService.buildDirectEditFormInput(from: defaultDetail)
+        editedInput.hoTen = "Trần Văn B Mới"
+        editedInput.chuTaiKhoan = "TRAN VAN B MOI"
+        editedInput.soTaiKhoan = "1903000111"
+        editedInput.nganHang = "Techcombank"
+        editedInput.isCustomBank = false
+
+        let payloadsRes = DirectEntryService.buildChangeRequestPayloads(
+            entryId: "ent-036",
+            expectedVersion: 2,
+            baseline: defaultDetail,
+            input: editedInput,
+            reason: "Cập nhật họ tên và tài khoản ngân hàng",
+            idempotencyKey: "cr-multi-001"
+        )
+        guard case .success(let payloads, _) = payloadsRes else {
+            XCTFail("Expected split payloads to succeed")
+            return
+        }
+        XCTAssertEqual(payloads.count, 2)
+        for p in payloads {
+            let items = try XCTUnwrap(p["items"] as? [[String: Any]])
+            XCTAssertEqual(items.count, 1)
+            if (items[0]["target_kind"] as? String) == "PAYMENT" {
+                let proposal = try XCTUnwrap(items[0]["proposal"] as? [String: Any])
+                XCTAssertNil(proposal["bank_name"], "PAYMENT change-request must strip bank_name")
+                XCTAssertEqual(Set(proposal.keys), Set(["state", "account_number", "bank_id", "account_holder_name"]))
+            }
+        }
+
+        let baseUrl = "https://cr-seq-\(UUID().uuidString.prefix(8).lowercased()).test"
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            Self.makeJsonResponse(req, statusCode: 201, json: #"{"ok":true,"data":{"request_id":"req-1"}}"#)
+        }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let service = DirectEntryService(httpClient: client)
+        let submitRes = await service.submitChangeRequest(
+            entryId: "ent-036",
+            expectedVersion: 2,
+            baseline: defaultDetail,
+            input: editedInput,
+            reason: "Cập nhật họ tên và tài khoản ngân hàng",
+            idempotencyKey: "cr-multi-001"
+        )
+        guard case .success = submitRes else {
+            XCTFail("Expected sequential submitChangeRequest to succeed")
+            return
+        }
+        let sent = Self.recordedRequests(forBaseUrl: baseUrl)
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(Self.headerValue(sent[0].headers, name: "Idempotency-Key"), "cr-multi-001-entry")
+        XCTAssertEqual(Self.headerValue(sent[1].headers, name: "Idempotency-Key"), "cr-multi-001-payment")
+    }
+
+    func testV117Be769cbe18_058PrivilegedEditOffRequiresReason() async throws {
+        let baseUrl = "https://priv-off-\(UUID().uuidString.prefix(8).lowercased()).test"
+        MockURLProtocol.resetRecordedUrls()
+        let client = makeMockHttpClientForHost(baseUrl)
+        let service = DirectEntryService(httpClient: client)
+
+        let resOffToOff = await service.submitPrivilegedEdit(
+            entryId: "ent-off-1",
+            expectedEntryVersion: 1,
+            patch: [
+                "employment_status": [
+                    "status": "OFF",
+                    "effective_date": "2026-12-02",
+                    "leave_reason": "Đổi lý do nghỉ"
+                ]
+            ],
+            reason: "   ",
+            originalEmploymentStatus: "OFF"
+        )
+        guard case .failure(_, let status, let code, _) = resOffToOff else {
+            XCTFail("Editing OFF -> OFF date/reason without reason must fail locally before HTTP")
+            return
+        }
+        XCTAssertEqual(status, 400)
+        XCTAssertEqual(code, "WORKER_EDIT_REASON_REQUIRED")
+        XCTAssertTrue(Self.recordedUrls(forBaseUrl: baseUrl).isEmpty)
+    }
+
+    @MainActor
+    func testV117Be769cbe18_CrmBodDisputeResolverAgentGuardsAndStopCare() async throws {
+        // 1. Manager stop-care actions exclude PROPOSE_STOP_CARE
+        XCTAssertEqual(
+            CrmStopCareAction.managerActions,
+            [.moveToStopCare, .rejectStopCareProposal, .restoreToPool]
+        )
+
+        // 2. Agent outcomes exclude CONNECTED_DO_NOT_CONTACT & fail-closed builder
+        XCTAssertFalse(CrmAttemptOutcome.agentAllowedOutcomes.contains(.connectedDoNotContact))
+        let dncBlocked = CrmContract.buildLogAttemptPayload(
+            expectedVersion: 1,
+            channel: .call,
+            outcome: .connectedDoNotContact,
+            isAgentOnly: true
+        )
+        if case .success = dncBlocked {
+            XCTFail("Agent MUST be blocked from logging CONNECTED_DO_NOT_CONTACT")
+        }
+
+        // 3. Pure BOD viewer & pure Dispute Resolver make 0 calls to /api/crm/leads or /disputes/lookup
+        let baseUrl = "https://crm-rbac-\(UUID().uuidString.prefix(8).lowercased()).test"
+        MockURLProtocol.resetRecordedUrls()
+        let ctx = makeIsolatedAppContext(scopePrefix: "v117.crm.rbac", baseUrl: baseUrl)
+        defer { ctx.cleanup(); MockURLProtocol.resetRecordedUrls() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(id: "u-dispute", username: "resolver.1", fullName: "Resolver", permissions: [], allowedWorkerTabs: [])
+        vm.isAuthenticated = true
+        vm.crmAccess = CrmAccessContext(
+            canAccess: true,
+            isFullAdmin: false,
+            roles: [.disputeResolver],
+            canOperateLeads: false,
+            canSelfClaimQueue: false,
+            canManageCrm: false,
+            canResolveDisputes: true,
+            canAdminCrm: false,
+            canViewBodAnalytics: false,
+            actorPersonId: nil
+        )
+
+        await vm.loadCrmLeads(reset: true)
+        await vm.loadCrmPolicyAndPresets()
+        let lookupRes = await vm.lookupCrmDisputes(phoneOrCccd: "0988000111")
+        if case .success = lookupRes { XCTFail("Dispute resolver without canOperateLeads must fail lookupCrmDisputes") }
+        let createRes = await vm.createCrmDispute(entryId: "e1", reason: "test")
+        XCTAssertFalse(createRes)
+        XCTAssertTrue(Self.recordedUrls(forBaseUrl: baseUrl).isEmpty)
+    }
+
+    func testV117Be769cbe18_127_128WorkReportReviewDetailAndLabels() async throws {
+        let item = WorkReportsAndReportingService.parseReviewItem([
+            "obligation_id": "ob-127",
+            "submission_id": "sub-127",
+            "assignee_display_name": "Lê Minh Hoàng",
+            "assignee_app_user_id": "u-hoang-01",
+            "team_display_name": "Nhóm Tuyển Dụng 01"
+        ])
+        XCTAssertEqual(item.reporterName, "Lê Minh Hoàng")
+        XCTAssertEqual(item.reporterCode, "u-hoang-01")
+        XCTAssertEqual(item.unitName, "Nhóm Tuyển Dụng 01")
+
+        let baseUrl = "https://wr-detail-\(UUID().uuidString.prefix(8).lowercased()).test"
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let json = """
+            {
+              "ok": true,
+              "detail": {
+                "obligation": {"obligation_id": "ob-127", "period_type": "WEEKLY", "period_key": "2026-W50"},
+                "template": {
+                  "display_name": "Báo cáo tuần",
+                  "schema_json": {
+                    "sections": [
+                      {"id": "s1", "title": "Mục 1", "fields": [{"id": "f1", "label": "Số hồ sơ", "type": "number"}]}
+                    ]
+                  }
+                },
+                "submission": {"submission_id": "sub-127", "version": 4, "state": "SUBMITTED"},
+                "current_revision": {"payload_json": {"f1": 18}},
+                "assignee_display_name": "Lê Minh Hoàng",
+                "team_display_name": "Nhóm Tuyển Dụng 01"
+              }
+            }
+            """
+            return Self.makeJsonResponse(req, statusCode: 200, json: json)
+        }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
+
+        let service = WorkReportsAndReportingService(httpClient: makeMockHttpClientForHost(baseUrl))
+        let res = await service.fetchReviewSubmissionDetail(obligationIdUuid: "ob-127", fallback: item)
+        guard case .success(let detail, _) = res else {
+            XCTFail("Expected fetchReviewSubmissionDetail to succeed")
+            return
+        }
+        XCTAssertEqual(detail.version, 4)
+        XCTAssertEqual(detail.sections.count, 1)
+        XCTAssertEqual(detail.formPayload["f1"], "18")
+        XCTAssertTrue(Self.recordedUrls(forBaseUrl: baseUrl).first?.contains("/api/work-reports/reviews/ob-127") == true)
+    }
+
+    func testV117Be769cbe18_113SalaryAdvancePortraitNotBlocked() {
+        let worker = SalaryAdvanceWorkerOption(
+            workerEntryId: "ent-113",
+            workerName: "Phạm Văn C",
+            employeeCode: "hrp-1226-000113",
+            providerType: "hrp",
+            employmentStatus: "ON",
+            isEligible: true,
+            ineligibleReasons: [],
+            hasPortrait: false
+        )
+        let desc = SalaryAdvanceContract.describeWorkerEligibility(worker)
+        XCTAssertTrue(desc.isEligible)
+        XCTAssertNil(desc.blockingMessage)
+        XCTAssertTrue(desc.reasonLabels.isEmpty)
+    }
+
+    func testV117Be769cbe18_047_055PortraitPreviewAndCrossOriginRedirectSanitizer() throws {
+        let detail = DirectEntryService.parseWorkerEntryDetail([
+            "entry": [
+                "entry_id": "ent-portrait-1",
+                "documents": [
+                    ["document_id": "doc-portrait-1", "document_type": "WORKER_PORTRAIT", "upload_status": "READY"]
+                ]
+            ]
+        ])
+        XCTAssertEqual(detail.portraitPreviewPath, "/api/direct-entry/entries/ent-portrait-1/documents/doc-portrait-1/preview")
+        XCTAssertEqual(detail.portraitDownloadPath, "/api/direct-entry/entries/ent-portrait-1/documents/doc-portrait-1/preview")
+        let portraitDoc = try XCTUnwrap(detail.documents.first(where: { $0.docType == "WORKER_PORTRAIT" }))
+        XCTAssertNil(portraitDoc.downloadPath)
+
+        var req = URLRequest(url: URL(string: "https://pub.r2.cloudflarestorage.com/bucket/portrait.jpg")!)
+        req.setValue("sid=secret", forHTTPHeaderField: "Cookie")
+        req.setValue("Bearer abc", forHTTPHeaderField: "Authorization")
+        req.setValue("https://bi.hrpartner.vn", forHTTPHeaderField: "Origin")
+        req.setValue("1.1.7.13122026", forHTTPHeaderField: "X-App-Version")
+        req.setValue("196", forHTTPHeaderField: "X-App-Build")
+        req.setValue("com.aistudio.minibi.hrpbia", forHTTPHeaderField: "X-App-Id")
+        req.setValue("image/jpeg", forHTTPHeaderField: "Accept")
+
+        let cross = BackendHttpClient.sanitizedCrossOriginRedirectRequest(
+            originalUrl: URL(string: "https://bi.hrpartner.vn/api/direct-entry/entries/1/documents/2/preview"),
+            redirectedRequest: req
+        )
+        XCTAssertNil(cross.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertNil(cross.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(cross.value(forHTTPHeaderField: "Origin"))
+        XCTAssertNil(cross.value(forHTTPHeaderField: "X-App-Version"))
+        XCTAssertNil(cross.value(forHTTPHeaderField: "X-App-Build"))
+        XCTAssertNil(cross.value(forHTTPHeaderField: "X-App-Id"))
+        XCTAssertEqual(cross.value(forHTTPHeaderField: "Accept"), "image/jpeg")
+
+        var sameOriginReq = req
+        sameOriginReq.url = URL(string: "https://bi.hrpartner.vn/api/other")!
+        let same = BackendHttpClient.sanitizedCrossOriginRedirectRequest(
+            originalUrl: URL(string: "https://bi.hrpartner.vn/api/start"),
+            redirectedRequest: sameOriginReq
+        )
+        XCTAssertEqual(same.value(forHTTPHeaderField: "Cookie"), "sid=secret")
+    }
+
+    func testV117Be769cbe18_P2RetiredRoutesTeamListLeaveNestedAndErrors() async throws {
+        let baseUrl = "https://p2-checks-\(UUID().uuidString.prefix(8).lowercased()).test"
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path.contains("/api/admin/catalog/teams") {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"list":{"teams":[{"team_id":"t-9","team_code":"TEAM9","display_name":"Nhóm 9"}]}}}"#
+                )
+            }
+            if path == "/api/leave/requests" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: #"{"ok":true,"data":{"request":{"request_id":"11111111-1111-4111-8111-111111111199","status":"PENDING"}}}"#
+                )
+            }
+            if path.hasSuffix("/withdraw") {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"request":{"status":"WITHDRAWN"}}}"#
+                )
+            }
+            if path.hasSuffix("/decision") {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"request":{"status":"APPROVED"}}}"#
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+        }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let notif = NotificationService(httpClient: client)
+        _ = await notif.fetchNotifications()
+        _ = await notif.markAsRead(notificationId: 1)
+        _ = await notif.markAllAsRead()
+
+        let outboxDir = FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)")
+        let outbox = AttendanceOutboxService(
+            httpClient: client,
+            timeAnchorManager: AttendanceTimeAnchorManager(httpClient: client, keychain: KeychainStore(serviceName: "t-\(UUID().uuidString)")),
+            customStorageDirectory: outboxDir
+        )
+        _ = await outbox.exportAttendanceReport(userKey: "u1")
+        XCTAssertTrue(Self.recordedUrls(forBaseUrl: baseUrl).isEmpty, "Retired notification & attendance export calls must emit 0 HTTP requests")
+
+        let reporting = WorkReportsAndReportingService(httpClient: client)
+        let teamMap = await reporting.fetchAdminTeamCodeMap(canManageTeamCatalog: true)
+        XCTAssertEqual(teamMap["nhóm 9"], "TEAM9")
+
+        let leave = LeaveService(httpClient: client)
+        let leaveId = "11111111-1111-4111-8111-111111111199"
+        let createRes = await leave.createLeaveRequest(days: [LeaveDraftDayInput(leaveDate: "2026-12-20")], reason: "Nghỉ phép")
+        if case .success(let rid, _) = createRes { XCTAssertEqual(rid, leaveId) } else { XCTFail("Leave create nested data.request failed") }
+        let withdrawRes = await leave.withdrawLeaveRequest(requestId: leaveId, expectedRowVersion: 1, reason: "Hủy")
+        if case .success(let st, _) = withdrawRes { XCTAssertEqual(st, "WITHDRAWN") } else { XCTFail("Leave withdraw nested data.request failed") }
+        let decideRes = await leave.decideLeaveRequest(requestId: leaveId, decision: "APPROVE", expectedRowVersion: 1, reason: nil)
+        if case .success(let st, _) = decideRes { XCTAssertEqual(st, "APPROVED") } else { XCTFail("Leave decide nested data.request failed") }
+
+        let stateConflictMsg = SalaryAdvanceContract.describeSalaryAdvanceError(
+            code: "SALARY_ADVANCE_STATE_CONFLICT",
+            httpStatus: 409,
+            fallback: nil
+        )
+        XCTAssertEqual(stateConflictMsg, BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_STATE_CONFLICT"])
+        XCTAssertNotNil(BackendHttpClient.codeMessagesVi["INTAKE_PENDING_CANNOT_OFFBOARD"])
+        XCTAssertNotNil(BackendHttpClient.codeMessagesVi["LOAN_ZERO_KPI_RECRUITER_LOCKED"])
+        XCTAssertNotNil(BackendHttpClient.codeMessagesVi["WORKER_EXPORT_ROW_LIMIT_EXCEEDED"])
+    }
+
+    func testV117Be769cbe18_AppClientHeadersOnBiAndAbsentOnR2Put() async throws {
+        let baseUrl = "https://hdr-bi-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let r2Url = "https://pub.r2.cloudflarestorage.com/upload-\(UUID().uuidString.prefix(8).lowercased()).jpg"
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+        }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
+
+        let headers = BackendHttpClient.resolvedAppClientHeaders(
+            infoDictionary: [
+                "APP_DISPLAY_VERSION": "1.1.7.13122026",
+                "CFBundleShortVersionString": "1.1.7",
+                "CFBundleVersion": "196"
+            ],
+            bundleIdentifier: "com.aistudio.minibi.hrpbia"
+        )
+        XCTAssertEqual(headers["X-App-Version"], "1.1.7.13122026")
+        XCTAssertEqual(headers["X-App-Build"], "196")
+        XCTAssertEqual(headers["X-App-Id"], "com.aistudio.minibi.hrpbia")
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let apiReq = try XCTUnwrap(client.makeRequest(method: "GET", path: "/api/auth/session"))
+        XCTAssertFalse((apiReq.value(forHTTPHeaderField: "X-App-Version") ?? "").isEmpty)
+        XCTAssertFalse((apiReq.value(forHTTPHeaderField: "X-App-Build") ?? "").isEmpty)
+        XCTAssertFalse((apiReq.value(forHTTPHeaderField: "X-App-Id") ?? "").isEmpty)
+
+        let sseReq = try client.makeSseRequest()
+        XCTAssertFalse((sseReq.value(forHTTPHeaderField: "X-App-Version") ?? "").isEmpty)
+        XCTAssertFalse((sseReq.value(forHTTPHeaderField: "X-App-Build") ?? "").isEmpty)
+        XCTAssertFalse((sseReq.value(forHTTPHeaderField: "X-App-Id") ?? "").isEmpty)
+
+        _ = await client.uploadMultipart(
+            path: "/api/workers/1/contract-file",
+            fileName: "test.pdf",
+            mimeType: "application/pdf",
+            fileData: Data("pdf".utf8)
+        )
+        let uploadReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: baseUrl).last)
+        XCTAssertNotNil(Self.headerValue(uploadReq.headers, name: "X-App-Version"))
+        XCTAssertNotNil(Self.headerValue(uploadReq.headers, name: "X-App-Build"))
+        XCTAssertNotNil(Self.headerValue(uploadReq.headers, name: "X-App-Id"))
+
+        // Verify presigned R2 PUT request does not attach X-App-*, Cookie, or Origin headers
+        let r2PutReq = try XCTUnwrap(
+            client.makePresignedPutRequest(
+                uploadUrl: r2Url,
+                fileData: Data("img".utf8),
+                contentType: "image/jpeg"
+            )
+        )
+        XCTAssertNil(r2PutReq.value(forHTTPHeaderField: "X-App-Version"))
+        XCTAssertNil(r2PutReq.value(forHTTPHeaderField: "X-App-Build"))
+        XCTAssertNil(r2PutReq.value(forHTTPHeaderField: "X-App-Id"))
+        XCTAssertNil(r2PutReq.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertNil(r2PutReq.value(forHTTPHeaderField: "Origin"))
+        XCTAssertEqual(r2PutReq.value(forHTTPHeaderField: "Content-Type"), "image/jpeg")
     }
 }

@@ -14,82 +14,18 @@ public final class NotificationService {
     }
 
     public func fetchNotifications(limit: Int = 50, unreadOnly: Bool = false) async -> MiniBiApiResult<(items: [AppNotificationItem], unreadCount: Int)> {
-        var queryItems = [URLQueryItem(name: "limit", value: String(limit))]
-        if unreadOnly {
-            queryItems.append(URLQueryItem(name: "unread_only", value: "true"))
-        }
-
-        let response = await httpClient.request(
-            method: "GET",
-            path: "/api/notifications",
-            queryItems: queryItems
-        )
-        if response.statusCode == 404 {
-            return .success((items: [], unreadCount: 0), statusCode: 200)
-        }
-        guard response.isSuccess else {
-            return .failure(
-                message: response.errorMessage ?? "Không tải được danh sách thông báo.",
-                httpStatus: response.statusCode,
-                errorCode: response.errorCode
-            )
-        }
-
-        let root = response.jsonObject ?? [:]
-        let dataObj = (root["data"] as? [String: Any]) ?? root
-        let rawList = dataObj.optObjectArray("notifications")
-            .ifEmpty(dataObj.optObjectArray("items"))
-
-        let items = rawList.enumerated().map { idx, obj in
-            Self.parseNotificationItem(obj, fallbackIndex: idx)
-        }
-        let unreadCount = dataObj.optInt(
-            "unread_count",
-            "unread",
-            defaultValue: items.filter { !$0.isRead }.count
-        )
-        return .success((items: items, unreadCount: unreadCount), statusCode: response.statusCode)
+        // `/api/notifications` has been retired on BI; use `/api/direct-entry/worker-profiles/notifications` and CRM notifications.
+        return .success((items: [], unreadCount: 0), statusCode: 200)
     }
 
     public func markAsRead(notificationId: Int64) async -> MiniBiApiResult<Bool> {
-        let response = await httpClient.request(
-            method: "POST",
-            path: "/api/notifications/\(notificationId)/read",
-            jsonBody: [:]
-        )
-        if response.isSuccess {
-            return .success(true, statusCode: response.statusCode)
-        }
-        // Fallback PATCH if server uses PATCH
-        let patchRes = await httpClient.request(
-            method: "PATCH",
-            path: "/api/notifications/\(notificationId)/read",
-            jsonBody: [:]
-        )
-        guard patchRes.isSuccess else {
-            return .failure(
-                message: patchRes.errorMessage ?? "Không thể đánh dấu đã đọc.",
-                httpStatus: patchRes.statusCode,
-                errorCode: patchRes.errorCode
-            )
-        }
-        return .success(true, statusCode: patchRes.statusCode)
+        // `/api/notifications/{id}/read` has been retired on BI.
+        return .success(true, statusCode: 200)
     }
 
     public func markAllAsRead() async -> MiniBiApiResult<Bool> {
-        let response = await httpClient.request(
-            method: "POST",
-            path: "/api/notifications/read-all",
-            jsonBody: [:]
-        )
-        guard response.isSuccess else {
-            return .failure(
-                message: response.errorMessage ?? "Không thể đánh dấu tất cả đã đọc.",
-                httpStatus: response.statusCode,
-                errorCode: response.errorCode
-            )
-        }
-        return .success(true, statusCode: response.statusCode)
+        // `/api/notifications/read-all` has been retired on BI.
+        return .success(true, statusCode: 200)
     }
 
     // MARK: - SSE Stream (`GET /api/notifications/stream` disabled — Phase 4 uses transfer notifications polling)
@@ -993,7 +929,7 @@ public final class MiniBiRepository {
             }
             let normalized = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard MiniBiUser.canonicalWorkerTabs.contains(normalized) else {
-                return []
+                continue
             }
             if seen.contains(normalized) {
                 return []

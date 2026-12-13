@@ -1983,7 +1983,8 @@ public final class LeaveService: @unchecked Sendable {
             )
         }
         let dataObj = (root["data"] as? [String: Any]) ?? root
-        let requestId = dataObj.optString("request_id")
+        let requestObj = (dataObj["request"] as? [String: Any]) ?? dataObj
+        let requestId = requestObj.optString("request_id", "id")
         return .success(requestId, statusCode: response.statusCode)
     }
 
@@ -2020,7 +2021,8 @@ public final class LeaveService: @unchecked Sendable {
             )
         }
         let dataObj = (root["data"] as? [String: Any]) ?? root
-        let status = dataObj.optString("status", defaultValue: "WITHDRAWN")
+        let requestObj = (dataObj["request"] as? [String: Any]) ?? dataObj
+        let status = requestObj.optString("status", defaultValue: "WITHDRAWN")
         return .success(status.isEmpty ? "WITHDRAWN" : status, statusCode: response.statusCode)
     }
 
@@ -2109,7 +2111,8 @@ public final class LeaveService: @unchecked Sendable {
             )
         }
         let dataObj = (root["data"] as? [String: Any]) ?? root
-        let status = dataObj.optString("status")
+        let requestObj = (dataObj["request"] as? [String: Any]) ?? dataObj
+        let status = requestObj.optString("status")
         return .success(status, statusCode: response.statusCode)
     }
 }

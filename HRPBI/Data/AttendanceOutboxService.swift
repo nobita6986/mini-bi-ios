@@ -1157,36 +1157,10 @@ public final class AttendanceOutboxService {
         return .success((items: userItems, todayCount: computedTodayCount), statusCode: response.statusCode)
     }
 
-    /// Exports an attendance report file (first tries server `/api/attendance/export` if available,
-    /// otherwise generates a UTF-8 CSV with BOM from the user's synced & pending attendance records)
-    /// so the user can share/save the file via iOS Share Sheet.
+    /// Exports an attendance report file by generating a UTF-8 CSV with BOM from the user's
+    /// synced & pending attendance records (`/api/attendance/export` has been retired on BI).
     public func exportAttendanceReport(userKey: String, startDate: String? = nil, endDate: String? = nil) async -> MiniBiApiResult<URL> {
-        var queryItems: [URLQueryItem] = []
-        if let startDate, !startDate.isEmpty {
-            queryItems.append(URLQueryItem(name: "start_date", value: startDate))
-        }
-        if let endDate, !endDate.isEmpty {
-            queryItems.append(URLQueryItem(name: "end_date", value: endDate))
-        }
-
-        let response = await httpClient.request(
-            method: "GET",
-            path: "/api/attendance/export",
-            queryItems: queryItems
-        )
-
         let timestamp = Int64(Date().timeIntervalSince1970)
-        if response.isSuccess && !response.rawData.isEmpty && response.jsonObject == nil {
-            let ext = (response.headers["Content-Type"] as? String)?.contains("csv") == true ? "csv" : "xlsx"
-            let fileUrl = FileManager.default.temporaryDirectory.appendingPathComponent("bao-cao-cham-cong-\(timestamp).\(ext)")
-            do {
-                try response.rawData.write(to: fileUrl, options: .atomic)
-                return .success(fileUrl, statusCode: response.statusCode)
-            } catch {
-                // Fall back to CSV generation below
-            }
-        }
-
         // Generate rich UTF-8 CSV with BOM from local + synced records for sharing
         let userItems = listItemsForUser(userKey: userKey)
         var lines: [String] = [

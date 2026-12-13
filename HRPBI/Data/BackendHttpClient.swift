@@ -60,6 +60,7 @@ public final class BackendHttpClient: @unchecked Sendable {
     public let sseSession: URLSession
     private let apiSession: URLSession
     private let presignedSession: URLSession
+    private let redirectDelegate = CrossOriginRedirectSanitizingDelegate()
     private let lock = NSLock()
     private var baseUrlInternal: String
     private let enforceHttps: Bool
@@ -282,9 +283,30 @@ public final class BackendHttpClient: @unchecked Sendable {
         "LOAN_TARGET_NOT_FOUND": "Không tìm thấy yêu cầu mượn tạm tương ứng.",
         "LOAN_ALREADY_CONFIRMED": "Yêu cầu mượn tạm này đã được xác nhận trước đó.",
         "LOAN_ALREADY_REJECTED": "Yêu cầu mượn tạm này đã bị từ chối trước đó.",
-        // PR #104 forward-compat
+        // PR #104 forward-compat & Mục 10.4
         "WORKER_CLOSED_EPISODE_OVERLAP": "Khoảng thời gian làm việc bị trùng với một đợt đã nghỉ việc trước đó của người lao động.",
-        "CRM_ADS_LOCKED": "Trạng thái nguồn Ads của hồ sơ này đã bị khóa chỉnh sửa."
+        "CRM_ADS_LOCKED": "Trạng thái nguồn Ads của hồ sơ này đã bị khóa chỉnh sửa.",
+        "RECRUITMENT_POST_ACTOR_PHONE_REQUIRED": "Bạn cần cập nhật Số điện thoại trong Hồ sơ cá nhân trước khi đăng tin tuyển dụng.",
+        "LOAN_ZERO_KPI_RECRUITER_LOCKED": "Người tuyển của đợt mượn tạm đã được khóa (không tính KPI).",
+        "INTAKE_PENDING_CANNOT_OFFBOARD": "Hồ sơ cấp mới đang chờ xác nhận, chưa thể cho nghỉ việc.",
+        "WORKER_EXPORT_ROW_LIMIT_EXCEEDED": "Số lượng dòng xuất danh sách người lao động vượt quá giới hạn cho phép. Vui lòng thu hẹp bộ lọc.",
+        "SALARY_ADVANCE_QUERY_INVALID": "Tham số lọc danh sách tạm ứng chưa hợp lệ.",
+        "SALARY_ADVANCE_BANK_ACCOUNT_MISSING": "Người lao động chưa có thông tin tài khoản ngân hàng.",
+        "SALARY_ADVANCE_BANK_ACCOUNT_NOT_SELF_OWNED": "Chủ tài khoản ngân hàng không trùng khớp với họ tên người lao động.",
+        "SALARY_ADVANCE_WORKER_INELIGIBLE_STATUS": "Trạng thái làm việc của người lao động không đủ điều kiện tạm ứng.",
+        "SALARY_ADVANCE_WORKER_MULTI_PROJECT_ON": "Người lao động đang có nhiều đợt làm việc hoạt động đồng thời.",
+        "SALARY_ADVANCE_WORKER_DUPLICATE_CCCD": "Số CCCD của người lao động đang bị trùng hoặc cần đối soát.",
+        "SALARY_ADVANCE_WORKER_VENDOR_RECRUITED": "Tạm ứng không áp dụng cho người lao động thuộc nguồn đối tác (Vendor).",
+        "SALARY_ADVANCE_PROJECT_INACTIVE": "Dự án này hiện không còn hoạt động để tạo đơn tạm ứng.",
+        "SALARY_ADVANCE_PROJECT_ACCOUNTANT_UNASSIGNED": "Dự án chưa được phân công kế toán xử lý tạm ứng.",
+        "SALARY_ADVANCE_STATE_CONFLICT": "Trạng thái đơn tạm ứng đã thay đổi trước đó. Vui lòng tải lại để cập nhật.",
+        "SALARY_ADVANCE_VERSION_CONFLICT": "Đơn tạm ứng vừa được cập nhật ở phiên khác. Vui lòng tải lại.",
+        "SALARY_ADVANCE_EVIDENCE_MIME_INVALID": "Định dạng ảnh chứng từ chuyển khoản không hợp lệ (chỉ hỗ trợ JPG, PNG, WEBP).",
+        "SALARY_ADVANCE_EVIDENCE_SIZE_INVALID": "Dung lượng ảnh chứng từ vượt quá giới hạn cho phép.",
+        "SALARY_ADVANCE_EVIDENCE_CHECKSUM_INVALID": "Mã kiểm tra (checksum) của ảnh chứng từ không khớp. Vui lòng tải lại.",
+        "SALARY_ADVANCE_EVIDENCE_CONTENT_INVALID": "Nội dung tệp chứng từ không hợp lệ hoặc bị hỏng.",
+        "SALARY_ADVANCE_WORKER_PORTRAIT_MISSING": "Người lao động chưa có ảnh chân dung theo yêu cầu tạm ứng.",
+        "SALARY_ADVANCE_EXPORT_LIMIT_EXCEEDED": "Số lượng đơn tạm ứng vượt quá giới hạn xuất một lần. Vui lòng thu hẹp bộ lọc."
     ]
 
     public init(
@@ -306,7 +328,7 @@ public final class BackendHttpClient: @unchecked Sendable {
         if let protocolClasses {
             apiConfig.protocolClasses = protocolClasses
         }
-        self.apiSession = URLSession(configuration: apiConfig)
+        self.apiSession = URLSession(configuration: apiConfig, delegate: redirectDelegate, delegateQueue: nil)
 
         let sseConfig = URLSessionConfiguration.ephemeral
         sseConfig.timeoutIntervalForRequest = 300
@@ -401,6 +423,67 @@ public final class BackendHttpClient: @unchecked Sendable {
         return "\(scheme)://\(host)"
     }
 
+    public static func resolvedAppClientHeaders(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> [String: String] {
+        let info = infoDictionary ?? [:]
+        let displayVersion = (info["APP_DISPLAY_VERSION"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shortVersion = (info["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let appVersion = (displayVersion?.isEmpty == false ? displayVersion : nil)
+            ?? (shortVersion?.isEmpty == false ? shortVersion : nil)
+            ?? "1.1.7"
+
+        let bundleVersion = (info["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let appBuild = (bundleVersion?.isEmpty == false ? bundleVersion : nil)
+            ?? AppEnvironmentConfig.current.buildNumber
+
+        let rawBundleId = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let appId = (rawBundleId?.isEmpty == false ? rawBundleId : nil)
+            ?? "com.aistudio.minibi.hrpbia"
+
+        return [
+            "X-App-Version": appVersion,
+            "X-App-Build": appBuild,
+            "X-App-Id": appId
+        ]
+    }
+
+    private func applyAppClientHeaders(to req: inout URLRequest) {
+        for (key, value) in Self.resolvedAppClientHeaders() {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+    }
+
+    /// Strips credential and app identity headers when HTTP redirect crosses to a different origin (e.g. R2).
+    public static func sanitizedCrossOriginRedirectRequest(
+        originalUrl: URL?,
+        redirectedRequest: URLRequest
+    ) -> URLRequest {
+        let originalOrigin = originalUrl.flatMap { extractOrigin(from: $0) }
+        let redirectedOrigin = redirectedRequest.url.flatMap { extractOrigin(from: $0) }
+        guard originalOrigin != redirectedOrigin else {
+            return redirectedRequest
+        }
+        var sanitized = redirectedRequest
+        let sensitiveHeaders: Set<String> = [
+            "cookie",
+            "authorization",
+            "origin",
+            "x-app-version",
+            "x-app-build",
+            "x-app-id"
+        ]
+        if let fields = redirectedRequest.allHTTPHeaderFields {
+            for key in fields.keys {
+                if sensitiveHeaders.contains(key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                    sanitized.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        return sanitized
+    }
+
     // MARK: - Core JSON / Raw Request
 
     public func makeRequest(
@@ -418,6 +501,7 @@ public final class BackendHttpClient: @unchecked Sendable {
         let upperMethod = method.uppercased()
         req.httpMethod = upperMethod
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAppClientHeaders(to: &req)
 
         if let cookieHeader = cookieStore.cookieHeader(for: url) {
             req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
@@ -515,7 +599,9 @@ public final class BackendHttpClient: @unchecked Sendable {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAppClientHeaders(to: &req)
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        applyAppClientHeaders(to: &req)
 
         if let origin = Self.extractOrigin(from: url) {
             req.setValue(origin, forHTTPHeaderField: "Origin")
@@ -546,18 +632,14 @@ public final class BackendHttpClient: @unchecked Sendable {
 
     // MARK: - Presigned R2 PUT Upload (Cookie-free & Origin-free)
 
-    public func putPresignedUrl(
+    public func makePresignedPutRequest(
         uploadUrl: String,
         fileData: Data,
         contentType: String,
         additionalHeaders: [String: String] = [:]
-    ) async -> BackendHttpResponse {
+    ) -> URLRequest? {
         guard let url = URL(string: uploadUrl) else {
-            return BackendHttpResponse(
-                statusCode: 0,
-                errorCode: "INVALID_PRESIGNED_URL",
-                errorMessage: "Đường dẫn tải tệp lên kho lưu trữ không hợp lệ."
-            )
+            return nil
         }
 
         var req = URLRequest(url: url)
@@ -567,6 +649,27 @@ public final class BackendHttpClient: @unchecked Sendable {
             req.setValue(v, forHTTPHeaderField: k)
         }
         req.httpBody = fileData
+        return req
+    }
+
+    public func putPresignedUrl(
+        uploadUrl: String,
+        fileData: Data,
+        contentType: String,
+        additionalHeaders: [String: String] = [:]
+    ) async -> BackendHttpResponse {
+        guard let req = makePresignedPutRequest(
+            uploadUrl: uploadUrl,
+            fileData: fileData,
+            contentType: contentType,
+            additionalHeaders: additionalHeaders
+        ) else {
+            return BackendHttpResponse(
+                statusCode: 0,
+                errorCode: "INVALID_PRESIGNED_URL",
+                errorMessage: "Đường dẫn tải tệp lên kho lưu trữ không hợp lệ."
+            )
+        }
 
         return await executeRequest(req, session: presignedSession, saveCookies: false)
     }
@@ -581,6 +684,7 @@ public final class BackendHttpClient: @unchecked Sendable {
         req.httpMethod = "GET"
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        applyAppClientHeaders(to: &req)
         if let cookieHeader = cookieStore.cookieHeader(for: url) {
             req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
@@ -621,7 +725,9 @@ public final class BackendHttpClient: @unchecked Sendable {
                 )
             }
 
-            if saveCookies, let url = request.url {
+            let respOrigin = httpResp.url.flatMap { Self.extractOrigin(from: $0) }
+            let reqOrigin = request.url.flatMap { Self.extractOrigin(from: $0) }
+            if saveCookies, let url = request.url, (httpResp.url == nil || respOrigin == reqOrigin) {
                 var stringHeaders: [String: String] = [:]
                 for (k, v) in httpResp.allHeaderFields {
                     if let ks = k as? String, let vs = v as? String {
@@ -708,5 +814,21 @@ public final class BackendHttpClient: @unchecked Sendable {
             return (normalizedCode, serverMsg)
         }
         return (normalizedCode, "Yêu cầu thất bại (HTTP \(statusCode)).")
+    }
+}
+
+private final class CrossOriginRedirectSanitizingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let sanitized = BackendHttpClient.sanitizedCrossOriginRedirectRequest(
+            originalUrl: task.originalRequest?.url ?? task.currentRequest?.url,
+            redirectedRequest: request
+        )
+        completionHandler(sanitized)
     }
 }
