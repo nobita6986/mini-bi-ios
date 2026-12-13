@@ -599,7 +599,6 @@ public final class BackendHttpClient: @unchecked Sendable {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        applyAppClientHeaders(to: &req)
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         applyAppClientHeaders(to: &req)
 

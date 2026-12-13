@@ -1078,31 +1078,6 @@ public final class WorkReportsAndReportingService {
         )
     }
 
-    public func fetchReviewSubmissionDetail(
-        obligationIdUuid: String,
-        fallback: WorkReportReviewItem? = nil
-    ) async -> MiniBiApiResult<WorkReportReviewItem> {
-        let cleanId = obligationIdUuid.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanId.isEmpty else {
-            return .failure(message: "Không tìm thấy mã kỳ báo cáo cần xem.")
-        }
-        let encoded = cleanId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanId
-        let response = await httpClient.request(
-            method: "GET",
-            path: "/api/work-reports/reviews/\(encoded)"
-        )
-        guard response.isSuccess else {
-            return .failure(
-                message: response.errorMessage ?? "Không tải được chi tiết báo cáo chờ duyệt.",
-                httpStatus: response.statusCode,
-                errorCode: response.errorCode
-            )
-        }
-        let root = response.jsonObject ?? [:]
-        let item = Self.parseReviewDetailResponse(root, fallback: fallback)
-        return .success(item, statusCode: response.statusCode)
-    }
-
     public func decideReview(
         submissionIdUuid: String,
         decision: String,
