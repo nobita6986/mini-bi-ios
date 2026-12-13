@@ -14935,7 +14935,7 @@ final class HRPBTests: XCTestCase {
         vm.crmAccess = CrmAccessContext(
             canAccess: true,
             isFullAdmin: false,
-            roles: [.disputeResolver],
+            roles: [.crmDisputeResolver],
             canOperateLeads: false,
             canSelfClaimQueue: false,
             canManageCrm: false,
@@ -15008,13 +15008,13 @@ final class HRPBTests: XCTestCase {
     func testV117Be769cbe18_113SalaryAdvancePortraitNotBlocked() {
         let worker = SalaryAdvanceWorkerOption(
             workerEntryId: "ent-113",
-            workerName: "Phạm Văn C",
             employeeCode: "hrp-1226-000113",
-            providerType: "hrp",
+            displayName: "Phạm Văn C",
             employmentStatus: "ON",
+            providerType: "hrp",
+            hasPortrait: false,
             isEligible: true,
-            ineligibleReasons: [],
-            hasPortrait: false
+            ineligibleReasons: []
         )
         let desc = SalaryAdvanceContract.describeWorkerEligibility(worker)
         XCTAssertTrue(desc.isEligible)
