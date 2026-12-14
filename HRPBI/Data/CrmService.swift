@@ -571,7 +571,7 @@ public enum CrmNotificationKind: String, CaseIterable, Identifiable, Equatable, 
 public enum CrmNotificationDeepLinkTarget: Equatable, Hashable, Sendable {
     case handoffInbox(projectId: String?)
     case leadDetail(careCycleId: String)
-    case inbox(conversationId: String?)
+    case inbox(conversationId: String?, careCycleId: String? = nil, contactId: String? = nil)
     case dispute(disputeId: String?)
     case appointment(careCycleId: String?, appointmentId: String?)
     case crmHome
@@ -4966,7 +4966,7 @@ public enum CrmContract {
             )
         }
 
-        // `/crm/inbox`, `/crm/inbox/<uuid>`, or `?conversation_id=<uuid>`
+        // `/crm/inbox`, `/crm/inbox/<uuid>`, `?conversation_id=<uuid>`, or `/crm/inbox?care_cycle_id=<uuid>&contact_id=<uuid>`
         if cleanPath == "/crm/inbox" || cleanPath.hasPrefix("/crm/inbox/") || tabParam == "inbox" {
             var convId = normalizeUuid(queryMap["conversation_id"] ?? queryMap["conversationid"])
             if convId == nil, cleanPath.hasPrefix("/crm/inbox/") {
@@ -4976,10 +4976,20 @@ public enum CrmContract {
                     .map(String.init)
                 convId = normalizeUuid(suffix)
             }
-            return .inbox(conversationId: convId)
+            let cycleFromInbox = normalizeUuid(queryMap["care_cycle_id"] ?? queryMap["carecycleid"] ?? careCycleId)
+            let contactFromInbox = normalizeUuid(queryMap["contact_id"] ?? queryMap["contactid"])
+            return .inbox(
+                conversationId: convId,
+                careCycleId: cycleFromInbox,
+                contactId: contactFromInbox
+            )
         }
         if let convFromQuery = normalizeUuid(queryMap["conversation_id"]) {
-            return .inbox(conversationId: convFromQuery)
+            return .inbox(
+                conversationId: convFromQuery,
+                careCycleId: normalizeUuid(queryMap["care_cycle_id"] ?? careCycleId),
+                contactId: normalizeUuid(queryMap["contact_id"])
+            )
         }
 
         // `/crm/leads/<uuid>` or `?care_cycle_id=<uuid>`

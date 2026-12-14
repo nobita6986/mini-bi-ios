@@ -16348,7 +16348,7 @@ final class HRPBTests: XCTestCase {
                           "primary_phone": "\(phoneVal)",
                           "phone_masked": \(phoneMasked),
                           "free_window_open": true,
-                          "free_window_expires_at": "2099-12-31T10:00:00Z"
+                          "window_free_until": "2099-12-31T10:00:00Z"
                         },
                         "contact": {
                           "contact_id": "\(contactId)",
@@ -16364,7 +16364,7 @@ final class HRPBTests: XCTestCase {
                         },
                         "messages": [],
                         "free_window_open": true,
-                        "free_window_expires_at": "2099-12-31T10:00:00Z",
+                        "window_free_until": "2099-12-31T10:00:00Z",
                         "api_window_open": true,
                         "human_active": false,
                         "sla_breached": true,
@@ -16388,7 +16388,7 @@ final class HRPBTests: XCTestCase {
                 return Self.makeJsonResponse(
                     req,
                     statusCode: 201,
-                    json: #"{"ok":true,"data":{"message":{"message_id":"msg-1","conversation_id":"\#(convId)","sender_kind":"OUTBOUND_AGENT","content_type":"TEXT","body_text":"Chào chị Lan","delivery_status":"SENT","created_at":"2026-12-14T10:00:00Z"}}}"#
+                    json: #"{"ok":true,"data":{"message_id":"msg-1","conversation_id":"\#(convId)","sender_kind":"OUTBOUND_AGENT","content_type":"TEXT","delivery_status":"SENT","created_at":"2026-12-14T10:00:00Z"}}"#
                 )
             }
 
@@ -16581,7 +16581,11 @@ final class HRPBTests: XCTestCase {
             preferredProjectId: "PRJ_LUXSHARE",
             slashQuery: "luo"
         )
-        XCTAssertEqual(prioritized.map(\.snippetId), ["p1", "g1"], "Target project quick replies MUST be prioritized first and exclude mismatched projects")
+        XCTAssertEqual(
+            prioritized.map(\.snippetId),
+            ["p1", "g1", "p2"],
+            "Target project quick replies MUST sort first WITHOUT dropping other projects' snippets"
+        )
 
         XCTAssertEqual(
             CrmInboxContract.applyQuickReply(to: "Dạ chào anh, /luo", snippetBody: prioritized[0].body),
@@ -16654,7 +16658,7 @@ final class HRPBTests: XCTestCase {
                     return Self.makeJsonResponse(
                         req,
                         statusCode: 200,
-                        json: #"{"ok":true,"data":{"replayed":true,"message":{"message_id":"m-200","conversation_id":"\#(convId)","sender_kind":"OUTBOUND_AGENT","content_type":"TEXT","body_text":"Xin chào ứng viên","delivery_status":"DELIVERED","created_at":"2026-12-14T10:01:00Z"}}}"#
+                        json: #"{"ok":true,"data":{"replayed":true,"message_id":"m-200","conversation_id":"\#(convId)","sender_kind":"OUTBOUND_AGENT","content_type":"TEXT","delivery_status":"DELIVERED","created_at":"2026-12-14T10:01:00Z"}}"#
                     )
                 }
                 if sendBehavior == "window_expired_400" {
@@ -16667,7 +16671,7 @@ final class HRPBTests: XCTestCase {
                 return Self.makeJsonResponse(
                     req,
                     statusCode: 201,
-                    json: #"{"ok":true,"data":{"message":{"message_id":"m-201","conversation_id":"\#(convId)","sender_kind":"OUTBOUND_AGENT","content_type":"TEXT","body_text":"Tin nhắn thứ hai","delivery_status":"SENT","created_at":"2026-12-14T10:02:00Z"}}}"#
+                    json: #"{"ok":true,"data":{"message_id":"m-201","conversation_id":"\#(convId)","sender_kind":"OUTBOUND_AGENT","content_type":"TEXT","delivery_status":"SENT","created_at":"2026-12-14T10:02:00Z"}}"#
                 )
             }
 
@@ -16713,7 +16717,7 @@ final class HRPBTests: XCTestCase {
                           "channel_kind": "ZALO_OA",
                           "has_phone": false,
                           "free_window_open": true,
-                          "free_window_expires_at": "2099-12-31T10:00:00Z"
+                          "window_free_until": "2099-12-31T10:00:00Z"
                         },
                         "contact": {
                           "contact_id": "\(contactId)",
@@ -16797,6 +16801,8 @@ final class HRPBTests: XCTestCase {
         XCTAssertTrue(ok2)
         let req2 = try XCTUnwrap(Self.recordedRequests(forBaseUrl: baseUrl).first(where: { $0.method == "POST" }))
         XCTAssertEqual(Self.headerValue(req2.headers, name: "Idempotency-Key"), idem1, "Same-payload retry MUST preserve Idempotency-Key")
+        let appendedReplayMsg = try XCTUnwrap(vm.crmInboxActiveThread?.messages.first(where: { $0.messageId == "m-200" }))
+        XCTAssertEqual(appendedReplayMsg.bodyText, "Xin chào ứng viên", "POST .../messages omits body_text in response; fallbackBodyText MUST populate sent bubble text immediately")
 
         // Attempt 3: failed 400 CRM_WINDOW_EXPIRED on draft A -> edit input to draft B -> MUST rotate Idempotency-Key & succeed with 201
         MockURLProtocol.resetRecordedUrls()
@@ -16816,6 +16822,8 @@ final class HRPBTests: XCTestCase {
         let reqEdited = try XCTUnwrap(Self.recordedRequests(forBaseUrl: baseUrl).first(where: { $0.method == "POST" }))
         let idemDraftB = try XCTUnwrap(Self.headerValue(reqEdited.headers, name: "Idempotency-Key"))
         XCTAssertNotEqual(idemDraftB, idemDraftA, "Changing input text MUST rotate Idempotency-Key")
+        let appendedCreatedMsg = try XCTUnwrap(vm.crmInboxActiveThread?.messages.first(where: { $0.messageId == "m-201" }))
+        XCTAssertEqual(appendedCreatedMsg.bodyText, "Tin nhắn thứ hai", "Sent bubble MUST display sanitizedBody immediately even when CrmRecordOutboundMessageResult omits body_text")
 
         // Over-4000-char message rejected client-side with 0 HTTP calls
         MockURLProtocol.resetRecordedUrls()
@@ -17003,5 +17011,456 @@ final class HRPBTests: XCTestCase {
         let countAtStop = Self.recordedUrls(forBaseUrl: baseUrl).count
         try await Task.sleep(nanoseconds: 110_000_000)
         XCTAssertEqual(Self.recordedUrls(forBaseUrl: baseUrl).count, countAtStop, "Cancelled polling task MUST fire 0 requests after stop")
+    }
+
+    func testCrmInbox_QuickReplyProjectGroupsWindowWireFieldsAndZeroFabricatedCountdowns() throws {
+        // 1. Real Backend `CrmQuickReplyProjectGroup[]` JSON flattening + cross-project sorting + `/` metadata search
+        let quickReplyGroupsJson = """
+        {
+          "ok": true,
+          "data": {
+            "items": [
+              {
+                "project_id": "PRJ_GOERTEK",
+                "project_name": "Goertek Quế Võ",
+                "brief_id": "BR_GOERTEK_01",
+                "customer_name": "Goertek Vina",
+                "industrial_park_name": "KCN Quế Võ",
+                "province_name": "Bắc Ninh",
+                "snippets": [
+                  {
+                    "command": "luong",
+                    "title": "Thu nhập Goertek",
+                    "body": "Goertek Quế Võ thu nhập 9-13 triệu/tháng."
+                  }
+                ]
+              },
+              {
+                "project_id": "PRJ_LUXSHARE",
+                "project_name": "Luxshare Quang Châu",
+                "brief_id": "BR_LUX_02",
+                "customer_name": "Luxshare ICT",
+                "industrial_park_name": "KCN Quang Châu",
+                "province_name": "Bắc Giang",
+                "snippets": [
+                  {
+                    "command": "luong",
+                    "title": "Thu nhập Luxshare",
+                    "body": "Luxshare Quang Châu thu nhập 10-14 triệu/tháng + KTX miễn phí."
+                  },
+                  {
+                    "command": "ktx",
+                    "title": "Ký túc xá Luxshare",
+                    "body": "Có KTX điều hòa cách xưởng 500m."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+        """
+        let rootObj = try XCTUnwrap(Self.parseJsonDictionary(quickReplyGroupsJson))
+        let flattened = CrmInboxContract.parseQuickReplies(rootObj)
+        XCTAssertEqual(flattened.count, 3)
+        XCTAssertEqual(flattened[0].projectId, "PRJ_GOERTEK")
+        XCTAssertEqual(flattened[0].customerName, "Goertek Vina")
+        XCTAssertEqual(flattened[0].industrialParkName, "KCN Quế Võ")
+        XCTAssertEqual(flattened[1].projectId, "PRJ_LUXSHARE")
+        XCTAssertEqual(flattened[1].industrialParkName, "KCN Quang Châu")
+        XCTAssertEqual(flattened[1].provinceName, "Bắc Giang")
+
+        // Preferred project sorts to top while keeping other projects' snippets for cross-project consulting
+        let sortedLuong = CrmInboxContract.filterAndPrioritizeQuickReplies(
+            snippets: flattened,
+            preferredProjectId: "PRJ_LUXSHARE",
+            slashQuery: "luong"
+        )
+        XCTAssertEqual(sortedLuong.map(\.projectId), ["PRJ_LUXSHARE", "PRJ_GOERTEK"])
+
+        // `/` search matches `industrial_park_name` and `customer_name` even when command differs
+        let byPark = CrmInboxContract.filterAndPrioritizeQuickReplies(
+            snippets: flattened,
+            preferredProjectId: "PRJ_LUXSHARE",
+            slashQuery: "que vo"
+        )
+        XCTAssertEqual(byPark.map(\.projectId), ["PRJ_GOERTEK"])
+
+        let byCustomer = CrmInboxContract.filterAndPrioritizeQuickReplies(
+            snippets: flattened,
+            preferredProjectId: nil,
+            slashQuery: "luxshare ict"
+        )
+        XCTAssertEqual(byCustomer.count, 2)
+
+        // 2. Real Backend `window_free_until`, `window_api_until`, and `effective_handover_mode` parsing
+        let humanSummaryDict = try XCTUnwrap(Self.parseJsonDictionary("""
+        {
+          "conversation_id": "11111111-2222-4333-8444-555555555501",
+          "channel_kind": "ZALO_OA",
+          "effective_handover_mode": "HUMAN_TALKING",
+          "free_window_open": true,
+          "window_free_until": "2026-12-14T15:00:00Z",
+          "api_window_open": true,
+          "window_api_until": "2026-12-20T10:00:00Z"
+        }
+        """))
+        let humanSummary = try XCTUnwrap(CrmInboxContract.parseConversationSummary(humanSummaryDict))
+        XCTAssertTrue(humanSummary.humanActive)
+        XCTAssertFalse(humanSummary.botActive)
+        XCTAssertEqual(humanSummary.freeWindowExpiresAt, "2026-12-14T15:00:00Z")
+        XCTAssertEqual(humanSummary.apiWindowExpiresAt, "2026-12-20T10:00:00Z")
+
+        let botSummaryDict = try XCTUnwrap(Self.parseJsonDictionary("""
+        {
+          "conversation_id": "11111111-2222-4333-8444-555555555502",
+          "channel_kind": "FACEBOOK_PAGE",
+          "effective_handover_mode": "BOT_ACTIVE",
+          "free_window_open": true
+        }
+        """))
+        let botSummary = try XCTUnwrap(CrmInboxContract.parseConversationSummary(botSummaryDict))
+        XCTAssertFalse(botSummary.humanActive)
+        XCTAssertTrue(botSummary.botActive)
+
+        // 3. Zero fabricated countdowns when `window_free_until` / `window_api_until` is nil or `<= now`
+        let now = try XCTUnwrap(CrmInboxContract.parseIsoDate("2026-12-14T10:00:00Z"))
+        let freeNilTs = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(
+                conversation: botSummary,
+                freeWindowOpen: true,
+                freeWindowExpiresAt: nil,
+                apiWindowOpen: true
+            ),
+            now: now
+        )
+        XCTAssertEqual(freeNilTs.title, "Phiên chat miễn phí")
+        XCTAssertFalse(freeNilTs.title.contains("48 giờ"))
+        XCTAssertFalse(freeNilTs.title.contains("1 phút"))
+
+        let freePastTs = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(
+                conversation: botSummary,
+                freeWindowOpen: true,
+                freeWindowExpiresAt: "2026-12-14T09:59:59Z",
+                apiWindowOpen: true
+            ),
+            now: now
+        )
+        XCTAssertEqual(freePastTs.title, "Phiên chat miễn phí · sắp hết")
+        XCTAssertFalse(freePastTs.title.contains("1 phút"))
+
+        let apiNilTs = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(
+                conversation: botSummary,
+                freeWindowOpen: false,
+                apiWindowOpen: true,
+                apiWindowExpiresAt: nil
+            ),
+            now: now
+        )
+        XCTAssertEqual(apiNilTs.title, "Cửa sổ CSKH 7 ngày")
+        XCTAssertFalse(apiNilTs.title.contains("1 ngày"))
+
+        let apiPastTs = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(
+                conversation: botSummary,
+                freeWindowOpen: false,
+                apiWindowOpen: true,
+                apiWindowExpiresAt: "2026-12-14T10:00:00Z"
+            ),
+            now: now
+        )
+        XCTAssertEqual(apiPastTs.title, "Trong cửa sổ CSKH 7 ngày")
+        XCTAssertFalse(apiPastTs.title.contains("1 ngày"))
+    }
+
+    @MainActor
+    func testCrmInbox_AuthorizedAttachedPhonesZnsGuardFailedErrorCodeAndRuntimeCopyHygiene() async throws {
+        let convId = "99999999-1111-4222-8333-444444444401"
+        let cycleId = "99999999-1111-4222-8333-444444444402"
+        let contactId = "99999999-1111-4222-8333-444444444403"
+
+        // 1. `authorizedAttachedPhones` strictly includes active contact phones, excluding inactive phones & unattached conversation.primaryPhone
+        let unattachedConv = CrmInboxConversationSummary(
+            conversationId: convId,
+            channelKind: .zaloOa,
+            primaryPhone: "0999888777",
+            phoneMasked: false,
+            hasPhone: false
+        )
+        let contactNoActive = CrmInboxThreadContact(
+            contactId: contactId,
+            fullName: "Khách Chưa Gắn SĐT",
+            primaryPhone: nil,
+            phones: [
+                CrmContactPhone(contactPhoneId: "p-inactive", phoneNormalized: "0901112222", isPrimary: true, active: false)
+            ],
+            doNotContact: false
+        )
+        let expiredUnattachedThread = CrmInboxThreadDetail(
+            conversation: unattachedConv,
+            contact: contactNoActive,
+            cycle: CrmInboxThreadCycle(careCycleId: cycleId, queueState: .assigned),
+            freeWindowOpen: false,
+            apiWindowOpen: false,
+            phoneMasked: false
+        )
+        XCTAssertTrue(expiredUnattachedThread.authorizedAttachedPhones.isEmpty, "Inactive contact phones & unattached conversation.primaryPhone MUST NOT enter authorizedAttachedPhones")
+        XCTAssertFalse(expiredUnattachedThread.canSendZnsInvite)
+        XCTAssertTrue(
+            expiredUnattachedThread.shouldOfferAttachPhoneBeforeZns(canManageCrm: false),
+            "Expired window with SEC-03 satisfied & 0 active attached phones MUST offer '+ Gắn SĐT' CTA first"
+        )
+
+        let contactMultiActive = CrmInboxThreadContact(
+            contactId: contactId,
+            fullName: "Khách Đa SĐT",
+            primaryPhone: "+84 912 345 678",
+            phones: [
+                CrmContactPhone(contactPhoneId: "p1", phoneNormalized: "0912345678", isPrimary: true, active: true),
+                CrmContactPhone(contactPhoneId: "p2", phoneNormalized: "0987654321", isPrimary: false, active: true),
+                CrmContactPhone(contactPhoneId: "p3", phoneNormalized: "0933444555", isPrimary: false, active: false)
+            ],
+            doNotContact: false
+        )
+        let multiPhoneThread = CrmInboxThreadDetail(
+            conversation: CrmInboxConversationSummary(conversationId: convId, channelKind: .zaloOa, hasPhone: true),
+            contact: contactMultiActive,
+            cycle: CrmInboxThreadCycle(careCycleId: cycleId, queueState: .assigned),
+            freeWindowOpen: false,
+            apiWindowOpen: false,
+            phoneMasked: false
+        )
+        XCTAssertEqual(multiPhoneThread.authorizedAttachedPhones, ["0912345678", "0987654321"])
+        XCTAssertTrue(multiPhoneThread.canSendZnsInvite)
+        XCTAssertFalse(multiPhoneThread.shouldOfferAttachPhoneBeforeZns(canManageCrm: false))
+
+        // 2. FAILED message `error_code` -> Vietnamese `BackendHttpClient.codeMessagesVi` (zero raw uppercase code leakage)
+        let failedKnownDict = try XCTUnwrap(Self.parseJsonDictionary("""
+        {
+          "message_id": "m-fail-1",
+          "conversation_id": "\(convId)",
+          "sender_kind": "OUTBOUND_AGENT",
+          "content_type": "TEXT",
+          "body_text": "Tin nhắn lỗi",
+          "delivery_status": "FAILED",
+          "error_code": "ZALO_CS_SEND_FAILED",
+          "created_at": "2026-12-14T10:05:00Z"
+        }
+        """))
+        let failedKnownMsg = try XCTUnwrap(CrmInboxContract.parseMessageItem(failedKnownDict))
+        XCTAssertTrue(failedKnownMsg.isFailedDelivery)
+        XCTAssertEqual(failedKnownMsg.deliveryErrorCode, "ZALO_CS_SEND_FAILED")
+        XCTAssertNil(failedKnownMsg.deliveryErrorMessage)
+        XCTAssertEqual(failedKnownMsg.resolvedDeliveryFailureReasonVi, BackendHttpClient.codeMessagesVi["ZALO_CS_SEND_FAILED"])
+
+        let failedUnknownMsg = CrmInboxMessageItem(
+            messageId: "m-fail-2",
+            senderKind: .outboundAgent,
+            bodyText: "Tin nhắn lỗi mã lạ",
+            deliveryStatus: "FAILED",
+            deliveryErrorCode: "SOME_NEW_VENDOR_ERR_CODE"
+        )
+        let unknownReason = try XCTUnwrap(failedUnknownMsg.resolvedDeliveryFailureReasonVi)
+        XCTAssertFalse(unknownReason.contains("SOME_NEW_VENDOR_ERR_CODE"), "MUST NOT leak raw uppercase error code on bubble")
+        XCTAssertEqual(unknownReason, BackendHttpClient.codeMessagesVi["CHANNEL_SEND_FAILED"])
+
+        // 3. `crmAccess.isManagerOrAdmin` consistency (`canAdminCrm: true, canManageCrm: false`) & `claimNextCrmInboxConversation` banner copy hygiene
+        let baseUrl = "https://inbox-admin-\(UUID().uuidString.prefix(8).lowercased()).test"
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/crm/inbox/conversations/next/assign" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"claimed":true,"conversation_id":"\#(convId)","care_cycle_id":"\#(cycleId)","queue_state":"ASSIGNED"}}"#
+                )
+            }
+            if path == "/api/crm/inbox/conversations/\(convId)" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"conversation":{"conversation_id":"\#(convId)","channel_kind":"ZALO_OA"},"cycle":{"care_cycle_id":"\#(cycleId)","queue_state":"ASSIGNED"},"messages":[],"free_window_open":true,"phone_masked":false}}"#
+                )
+            }
+            return Self.makeJsonResponse(
+                req,
+                statusCode: 200,
+                json: #"{"ok":true,"data":{"items":[],"pagination":{"page":1,"page_size":20,"total_count":0,"total_pages":0},"bucket_counts":{"needs_assignment":0}}}"#
+            )
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "inbox.admin", baseUrl: baseUrl)
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(id: "adm-1", username: "crm.admin", fullName: "Admin CRM")
+        vm.isAuthenticated = true
+        vm.crmAccessLoaded = true
+        vm.crmAccess = CrmAccessContext(
+            canAccess: true,
+            roles: [.crmAdmin],
+            canOperateLeads: false,
+            canManageCrm: false,
+            canResolveDisputes: true,
+            canAdminCrm: true,
+            canViewBodAnalytics: false
+        )
+        XCTAssertTrue(vm.crmAccess.isManagerOrAdmin)
+        XCTAssertTrue(vm.canOperateCrmInbox)
+        vm.reconcileCrmInboxQueryForCurrentRole()
+        XCTAssertEqual(vm.crmInboxQuery.bucket, .needsAssignment, "Pure CRM_ADMIN MUST receive Manager Inbox buckets via isManagerOrAdmin")
+
+        let claimedConvId = await vm.claimNextCrmInboxConversation()
+        XCTAssertEqual(claimedConvId, convId)
+        XCTAssertEqual(vm.bannerMessage, "Đã nhận tư vấn hội thoại.")
+        XCTAssertFalse(vm.bannerMessage?.localizedCaseInsensitiveContains("nhận hội thoại tiếp theo") == true)
+
+        // Source-level hygiene check across ViewModel + Screens + Service when readable on Simulator host
+        let repoRoot = URL(fileURLWithPath: String(describing: #filePath))
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let checkedSourcePaths = [
+            "HRPBI/UI/MiniBiViewModel.swift",
+            "HRPBI/UI/Screens/CrmInboxScreen.swift",
+            "HRPBI/UI/Screens/CrmHubScreen.swift",
+            "HRPBI/UI/Screens/HomeScreen.swift",
+            "HRPBI/Data/CrmInboxService.swift"
+        ]
+        for relPath in checkedSourcePaths {
+            let fileUrl = repoRoot.appendingPathComponent(relPath)
+            if FileManager.default.isReadableFile(atPath: fileUrl.path) {
+                let source = try String(contentsOf: fileUrl, encoding: .utf8)
+                XCTAssertFalse(
+                    source.localizedCaseInsensitiveContains("nhận hội thoại tiếp theo"),
+                    "\(relPath) MUST have 0 occurrences of forbidden string 'nhận hội thoại tiếp theo'"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    func testCrmInbox_CareCycleAndContactDeepLinkResolutionAndListPollingPauseDuringThread() async throws {
+        let baseUrl = "https://inbox-dl-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let cycleWithConv = "12121212-3434-4545-8686-787878787801"
+        let cycleNoConv = "12121212-3434-4545-8686-787878787802"
+        let contactWithConv = "12121212-3434-4545-8686-787878787803"
+        let resolvedConvFromCycle = "abababab-1111-4222-8333-cdcdcdcdcd01"
+        let resolvedConvFromContact = "abababab-1111-4222-8333-cdcdcdcdcd02"
+
+        // 1. Contract deep-link parser preserves `careCycleId` & `contactId` on `.inbox(...)`
+        let parsedTarget = CrmContract.parseNotificationDeepLink(
+            linkUrl: "/crm/inbox?care_cycle_id=\(cycleWithConv)&contact_id=\(contactWithConv)",
+            careCycleId: nil
+        )
+        XCTAssertEqual(
+            parsedTarget,
+            .inbox(conversationId: nil, careCycleId: cycleWithConv, contactId: contactWithConv)
+        )
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let query = req.url?.query ?? ""
+
+            if path == "/api/crm/inbox/thread" {
+                if query.contains("care_cycle_id=\(cycleWithConv)") {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: #"{"ok":true,"data":{"conversation":{"conversation_id":"\#(resolvedConvFromCycle)","channel_kind":"ZALO_OA","contact_full_name":"Khách Từ Cycle"},"cycle":{"care_cycle_id":"\#(cycleWithConv)","queue_state":"ASSIGNED"},"messages":[],"free_window_open":true,"phone_masked":false}}"#
+                    )
+                }
+                if query.contains("contact_id=\(contactWithConv)") {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: #"{"ok":true,"data":{"conversation":{"conversation_id":"\#(resolvedConvFromContact)","channel_kind":"FACEBOOK_PAGE","contact_full_name":"Khách Từ Contact"},"messages":[],"free_window_open":true,"phone_masked":false}}"#
+                    )
+                }
+                if query.contains("care_cycle_id=\(cycleNoConv)") {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: #"{"ok":true,"data":{"conversation":null,"cycle":{"care_cycle_id":"\#(cycleNoConv)","queue_state":"ASSIGNED"},"messages":[],"free_window_open":false,"api_window_open":false,"phone_masked":false}}"#
+                    )
+                }
+            }
+
+            if path == "/api/crm/leads/\(cycleNoConv)" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"care_cycle":{"care_cycle_id":"\#(cycleNoConv)","contact_id":"\#(contactWithConv)","full_name":"Ứng Viên Chưa Có Chat","queue_state":"ASSIGNED","stage":"NEW","version":1}}}"#
+                )
+            }
+
+            if path == "/api/crm/inbox/conversations/\(resolvedConvFromCycle)" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"conversation":{"conversation_id":"\#(resolvedConvFromCycle)","channel_kind":"ZALO_OA"},"messages":[]}}"#
+                )
+            }
+
+            return Self.makeJsonResponse(
+                req,
+                statusCode: 200,
+                json: #"{"ok":true,"data":{"items":[],"pagination":{"page":1,"page_size":20,"total_count":0,"total_pages":0},"bucket_counts":{"my_assigned":1}}}"#
+            )
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "inbox.dl", baseUrl: baseUrl)
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(id: "ag-dl", username: "crm.agent.dl", fullName: "TVV DeepLink")
+        vm.isAuthenticated = true
+        vm.crmAccessLoaded = true
+        vm.crmAccess = CrmAccessContext(canAccess: true, roles: [.crmAgent], canOperateLeads: true, canManageCrm: false)
+
+        // 2a. `/crm/inbox?care_cycle_id=<uuid>` resolves conversation via `GET /api/crm/inbox/thread` and opens thread sheet
+        vm.openWebPath("/crm/inbox?care_cycle_id=\(cycleWithConv)")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(vm.currentDestination, .crm)
+        XCTAssertEqual(vm.crmSelectedSubTab, .inbox)
+        XCTAssertEqual(vm.crmInboxSelectedConversationId, resolvedConvFromCycle)
+        XCTAssertEqual(vm.crmInboxActiveThread?.conversation?.conversationId, resolvedConvFromCycle)
+
+        // 2b. `/crm/inbox?contact_id=<uuid>` resolves conversation via `GET /api/crm/inbox/thread?contact_id=...`
+        vm.closeCrmInboxThread()
+        vm.openWebPath("/crm/inbox?contact_id=\(contactWithConv)")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(vm.crmInboxSelectedConversationId, resolvedConvFromContact)
+
+        // 2c. `/crm/inbox?care_cycle_id=<uuid>` when `thread.conversation == nil` falls back to 360° Lead detail
+        vm.closeCrmInboxThread()
+        MockURLProtocol.resetRecordedUrls()
+        vm.openWebPath("/crm/inbox?care_cycle_id=\(cycleNoConv)")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertNil(vm.crmInboxSelectedConversationId)
+        XCTAssertEqual(vm.crmSelectedSubTab, .profiles)
+        XCTAssertTrue(
+            Self.recordedUrls(forBaseUrl: baseUrl).contains(where: { $0.contains("/api/crm/leads/\(cycleNoConv)") }),
+            "When /api/crm/inbox/thread has conversation == nil, deep-link MUST fall back to 360° Lead detail"
+        )
+
+        // 3. List polling pauses automatically while thread detail sheet is open and resumes after close
+        vm.crmSelectedSubTab = .inbox
+        vm.crmInboxListPollIntervalNanoseconds = 50_000_000
+        vm.startCrmInboxListPolling(isSceneActive: true)
+        XCTAssertTrue(vm.isCrmInboxListPollingActive)
+
+        await vm.selectCrmInboxConversation(resolvedConvFromCycle)
+        XCTAssertFalse(vm.isCrmInboxListPollingActive, "Opening thread detail MUST pause background Inbox list polling")
+
+        vm.startCrmInboxListPolling(isSceneActive: true)
+        XCTAssertFalse(vm.isCrmInboxListPollingActive, "List polling MUST NOT start while crmInboxSelectedConversationId != nil")
+
+        vm.closeCrmInboxThread()
+        vm.startCrmInboxListPolling(isSceneActive: true)
+        XCTAssertTrue(vm.isCrmInboxListPollingActive, "List polling MUST resume once thread detail closes")
+        vm.stopCrmInboxListPolling()
+        XCTAssertFalse(vm.isCrmInboxListPollingActive)
     }
 }

@@ -195,6 +195,7 @@ public enum CrmInboxLabels {
     public static let openProfile360Cta = "Mở hồ sơ 360°"
     public static let openChatThreadCta = "Mở khung chat"
     public static let attachPhoneManualCta = "Gắn SĐT"
+    public static let attachPhoneBannerCta = "+ Gắn SĐT"
 
     public static let windowNoConversationTitle = "Chưa có hội thoại Zalo OA / Facebook"
     public static let windowExpiredTitle = "Đã hết cửa sổ chat tự do — Gửi lời mời ZNS để mở lại"
@@ -241,6 +242,7 @@ public enum CrmInboxLabels {
             openProfile360Cta,
             openChatThreadCta,
             attachPhoneManualCta,
+            attachPhoneBannerCta,
             windowNoConversationTitle,
             windowExpiredTitle,
             windowApiSecondaryText,
@@ -500,6 +502,24 @@ public struct CrmInboxMessageItem: Identifiable, Equatable, Hashable, Sendable {
         return s == "FAILED" || s == "ERROR"
     }
 
+    /// Maps `deliveryErrorMessage ?? deliveryErrorCode -> BackendHttpClient.codeMessagesVi` without ever leaking raw uppercase codes.
+    public var resolvedDeliveryFailureReasonVi: String? {
+        guard isFailedDelivery else { return nil }
+        if let explicitMsg = deliveryErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitMsg.isEmpty {
+            return explicitMsg
+        }
+        if let rawCode = deliveryErrorCode?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawCode.isEmpty {
+            if let mapped = BackendHttpClient.codeMessagesVi[rawCode.uppercased()] {
+                return mapped
+            }
+            return BackendHttpClient.codeMessagesVi["CHANNEL_SEND_FAILED"]
+                ?? "Gửi tin nhắn qua kênh thất bại. Vui lòng thử lại."
+        }
+        return nil
+    }
+
     public var attachmentSummary: CrmInboxAttachmentSummary? {
         let upperType = contentType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let hasAttachmentType = ["IMAGE", "FILE", "STICKER", "POSTBACK", "AUDIO", "VIDEO"].contains(upperType)
@@ -716,11 +736,48 @@ public struct CrmInboxThreadDetail: Equatable, Sendable {
 
     /// Returns a clean normalized VN phone ONLY when `!phoneMasked` and the string contains zero `*` masking characters.
     public var dialableUnmaskedPrimaryPhone: String? {
+        if let activeFirst = authorizedAttachedPhones.first {
+            return activeFirst
+        }
         guard let raw = resolvedPrimaryPhone,
               !HrpMaskedPhone.isMasked(raw, phoneMaskedFlag: phoneMasked) else {
             return nil
         }
         return CrmContract.normalizePhone(raw)
+    }
+
+    /// Strictly builds active attached contact phones (`contact.primaryPhone` + `contact.phones.filter(\.active)`, normalized & unmasked),
+    /// excluding inactive contact phones and unattached `conversation.primaryPhone` so `SEC-03` ZNS Invite never sends an unauthorized phone.
+    public var authorizedAttachedPhones: [String] {
+        guard !phoneMasked, let contact else { return [] }
+        let inactiveNormalized = Set(
+            contact.phones
+                .filter { !$0.active }
+                .compactMap { CrmContract.normalizePhone($0.phoneNormalized) }
+        )
+        var ordered: [String] = []
+        var seen: Set<String> = []
+
+        if let rawPrimary = contact.primaryPhone?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawPrimary.isEmpty,
+           !HrpMaskedPhone.isMasked(rawPrimary, phoneMaskedFlag: phoneMasked),
+           let norm = CrmContract.normalizePhone(rawPrimary),
+           !inactiveNormalized.contains(norm),
+           seen.insert(norm).inserted {
+            ordered.append(norm)
+        }
+
+        for item in contact.phones where item.active {
+            let raw = item.phoneNormalized.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty,
+                  !HrpMaskedPhone.isMasked(raw, phoneMaskedFlag: phoneMasked),
+                  let norm = CrmContract.normalizePhone(raw),
+                  seen.insert(norm).inserted else {
+                continue
+            }
+            ordered.append(norm)
+        }
+        return ordered
     }
 
     public var preferredQuickReplyProjectId: String? {
@@ -755,16 +812,27 @@ public struct CrmInboxThreadDetail: Equatable, Sendable {
         return CrmInboxContract.resolveInboxWindowStatus(thread: self, now: now).canSendMessage
     }
 
-    /// ZNS Invite eligibility (`!phone_masked && cycle?.queue_state == "ASSIGNED" && !contact.do_not_contact && primary_phone != nil`).
+    /// ZNS Invite eligibility (`!phone_masked && cycle?.queue_state == "ASSIGNED" && !contact.do_not_contact && !authorizedAttachedPhones.isEmpty`).
     public var canSendZnsInvite: Bool {
         guard isSec03Satisfied,
               !(contact?.doNotContact ?? false),
-              dialableUnmaskedPrimaryPhone != nil,
+              !authorizedAttachedPhones.isEmpty,
               let cycleId = resolvedCareCycleId, !cycleId.isEmpty,
               let contactId = resolvedContactId, !contactId.isEmpty else {
             return false
         }
         return true
+    }
+
+    /// True when window is expired (`recommendZnsInvite`), `isSec03Satisfied`, and `!doNotContact`,
+    /// while `authorizedAttachedPhones.isEmpty` and `canAttachPhone` so the banner surfaces `"+ Gắn SĐT"` first.
+    public func shouldOfferAttachPhoneBeforeZns(canManageCrm: Bool, now: Date = Date()) -> Bool {
+        let status = CrmInboxContract.resolveInboxWindowStatus(thread: self, now: now)
+        return status.recommendZnsInvite
+            && isSec03Satisfied
+            && !(contact?.doNotContact ?? false)
+            && authorizedAttachedPhones.isEmpty
+            && canAttachPhone(canManageCrm: canManageCrm)
     }
 
     /// True when 1-tap extracted-phone chip or manual attach-phone action is permitted.
@@ -814,6 +882,10 @@ public struct CrmInboxQuickReply: Identifiable, Equatable, Hashable, Sendable {
     public let body: String
     public let projectId: String?
     public let projectName: String?
+    public let briefId: String?
+    public let customerName: String?
+    public let industrialParkName: String?
+    public let provinceName: String?
     public let sortOrder: Int
     public let active: Bool
 
@@ -829,6 +901,10 @@ public struct CrmInboxQuickReply: Identifiable, Equatable, Hashable, Sendable {
         body: String,
         projectId: String? = nil,
         projectName: String? = nil,
+        briefId: String? = nil,
+        customerName: String? = nil,
+        industrialParkName: String? = nil,
+        provinceName: String? = nil,
         sortOrder: Int = 100,
         active: Bool = true
     ) {
@@ -838,6 +914,10 @@ public struct CrmInboxQuickReply: Identifiable, Equatable, Hashable, Sendable {
         self.body = body
         self.projectId = projectId
         self.projectName = projectName
+        self.briefId = briefId
+        self.customerName = customerName
+        self.industrialParkName = industrialParkName
+        self.provinceName = provinceName
         self.sortOrder = sortOrder
         self.active = active
     }
@@ -1031,15 +1111,12 @@ public enum CrmInboxContract {
             )
         }
 
-        let freeCountdown = formatFreeWindowRemaining(
+        let freeBannerTitle = formatFreeWindowBannerTitle(
             expiresAtRaw: thread.freeWindowExpiresAt ?? conv.freeWindowExpiresAt,
-            lastInboundAtRaw: conv.lastInboundAt,
-            channelKind: conv.channelKind,
             now: now
         )
-        let apiCountdown = formatApiWindowRemaining(
+        let apiBannerTitle = formatApiWindowBannerTitle(
             expiresAtRaw: thread.apiWindowExpiresAt ?? conv.apiWindowExpiresAt,
-            lastInboundAtRaw: conv.lastInboundAt,
             now: now
         )
 
@@ -1055,9 +1132,7 @@ public enum CrmInboxContract {
                 }
                 return "Đang nhường nhân viên tư vấn (Bot tạm dừng)"
             }()
-            let secondary = thread.freeWindowOpen
-                ? "Phiên chat miễn phí · còn \(freeCountdown)"
-                : "Cửa sổ CSKH 7 ngày · còn \(apiCountdown)"
+            let secondary = thread.freeWindowOpen ? freeBannerTitle : apiBannerTitle
             return CrmInboxWindowStatus(
                 kind: .humanActive,
                 title: title,
@@ -1072,7 +1147,7 @@ public enum CrmInboxContract {
         if thread.freeWindowOpen {
             return CrmInboxWindowStatus(
                 kind: .freeWindowOpen,
-                title: "Phiên chat miễn phí · còn \(freeCountdown)",
+                title: freeBannerTitle,
                 secondaryText: nil,
                 canSendMessage: true,
                 recommendZnsInvite: false,
@@ -1083,7 +1158,7 @@ public enum CrmInboxContract {
         // 5. 7-day CSKH API window open (free window expired)
         return CrmInboxWindowStatus(
             kind: .apiWindowOpen,
-            title: "Cửa sổ CSKH 7 ngày · còn \(apiCountdown)",
+            title: apiBannerTitle,
             secondaryText: CrmInboxLabels.windowApiSecondaryText,
             canSendMessage: true,
             recommendZnsInvite: false,
@@ -1093,54 +1168,68 @@ public enum CrmInboxContract {
 
     private static func formatFreeWindowRemaining(
         expiresAtRaw: String?,
-        lastInboundAtRaw: String?,
-        channelKind: CrmInboxChannelKind,
         now: Date
-    ) -> String {
-        let resolvedUntil: Date? = {
-            if let explicit = parseIsoDate(expiresAtRaw) {
-                return explicit
-            }
-            if let inbound = parseIsoDate(lastInboundAtRaw) {
-                let windowHours: TimeInterval = (channelKind == .zaloOa) ? 48 * 3600 : 24 * 3600
-                return inbound.addingTimeInterval(windowHours)
-            }
+    ) -> String? {
+        guard let until = parseIsoDate(expiresAtRaw) else {
             return nil
-        }()
-
-        guard let until = resolvedUntil else {
-            let defaultHours = (channelKind == .zaloOa) ? 48 : 24
-            return "\(defaultHours) giờ"
         }
         let diff = until.timeIntervalSince(now)
+        guard diff > 0 else {
+            return nil
+        }
         if diff >= 3600 {
             let hours = max(1, Int(diff / 3600.0))
             return "\(hours) giờ"
         }
-        let mins = max(1, Int(ceil(max(60, diff) / 60.0)))
+        let mins = max(1, Int(ceil(diff / 60.0)))
         return "\(mins) phút"
+    }
+
+    private static func formatFreeWindowBannerTitle(
+        expiresAtRaw: String?,
+        now: Date
+    ) -> String {
+        guard let until = parseIsoDate(expiresAtRaw) else {
+            return "Phiên chat miễn phí"
+        }
+        if until.timeIntervalSince(now) <= 0 {
+            return "Phiên chat miễn phí · sắp hết"
+        }
+        if let remaining = formatFreeWindowRemaining(expiresAtRaw: expiresAtRaw, now: now) {
+            return "Phiên chat miễn phí · còn \(remaining)"
+        }
+        return "Phiên chat miễn phí"
     }
 
     private static func formatApiWindowRemaining(
         expiresAtRaw: String?,
-        lastInboundAtRaw: String?,
+        now: Date
+    ) -> String? {
+        guard let until = parseIsoDate(expiresAtRaw) else {
+            return nil
+        }
+        let diff = until.timeIntervalSince(now)
+        guard diff > 0 else {
+            return nil
+        }
+        let days = max(1, Int(ceil(diff / 86_400.0)))
+        return "\(days) ngày"
+    }
+
+    private static func formatApiWindowBannerTitle(
+        expiresAtRaw: String?,
         now: Date
     ) -> String {
-        let resolvedUntil: Date? = {
-            if let explicit = parseIsoDate(expiresAtRaw) {
-                return explicit
-            }
-            if let inbound = parseIsoDate(lastInboundAtRaw) {
-                return inbound.addingTimeInterval(7 * 86_400)
-            }
-            return nil
-        }()
-        guard let until = resolvedUntil else {
-            return "7 ngày"
+        guard let until = parseIsoDate(expiresAtRaw) else {
+            return "Cửa sổ CSKH 7 ngày"
         }
-        let diff = max(0, until.timeIntervalSince(now))
-        let days = max(1, Int(ceil(max(1, diff) / 86_400.0)))
-        return "\(days) ngày"
+        if until.timeIntervalSince(now) <= 0 {
+            return "Trong cửa sổ CSKH 7 ngày"
+        }
+        if let remaining = formatApiWindowRemaining(expiresAtRaw: expiresAtRaw, now: now) {
+            return "Cửa sổ CSKH 7 ngày · còn \(remaining)"
+        }
+        return "Cửa sổ CSKH 7 ngày"
     }
 
     // MARK: `/` Quick-Reply Command Detection, Prioritization & Replacement
@@ -1166,7 +1255,8 @@ public enum CrmInboxContract {
         return String(afterSlash)
     }
 
-    /// Filters active quick replies by optional `slashQuery`, prioritizing `preferredProjectId` above global (`projectId == nil`) snippets.
+    /// Filters active quick replies by optional `slashQuery` (matching command, title, body, project, customer, industrial park & province)
+    /// and sorts `preferredProjectId` to the top WITHOUT dropping other projects' snippets so cross-project consulting works.
     public static func filterAndPrioritizeQuickReplies(
         snippets: [CrmInboxQuickReply],
         preferredProjectId: String?,
@@ -1178,28 +1268,43 @@ public enum CrmInboxContract {
 
         let eligible = snippets.filter { item in
             guard item.active else { return false }
-            if hasPref, let itemProj = item.projectId?.trimmingCharacters(in: .whitespacesAndNewlines), !itemProj.isEmpty {
-                if itemProj.caseInsensitiveCompare(cleanPref!) != .orderedSame {
-                    return false
-                }
-            }
             guard !normalizedQuery.isEmpty else { return true }
-            let shortcutFolded = foldSearchToken(item.shortcut)
-            let titleFolded = foldSearchToken(item.title)
-            let bodyFolded = foldSearchToken(item.body)
-            return shortcutFolded.contains(normalizedQuery)
-                || titleFolded.contains(normalizedQuery)
-                || bodyFolded.contains(normalizedQuery)
+            let searchableFields = [
+                item.shortcut,
+                item.title,
+                item.body,
+                item.projectName ?? "",
+                item.customerName ?? "",
+                item.industrialParkName ?? "",
+                item.provinceName ?? ""
+            ]
+            return searchableFields.contains { foldSearchToken($0).contains(normalizedQuery) }
+        }
+
+        func projectRank(_ item: CrmInboxQuickReply) -> Int {
+            let proj = item.projectId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if hasPref && !proj.isEmpty && proj.caseInsensitiveCompare(cleanPref!) == .orderedSame {
+                return 0
+            }
+            if proj.isEmpty {
+                return 1
+            }
+            return 2
         }
 
         return eligible.sorted { lhs, rhs in
-            let lhsMatchesProj = hasPref && (lhs.projectId?.caseInsensitiveCompare(cleanPref!) == .orderedSame)
-            let rhsMatchesProj = hasPref && (rhs.projectId?.caseInsensitiveCompare(cleanPref!) == .orderedSame)
-            if lhsMatchesProj != rhsMatchesProj {
-                return lhsMatchesProj && !rhsMatchesProj
+            let lRank = projectRank(lhs)
+            let rRank = projectRank(rhs)
+            if lRank != rRank {
+                return lRank < rRank
             }
             if lhs.sortOrder != rhs.sortOrder {
                 return lhs.sortOrder < rhs.sortOrder
+            }
+            let lProj = lhs.projectName ?? ""
+            let rProj = rhs.projectName ?? ""
+            if lProj != rProj {
+                return lProj.localizedCaseInsensitiveCompare(rProj) == .orderedAscending
             }
             return lhs.shortcut.localizedCaseInsensitiveCompare(rhs.shortcut) == .orderedAscending
         }
@@ -1305,14 +1410,28 @@ public enum CrmInboxContract {
     }
 
     public static func buildEmbeddedThreadQueryItems(careCycleId: String, limit: Int = 15) -> [URLQueryItem]? {
-        guard let cleanCycleId = CrmContract.normalizeUuid(careCycleId) else {
-            return nil
-        }
+        buildThreadLookupQueryItems(careCycleId: careCycleId, contactId: nil, limit: limit)
+    }
+
+    public static func buildThreadLookupQueryItems(
+        careCycleId: String? = nil,
+        contactId: String? = nil,
+        limit: Int = 15
+    ) -> [URLQueryItem]? {
         let safeLimit = min(max(limit, 1), 100)
-        return [
-            URLQueryItem(name: "care_cycle_id", value: cleanCycleId),
-            URLQueryItem(name: "limit", value: String(safeLimit))
-        ]
+        if let cleanCycleId = CrmContract.normalizeUuid(careCycleId) {
+            return [
+                URLQueryItem(name: "care_cycle_id", value: cleanCycleId),
+                URLQueryItem(name: "limit", value: String(safeLimit))
+            ]
+        }
+        if let cleanContactId = CrmContract.normalizeUuid(contactId) {
+            return [
+                URLQueryItem(name: "contact_id", value: cleanContactId),
+                URLQueryItem(name: "limit", value: String(safeLimit))
+            ]
+        }
+        return nil
     }
 
     public static func validateJsonPayloadSize(_ body: [String: Any]) -> CrmValidationFailure? {
@@ -1464,6 +1583,18 @@ public enum CrmInboxContract {
         let hasPhone = dict.optBool("has_phone", defaultValue: defaultHasPhone)
         let tags = dict.optObjectArray("tags").compactMap { CrmContract.parseTagRef($0) }
 
+        let handoverMode = dict.optNullableString("effective_handover_mode", "handover_mode", "bot_state", "automation_mode")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let hasExplicitHuman = dict["human_active"] != nil && !(dict["human_active"] is NSNull)
+        let hasExplicitBot = dict["bot_active"] != nil && !(dict["bot_active"] is NSNull)
+        let resolvedHumanActive = hasExplicitHuman
+            ? dict.optBool("human_active")
+            : (handoverMode == "HUMAN_TALKING" || handoverMode == "HUMAN_ACTIVE" || handoverMode == "HUMAN")
+        let resolvedBotActive = hasExplicitBot
+            ? dict.optBool("bot_active")
+            : (!resolvedHumanActive && (handoverMode == "BOT_ACTIVE" || handoverMode == "BOT_TALKING" || handoverMode == "BOT"))
+
         return CrmInboxConversationSummary(
             conversationId: convId,
             channelAccountId: dict.optString("channel_account_id"),
@@ -1484,13 +1615,13 @@ public enum CrmInboxContract {
             assignedDisplayName: dict.optNullableString("assigned_display_name"),
             targetProjectId: dict.optNullableString("target_project_id"),
             targetProjectName: dict.optNullableString("target_project_name"),
-            botActive: dict.optBool("bot_active"),
-            humanActive: dict.optBool("human_active"),
+            botActive: resolvedBotActive,
+            humanActive: resolvedHumanActive,
             humanActiveUntil: dict.optNullableString("human_active_until", "bot_paused_until"),
             freeWindowOpen: dict.optBool("free_window_open"),
-            freeWindowExpiresAt: dict.optNullableString("free_window_expires_at", "free_reply_window_expires_at"),
+            freeWindowExpiresAt: dict.optNullableString("window_free_until", "free_window_expires_at", "free_reply_window_expires_at"),
             apiWindowOpen: dict.optBool("api_window_open", "cs_window_open"),
-            apiWindowExpiresAt: dict.optNullableString("api_window_expires_at", "cs_window_expires_at", "seven_day_window_expires_at"),
+            apiWindowExpiresAt: dict.optNullableString("window_api_until", "api_window_expires_at", "cs_window_expires_at", "seven_day_window_expires_at"),
             lastInboundAt: dict.optNullableString("last_inbound_at", "last_customer_message_at"),
             lastOutboundAt: dict.optNullableString("last_outbound_at"),
             lastMessageAt: dict.optNullableString("last_message_at", "updated_at"),
@@ -1530,7 +1661,12 @@ public enum CrmInboxContract {
         )
     }
 
-    public static func parseMessageItem(_ dict: [String: Any], fallbackConversationId: String = "") -> CrmInboxMessageItem? {
+    public static func parseMessageItem(
+        _ dict: [String: Any],
+        fallbackConversationId: String = "",
+        fallbackBodyText: String? = nil,
+        defaultOutboundWhenSenderMissing: Bool = false
+    ) -> CrmInboxMessageItem? {
         let msgId = dict.optString("message_id", "id")
         guard !msgId.isEmpty else { return nil }
 
@@ -1547,17 +1683,27 @@ public enum CrmInboxContract {
             parsedMeta = ["items": CrmJsonValue.fromAny(attachmentsArr)]
         }
 
+        let resolvedSenderKind: CrmInboxSenderKind = {
+            let rawSender = dict.optNullableString("sender_kind")
+            if rawSender == nil && dict.optNullableString("direction") == nil && defaultOutboundWhenSenderMissing {
+                return .outboundAgent
+            }
+            return CrmInboxSenderKind.fromRaw(rawSender, fallbackDirection: dict.optNullableString("direction"))
+        }()
+
+        let parsedBody = dict.optNullableString("body_text", "text", "content")
+        let effectiveBody = (parsedBody?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? parsedBody
+            : fallbackBodyText
+
         return CrmInboxMessageItem(
             messageId: msgId,
             conversationId: dict.optString("conversation_id", defaultValue: fallbackConversationId),
-            senderKind: CrmInboxSenderKind.fromRaw(
-                dict.optNullableString("sender_kind"),
-                fallbackDirection: dict.optNullableString("direction")
-            ),
+            senderKind: resolvedSenderKind,
             senderAppUserId: dict.optNullableString("sender_app_user_id"),
             senderDisplayName: dict.optNullableString("sender_display_name"),
             contentType: dict.optString("content_type", defaultValue: "TEXT"),
-            bodyText: dict.optNullableString("body_text", "text", "content"),
+            bodyText: effectiveBody,
             attachmentMeta: parsedMeta,
             extractedPhoneNormalized: dict.optNullableString("extracted_phone_normalized", "extracted_phone"),
             deliveryStatus: dict.optNullableString("delivery_status", "status"),
@@ -1656,10 +1802,10 @@ public enum CrmInboxContract {
         let cycle = parseThreadCycle((data["cycle"] as? [String: Any]) ?? (data["care_cycle"] as? [String: Any]))
 
         let freeWindowOpen = data.optBool("free_window_open", defaultValue: conversation?.freeWindowOpen ?? false)
-        let freeWindowExpiresAt = data.optNullableString("free_window_expires_at", "free_reply_window_expires_at")
+        let freeWindowExpiresAt = data.optNullableString("window_free_until", "free_window_expires_at", "free_reply_window_expires_at")
             ?? conversation?.freeWindowExpiresAt
         let apiWindowOpen = data.optBool("api_window_open", "cs_window_open", defaultValue: conversation?.apiWindowOpen ?? false)
-        let apiWindowExpiresAt = data.optNullableString("api_window_expires_at", "cs_window_expires_at", "seven_day_window_expires_at")
+        let apiWindowExpiresAt = data.optNullableString("window_api_until", "api_window_expires_at", "cs_window_expires_at", "seven_day_window_expires_at")
             ?? conversation?.apiWindowExpiresAt
         let humanActive = data.optBool("human_active", defaultValue: conversation?.humanActive ?? false)
         let humanActiveUntil = data.optNullableString("human_active_until", "bot_paused_until")
@@ -1689,36 +1835,89 @@ public enum CrmInboxContract {
         )
     }
 
+    /// Flattens real Backend `CrmQuickReplyProjectGroup[]` (`{ project_id, project_name, brief_id, customer_name, industrial_park_name, province_name, snippets: [{ command, title, body }] }`),
+    /// while preserving flat fallback only when nested `snippets` is absent.
     public static func parseQuickReplies(_ root: [String: Any]) -> [CrmInboxQuickReply] {
         let data = unwrapData(root)
         let rawList = data.optObjectArray("items", "quick_replies", "snippets")
-        return rawList.enumerated().compactMap { idx, obj in
-            let body = obj.optString("body", "body_text", "content").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !body.isEmpty else { return nil }
-            let id = obj.optString("quick_reply_id", "snippet_id", "id", defaultValue: "qr_\(idx)")
-            let shortcut = obj.optString("shortcut", "command", "slash_command", "code", defaultValue: id)
-            let title = obj.optString("title", "label", "name", defaultValue: shortcut)
-            return CrmInboxQuickReply(
-                snippetId: id,
-                shortcut: shortcut,
-                title: title,
-                body: body,
-                projectId: obj.optNullableString("project_id"),
-                projectName: obj.optNullableString("project_name"),
-                sortOrder: obj.optInt("sort_order", defaultValue: 100),
-                active: obj.optBool("active", defaultValue: true)
-            )
+        var flattened: [CrmInboxQuickReply] = []
+        var runningOrder = 0
+
+        for (groupIdx, obj) in rawList.enumerated() {
+            if obj["snippets"] != nil {
+                let nestedSnippets = obj.optObjectArray("snippets")
+                let projectId = obj.optNullableString("project_id")
+                let projectName = obj.optNullableString("project_name")
+                let briefId = obj.optNullableString("brief_id")
+                let customerName = obj.optNullableString("customer_name")
+                let parkName = obj.optNullableString("industrial_park_name")
+                let provinceName = obj.optNullableString("province_name")
+
+                for (snipIdx, snipObj) in nestedSnippets.enumerated() {
+                    let body = snipObj.optString("body", "body_text", "content").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !body.isEmpty else { continue }
+                    let command = snipObj.optString("command", "shortcut", "slash_command", "code", defaultValue: "s\(snipIdx)")
+                    let title = snipObj.optString("title", "label", "name", defaultValue: command)
+                    let defaultId = "\(projectId ?? "global")_\(briefId ?? String(groupIdx))_\(command)_\(snipIdx)"
+                    let id = snipObj.optString("quick_reply_id", "snippet_id", "id", defaultValue: defaultId)
+                    let order = snipObj.optInt("sort_order", defaultValue: runningOrder)
+                    runningOrder += 1
+                    flattened.append(CrmInboxQuickReply(
+                        snippetId: id,
+                        shortcut: command,
+                        title: title,
+                        body: body,
+                        projectId: snipObj.optNullableString("project_id") ?? projectId,
+                        projectName: snipObj.optNullableString("project_name") ?? projectName,
+                        briefId: snipObj.optNullableString("brief_id") ?? briefId,
+                        customerName: snipObj.optNullableString("customer_name") ?? customerName,
+                        industrialParkName: snipObj.optNullableString("industrial_park_name") ?? parkName,
+                        provinceName: snipObj.optNullableString("province_name") ?? provinceName,
+                        sortOrder: order,
+                        active: snipObj.optBool("active", defaultValue: true)
+                    ))
+                }
+            } else {
+                let body = obj.optString("body", "body_text", "content").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !body.isEmpty else { continue }
+                let id = obj.optString("quick_reply_id", "snippet_id", "id", defaultValue: "qr_\(groupIdx)")
+                let shortcut = obj.optString("command", "shortcut", "slash_command", "code", defaultValue: id)
+                let title = obj.optString("title", "label", "name", defaultValue: shortcut)
+                let order = obj.optInt("sort_order", defaultValue: runningOrder)
+                runningOrder += 1
+                flattened.append(CrmInboxQuickReply(
+                    snippetId: id,
+                    shortcut: shortcut,
+                    title: title,
+                    body: body,
+                    projectId: obj.optNullableString("project_id"),
+                    projectName: obj.optNullableString("project_name"),
+                    briefId: obj.optNullableString("brief_id"),
+                    customerName: obj.optNullableString("customer_name"),
+                    industrialParkName: obj.optNullableString("industrial_park_name"),
+                    provinceName: obj.optNullableString("province_name"),
+                    sortOrder: order,
+                    active: obj.optBool("active", defaultValue: true)
+                ))
+            }
         }
+        return flattened
     }
 
     public static func parseSendMessageResult(
         _ root: [String: Any],
         fallbackConversationId: String,
+        fallbackBodyText: String? = nil,
         statusCode: Int
     ) -> CrmInboxSendMessageResult {
         let data = unwrapData(root)
         let msgDict = (data["message"] as? [String: Any]) ?? data
-        let parsedMsg = parseMessageItem(msgDict, fallbackConversationId: fallbackConversationId)
+        let parsedMsg = parseMessageItem(
+            msgDict,
+            fallbackConversationId: fallbackConversationId,
+            fallbackBodyText: fallbackBodyText,
+            defaultOutboundWhenSenderMissing: true
+        )
         let replayed = data.optBool("replayed", "idempotent_replay", defaultValue: statusCode == 200)
         return CrmInboxSendMessageResult(
             message: parsedMsg,
@@ -1875,9 +2074,22 @@ public final class CrmInboxService: @unchecked Sendable {
         careCycleId: String,
         limit: Int = 15
     ) async -> MiniBiApiResult<CrmInboxThreadDetail> {
-        guard let queryItems = CrmInboxContract.buildEmbeddedThreadQueryItems(careCycleId: careCycleId, limit: limit) else {
+        await fetchThreadByLookup(careCycleId: careCycleId, contactId: nil, limit: limit)
+    }
+
+    /// `GET /api/crm/inbox/thread?care_cycle_id=...` or `?contact_id=...`
+    public func fetchThreadByLookup(
+        careCycleId: String? = nil,
+        contactId: String? = nil,
+        limit: Int = 15
+    ) async -> MiniBiApiResult<CrmInboxThreadDetail> {
+        guard let queryItems = CrmInboxContract.buildThreadLookupQueryItems(
+            careCycleId: careCycleId,
+            contactId: contactId,
+            limit: limit
+        ) else {
             return .failure(
-                message: "Mã hồ sơ chăm sóc không hợp lệ.",
+                message: "Mã hồ sơ chăm sóc hoặc liên hệ không hợp lệ.",
                 httpStatus: 400,
                 errorCode: "CRM_VALIDATION_ERROR"
             )
@@ -1921,6 +2133,7 @@ public final class CrmInboxService: @unchecked Sendable {
             let status = (err.code == "PAYLOAD_TOO_LARGE") ? 413 : 400
             return .failure(message: err.message, httpStatus: status, errorCode: err.code)
         case .success(let body):
+            let sanitizedBody = (body["body_text"] as? String) ?? bodyText
             let response = await httpClient.request(
                 method: "POST",
                 path: "/api/crm/inbox/conversations/\(cleanId)/messages",
@@ -1933,6 +2146,7 @@ public final class CrmInboxService: @unchecked Sendable {
                 CrmInboxContract.parseSendMessageResult(
                     checked.root ?? [:],
                     fallbackConversationId: cleanId,
+                    fallbackBodyText: sanitizedBody,
                     statusCode: response.statusCode
                 ),
                 statusCode: response.statusCode

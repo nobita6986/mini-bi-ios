@@ -342,7 +342,7 @@ public final class MiniBiViewModel: ObservableObject {
         isAuthenticated
             && currentUser?.isPartner != true
             && !isCrmUnavailable
-            && crmAccess.canOperateLeads
+            && (crmAccess.canOperateLeads || crmAccess.isManagerOrAdmin)
             && !crmAccess.isPureBodViewer
     }
 
@@ -10918,10 +10918,12 @@ public final class MiniBiViewModel: ObservableObject {
         let parsed = URLComponents(string: trimmed)
         let lowerPath = (parsed?.path ?? trimmed).lowercased()
         if lowerPath == "/crm/inbox" || lowerPath.hasPrefix("/crm/inbox/") {
-            var convId = parsed?.queryItems?.first(where: {
-                $0.name.caseInsensitiveCompare("conversation_id") == .orderedSame
-                    || $0.name.caseInsensitiveCompare("conversationId") == .orderedSame
-            })?.value
+            func queryValue(_ names: String...) -> String? {
+                parsed?.queryItems?.first(where: { item in
+                    names.contains { item.name.caseInsensitiveCompare($0) == .orderedSame }
+                })?.value
+            }
+            var convId = queryValue("conversation_id", "conversationId")
             if convId == nil, lowerPath.hasPrefix("/crm/inbox/") {
                 let suffix = String(lowerPath.dropFirst("/crm/inbox/".count))
                     .split(separator: "/")
@@ -10929,7 +10931,13 @@ public final class MiniBiViewModel: ObservableObject {
                     .map(String.init)
                 convId = suffix
             }
-            openNativeCrmInbox(conversationId: convId)
+            let cycleId = queryValue("care_cycle_id", "careCycleId")
+            let contactId = queryValue("contact_id", "contactId")
+            openNativeCrmInbox(
+                conversationId: convId,
+                careCycleId: cycleId,
+                contactId: contactId
+            )
             return
         }
         guard let url = homeService.buildWebUrl(relativePath: relativePath),
@@ -12173,9 +12181,13 @@ public final class MiniBiViewModel: ObservableObject {
                 await loadCrmHandoffs(projectId: item.projectId)
             }
 
-        case .inbox(let conversationId):
+        case .inbox(let conversationId, let careCycleId, let contactId):
             if canOperateCrmInbox {
-                openNativeCrmInbox(conversationId: conversationId)
+                openNativeCrmInbox(
+                    conversationId: conversationId,
+                    careCycleId: careCycleId ?? item.careCycleId,
+                    contactId: contactId
+                )
             } else if crmAccess.canAccess && !crmAccess.isPureBodViewer {
                 navigateTo(.crm)
             }
@@ -12285,8 +12297,9 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func reconcileCrmInboxQueryForCurrentRole() {
-        let allowedBuckets = CrmInboxContract.getInboxTabsForRole(canManageCrm: crmAccess.canManageCrm).map(\.bucket)
-        if !crmAccess.canManageCrm {
+        let isManager = crmAccess.isManagerOrAdmin
+        let allowedBuckets = CrmInboxContract.getInboxTabsForRole(canManageCrm: isManager).map(\.bucket)
+        if !isManager {
             crmInboxQuery.bucket = .myAssigned
             crmInboxQuery.assignedAppUserId = nil
         } else if !allowedBuckets.contains(crmInboxQuery.bucket), let firstAllowed = allowedBuckets.first {
@@ -12294,24 +12307,31 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
-    /// Deep-links directly into Native CRM Tab `Hộp thư` (never `HrpSafariSheet`), opening `conversationId` if provided.
+    /// Deep-links directly into Native CRM Tab `Hộp thư` (never `HrpSafariSheet`), opening `conversationId` directly
+    /// or resolving `careCycleId` / `contactId` via `GET /api/crm/inbox/thread` (falling back to 360° Lead detail if `conversation == nil`).
     public func openNativeCrmInbox(
         conversationId: String? = nil,
+        careCycleId: String? = nil,
+        contactId: String? = nil,
         preferredBucket: CrmInboxBucket? = nil
     ) {
         guard isAuthenticated, currentUser?.isPartner != true else { return }
-        if crmAccessLoaded && (!crmAccess.canOperateLeads || crmAccess.isPureBodViewer) {
+        if crmAccessLoaded && (!(crmAccess.canOperateLeads || crmAccess.isManagerOrAdmin) || crmAccess.isPureBodViewer) {
             return
         }
         activeSafariWebUrl = nil
         crmSelectedSubTab = .inbox
-        if let preferredBucket, (!crmAccessLoaded || crmAccess.canManageCrm) {
+        if let preferredBucket, (!crmAccessLoaded || crmAccess.isManagerOrAdmin) {
             crmInboxQuery.bucket = preferredBucket
         } else if crmAccessLoaded {
             reconcileCrmInboxQueryForCurrentRole()
         }
         let normalizedConvId = CrmContract.normalizeUuid(conversationId)
+        let normalizedCycleId = CrmContract.normalizeUuid(careCycleId)
+        let normalizedContactId = CrmContract.normalizeUuid(contactId)
+
         if let normalizedConvId {
+            stopCrmInboxListPolling()
             crmInboxThreadFetchGeneration &+= 1
             crmInboxSelectedConversationId = normalizedConvId
             crmInboxThreadError = nil
@@ -12331,14 +12351,38 @@ public final class MiniBiViewModel: ObservableObject {
                 self.crmInboxActiveThread = nil
                 return
             }
-            if let preferredBucket, self.crmAccess.canManageCrm {
+            if let preferredBucket, self.crmAccess.isManagerOrAdmin {
                 self.crmInboxQuery.bucket = preferredBucket
             } else {
                 self.reconcileCrmInboxQueryForCurrentRole()
             }
             await self.loadCrmInboxConversations(reset: true)
-            if let normalizedConvId, self.crmInboxSelectedConversationId == normalizedConvId {
-                await self.loadCrmInboxThread(conversationId: normalizedConvId)
+            if let normalizedConvId {
+                if self.crmInboxSelectedConversationId == normalizedConvId {
+                    await self.loadCrmInboxThread(conversationId: normalizedConvId)
+                }
+            } else if normalizedCycleId != nil || normalizedContactId != nil {
+                let lookupRes = await self.crmInboxService.fetchThreadByLookup(
+                    careCycleId: normalizedCycleId,
+                    contactId: normalizedContactId,
+                    limit: 60
+                )
+                guard !Task.isCancelled else { return }
+                if case .success(let resolvedThread, _) = lookupRes {
+                    if let resolvedConvId = CrmContract.normalizeUuid(resolvedThread.conversation?.conversationId) {
+                        self.stopCrmInboxListPolling()
+                        self.crmInboxThreadFetchGeneration &+= 1
+                        self.crmInboxSelectedConversationId = resolvedConvId
+                        self.crmInboxActiveThread = resolvedThread
+                        self.crmInboxThreadError = nil
+                    } else if let targetCycleId = CrmContract.normalizeUuid(resolvedThread.resolvedCareCycleId) ?? normalizedCycleId {
+                        self.crmSelectedSubTab = .profiles
+                        await self.loadCrmLeadDetail(careCycleId: targetCycleId)
+                    }
+                } else if let fallbackCycleId = normalizedCycleId {
+                    self.crmSelectedSubTab = .profiles
+                    await self.loadCrmLeadDetail(careCycleId: fallbackCycleId)
+                }
             }
         }
     }
@@ -12390,7 +12434,7 @@ public final class MiniBiViewModel: ObservableObject {
         }
         let res = await crmInboxService.fetchConversations(
             query: effectiveQuery,
-            canManageCrm: crmAccess.canManageCrm
+            canManageCrm: crmAccess.isManagerOrAdmin
         )
         guard !Task.isCancelled, isSessionValid(token) else { return }
         if !silent {
@@ -12436,6 +12480,7 @@ public final class MiniBiViewModel: ObservableObject {
         guard canOperateCrmInbox, let cleanId = CrmContract.normalizeUuid(conversationId) else {
             return
         }
+        stopCrmInboxListPolling()
         if crmInboxSelectedConversationId?.caseInsensitiveCompare(cleanId) != .orderedSame {
             crmInboxActiveThread = nil
         }
@@ -12579,7 +12624,7 @@ public final class MiniBiViewModel: ObservableObject {
         if let active = crmInboxActiveThread,
            active.conversation?.conversationId.caseInsensitiveCompare(cleanId) == .orderedSame,
            !active.isSec03Satisfied {
-            crmInboxThreadMutationError = crmAccess.canManageCrm
+            crmInboxThreadMutationError = crmAccess.isManagerOrAdmin
                 ? CrmInboxLabels.sec03HelperText
                 : "Vui lòng nhận phụ trách hội thoại trước khi gửi tin nhắn."
             return false
@@ -12658,7 +12703,7 @@ public final class MiniBiViewModel: ObservableObject {
         targetAppUserId: String? = nil
     ) async -> Bool {
         guard canOperateCrmInbox,
-              crmAccess.canManageCrm,
+              crmAccess.isManagerOrAdmin,
               !crmInboxThreadMutating,
               let cleanId = CrmContract.normalizeUuid(conversationId),
               let token = captureSessionToken() else {
@@ -12717,7 +12762,7 @@ public final class MiniBiViewModel: ObservableObject {
     @discardableResult
     public func claimNextCrmInboxConversation() async -> String? {
         guard canOperateCrmInbox,
-              crmAccess.canManageCrm,
+              crmAccess.isManagerOrAdmin,
               !crmInboxThreadMutating,
               let token = captureSessionToken() else {
             return nil
@@ -12741,7 +12786,7 @@ public final class MiniBiViewModel: ObservableObject {
             clearCrmInboxIdempotencyKey(intent: intent)
             await loadCrmInboxConversations(reset: true, silent: true)
             if result.claimed, let convId = result.conversationId, let cleanId = CrmContract.normalizeUuid(convId) {
-                showBanner("Đã nhận hội thoại tiếp theo.")
+                showBanner("Đã nhận tư vấn hội thoại.")
                 await selectCrmInboxConversation(cleanId)
                 return cleanId
             } else {
@@ -12891,12 +12936,17 @@ public final class MiniBiViewModel: ObservableObject {
 
     public func startCrmInboxListPolling(isSceneActive: Bool = true) {
         stopCrmInboxListPolling()
-        guard isSceneActive, canOperateCrmInbox else { return }
+        guard isSceneActive, canOperateCrmInbox, crmInboxSelectedConversationId == nil else { return }
         let interval = max(20_000_000, crmInboxListPollIntervalNanoseconds)
         crmInboxListPollingTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: interval)
-                guard !Task.isCancelled, let self, self.canOperateCrmInbox else { break }
+                guard !Task.isCancelled,
+                      let self,
+                      self.canOperateCrmInbox,
+                      self.crmInboxSelectedConversationId == nil else {
+                    break
+                }
                 await self.loadCrmInboxConversations(reset: true, silent: true)
             }
         }

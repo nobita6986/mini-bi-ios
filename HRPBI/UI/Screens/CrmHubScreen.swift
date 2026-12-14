@@ -27,10 +27,10 @@ public struct CrmHubScreen: View {
 
     private var visibleSubTabs: [CrmHubSubTab] {
         var tabs: [CrmHubSubTab] = []
-        if viewModel.crmAccess.canOperateLeads {
+        if viewModel.crmAccess.canOperateLeads || viewModel.crmAccess.isManagerOrAdmin {
             tabs.append(contentsOf: [.profiles, .inbox])
         }
-        if viewModel.crmAccess.canManageCrm
+        if viewModel.crmAccess.isManagerOrAdmin
             || viewModel.crmAccess.canViewBodAnalytics
             || viewModel.crmAccess.hasDisputeResolverAccess {
             tabs.append(.manage)
@@ -262,7 +262,7 @@ public struct CrmHubScreen: View {
                     title: { $0.titleVi },
                     badgeCount: { tab in
                         if tab == .inbox {
-                            if viewModel.crmAccess.canManageCrm {
+                            if viewModel.crmAccess.isManagerOrAdmin {
                                 let unassigned = viewModel.crmInboxBucketCounts.needsAssignment
                                 return unassigned > 0 ? unassigned : nil
                             }

@@ -26,12 +26,20 @@ public struct CrmInboxTabView: View {
         viewModel.selectedTheme
     }
 
+    private var isManagerOrAdmin: Bool {
+        viewModel.crmAccess.isManagerOrAdmin
+    }
+
+    private var isManagerOrAdmin: Bool {
+        viewModel.crmAccess.isManagerOrAdmin
+    }
+
     private var roleTabs: [CrmInboxTabSpec] {
-        CrmInboxContract.getInboxTabsForRole(canManageCrm: viewModel.crmAccess.canManageCrm)
+        CrmInboxContract.getInboxTabsForRole(canManageCrm: isManagerOrAdmin)
     }
 
     private var activeFilterCount: Int {
-        viewModel.crmInboxQuery.activeFilterCount(canManageCrm: viewModel.crmAccess.canManageCrm)
+        viewModel.crmInboxQuery.activeFilterCount(canManageCrm: isManagerOrAdmin)
     }
 
     public var body: some View {
@@ -64,7 +72,9 @@ public struct CrmInboxTabView: View {
         }
         .onAppear {
             searchText = viewModel.crmInboxQuery.search ?? ""
-            viewModel.startCrmInboxListPolling(isSceneActive: scenePhase == .active)
+            if scenePhase == .active && viewModel.crmInboxSelectedConversationId == nil {
+                viewModel.startCrmInboxListPolling(isSceneActive: true)
+            }
         }
         .onDisappear {
             searchDebounceTask?.cancel()
@@ -72,10 +82,32 @@ public struct CrmInboxTabView: View {
             viewModel.stopCrmInboxListPolling()
         }
         .onChange(of: scenePhase) { newPhase in
-            if newPhase == .active {
+            if newPhase == .active && viewModel.crmInboxSelectedConversationId == nil {
                 viewModel.startCrmInboxListPolling(isSceneActive: true)
             } else {
                 viewModel.stopCrmInboxListPolling()
+            }
+        }
+        .onChange(of: viewModel.canOperateCrmInbox) { canOperate in
+            if canOperate {
+                viewModel.reconcileCrmInboxQueryForCurrentRole()
+                if !didInitialLoad {
+                    didInitialLoad = true
+                    searchText = viewModel.crmInboxQuery.search ?? ""
+                    Task { await viewModel.loadCrmInboxConversations(reset: true) }
+                }
+                if scenePhase == .active && viewModel.crmInboxSelectedConversationId == nil {
+                    viewModel.startCrmInboxListPolling(isSceneActive: true)
+                }
+            } else {
+                viewModel.stopCrmInboxListPolling()
+            }
+        }
+        .onChange(of: viewModel.crmInboxSelectedConversationId) { selectedId in
+            if selectedId != nil {
+                viewModel.stopCrmInboxListPolling()
+            } else if scenePhase == .active && viewModel.canOperateCrmInbox {
+                viewModel.startCrmInboxListPolling(isSceneActive: true)
             }
         }
         .sheet(isPresented: $isFilterSheetPresented) {
@@ -147,7 +179,7 @@ public struct CrmInboxTabView: View {
             .accessibilityLabel("Bộ lọc hộp thư")
             .accessibilityIdentifier("crm_inbox_filter_button")
 
-            if viewModel.crmAccess.canManageCrm {
+            if isManagerOrAdmin {
                 Button {
                     HapticsManager.lightImpact()
                     Task { _ = await viewModel.claimNextCrmInboxConversation() }
@@ -244,7 +276,7 @@ public struct CrmInboxTabView: View {
                     ForEach(viewModel.crmInboxConversations) { item in
                         CrmInboxConversationCardView(
                             item: item,
-                            canManageCrm: viewModel.crmAccess.canManageCrm,
+                            canManageCrm: isManagerOrAdmin,
                             theme: theme
                         ) {
                             HapticsManager.selection()
@@ -491,7 +523,7 @@ private struct CrmInboxFilterSheet: View {
 
     var body: some View {
         let theme = viewModel.selectedTheme
-        let canManage = viewModel.crmAccess.canManageCrm
+        let canManage = viewModel.crmAccess.isManagerOrAdmin
         let assignees = viewModel.crmCatalogs?.crmAssignees ?? []
 
         NavigationStack {
@@ -672,6 +704,10 @@ public struct CrmInboxThreadSheet: View {
         viewModel.selectedTheme
     }
 
+    private var isManagerOrAdmin: Bool {
+        viewModel.crmAccess.isManagerOrAdmin
+    }
+
     private var thread: CrmInboxThreadDetail? {
         guard let active = viewModel.crmInboxActiveThread else { return nil }
         if let activeConvId = active.conversation?.conversationId,
@@ -791,7 +827,7 @@ public struct CrmInboxThreadSheet: View {
                                 }
                             }
 
-                            if thread.canAttachPhone(canManageCrm: viewModel.crmAccess.canManageCrm) {
+                            if thread.canAttachPhone(canManageCrm: isManagerOrAdmin) {
                                 Button {
                                     viewModel.crmInboxThreadMutationError = nil
                                     isAttachPhoneSheetPresented = true
@@ -809,7 +845,7 @@ public struct CrmInboxThreadSheet: View {
                                 }
                             }
 
-                            if viewModel.crmAccess.canManageCrm {
+                            if isManagerOrAdmin {
                                 if thread.cycle?.queueState == .assigned {
                                     Button {
                                         assignStaffMode = .reassign
@@ -874,6 +910,21 @@ public struct CrmInboxThreadSheet: View {
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .active {
                 viewModel.startCrmInboxThreadPolling(conversationId: conversationId, isSceneActive: true)
+            } else {
+                viewModel.stopCrmInboxThreadPolling()
+            }
+        }
+        .onChange(of: viewModel.canOperateCrmInbox) { canOperate in
+            if canOperate {
+                if thread == nil {
+                    Task {
+                        await viewModel.loadCrmInboxThread(conversationId: conversationId)
+                        await viewModel.loadCrmInboxQuickRepliesIfNeeded()
+                    }
+                }
+                if scenePhase == .active {
+                    viewModel.startCrmInboxThreadPolling(conversationId: conversationId, isSceneActive: true)
+                }
             } else {
                 viewModel.stopCrmInboxThreadPolling()
             }
@@ -968,6 +1019,22 @@ public struct CrmInboxThreadSheet: View {
                     }
                     .buttonStyle(HrpPressableButtonStyle())
                     .accessibilityIdentifier("crm_inbox_banner_zns_cta")
+                } else if thread.shouldOfferAttachPhoneBeforeZns(canManageCrm: isManagerOrAdmin) {
+                    Button {
+                        HapticsManager.lightImpact()
+                        viewModel.crmInboxThreadMutationError = nil
+                        isAttachPhoneSheetPresented = true
+                    } label: {
+                        Text(CrmInboxLabels.attachPhoneBannerCta)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(theme.primary)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(HrpPressableButtonStyle())
+                    .accessibilityIdentifier("crm_inbox_banner_attach_phone_cta")
                 }
             }
         }
@@ -1002,7 +1069,7 @@ public struct CrmInboxThreadSheet: View {
     // MARK: - Messages Scroll Area (Preserves Scroll Position When Reading Older Messages)
 
     private func messagesScrollArea(thread: CrmInboxThreadDetail) -> some View {
-        let canAttach = thread.canAttachPhone(canManageCrm: viewModel.crmAccess.canManageCrm)
+        let canAttach = thread.canAttachPhone(canManageCrm: isManagerOrAdmin)
 
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
@@ -1101,7 +1168,7 @@ public struct CrmInboxThreadSheet: View {
 
     private func bottomDockArea(thread: CrmInboxThreadDetail) -> some View {
         let canSend = thread.canSendComposerMessage()
-        let needsManagerSec03 = thread.requiresManagerClaimOrAssign(canManageCrm: viewModel.crmAccess.canManageCrm)
+        let needsManagerSec03 = thread.requiresManagerClaimOrAssign(canManageCrm: isManagerOrAdmin)
 
         return VStack(spacing: 0) {
             Rectangle()
@@ -1114,7 +1181,7 @@ public struct CrmInboxThreadSheet: View {
             }
 
             // 2. Manual Attach Phone quick bar when `!has_phone`
-            if thread.canAttachPhone(canManageCrm: viewModel.crmAccess.canManageCrm) {
+            if thread.canAttachPhone(canManageCrm: isManagerOrAdmin) {
                 HStack(spacing: 8) {
                     Image(systemName: "phone.badge.plus")
                         .font(.caption.weight(.semibold))
@@ -1668,10 +1735,8 @@ public struct CrmInboxMessageBubbleView: View {
                         }
                     }
 
-                    if message.isFailedDelivery,
-                       let errMsg = message.deliveryErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !errMsg.isEmpty {
-                        Text(errMsg)
+                    if let failureReason = message.resolvedDeliveryFailureReasonVi {
+                        Text(failureReason)
                             .font(.caption2)
                             .foregroundColor(SemanticColors.dangerText)
                     }
@@ -1993,15 +2058,20 @@ public struct CrmInboxZnsInviteSheet: View {
     @ObservedObject public var viewModel: MiniBiViewModel
     public let thread: CrmInboxThreadDetail
     @Environment(\.dismiss) private var dismiss
+    @State private var selectedPhone: String = ""
 
     public init(viewModel: MiniBiViewModel, thread: CrmInboxThreadDetail) {
         self.viewModel = viewModel
         self.thread = thread
+        self._selectedPhone = State(initialValue: thread.authorizedAttachedPhones.first ?? "")
     }
 
     public var body: some View {
         let theme = viewModel.selectedTheme
-        let phone = thread.dialableUnmaskedPrimaryPhone ?? ""
+        let authorizedPhones = thread.authorizedAttachedPhones
+        let activePhone = authorizedPhones.contains(selectedPhone)
+            ? selectedPhone
+            : (authorizedPhones.first ?? "")
         let cycleId = thread.resolvedCareCycleId ?? ""
         let contactId = thread.resolvedContactId ?? ""
         let channelAccountId = thread.conversation?.channelAccountId
@@ -2012,13 +2082,13 @@ public struct CrmInboxZnsInviteSheet: View {
                     Text("Mời ứng viên mở lại hội thoại Zalo OA")
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(SemanticColors.textPrimary)
-                    Text("Hệ thống sẽ gửi tin nhắn ZNS mời tư vấn tới số điện thoại của ứng viên. Khi ứng viên phản hồi trên Zalo OA, phiên chat miễn phí sẽ được mở lại.")
+                    Text("Hệ thống sẽ gửi tin nhắn ZNS mời tư vấn tới số điện thoại đã gắn trên hồ sơ của ứng viên. Khi ứng viên phản hồi trên Zalo OA, phiên chat miễn phí sẽ được mở lại.")
                         .font(.caption)
                         .foregroundColor(SemanticColors.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                VStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Ứng viên")
                             .font(.caption)
@@ -2028,14 +2098,32 @@ public struct CrmInboxZnsInviteSheet: View {
                             .font(.caption.weight(.semibold))
                             .foregroundColor(SemanticColors.textPrimary)
                     }
-                    HStack {
-                        Text("Số điện thoại nhận ZNS")
+
+                    if authorizedPhones.count > 1 {
+                        Text("Chọn số điện thoại nhận ZNS")
                             .font(.caption)
                             .foregroundColor(SemanticColors.textMuted)
-                        Spacer()
-                        Text(phone.isEmpty ? "—" : phone)
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundColor(SemanticColors.textPrimary)
+                        HrpFlowLayout(spacing: 8, rowSpacing: 8) {
+                            ForEach(authorizedPhones, id: \.self) { itemPhone in
+                                HrpTonalChip(
+                                    title: itemPhone,
+                                    isSelected: activePhone == itemPhone,
+                                    systemImage: "phone.fill"
+                                ) {
+                                    selectedPhone = itemPhone
+                                }
+                            }
+                        }
+                    } else {
+                        HStack {
+                            Text("Số điện thoại nhận ZNS")
+                                .font(.caption)
+                                .foregroundColor(SemanticColors.textMuted)
+                            Spacer()
+                            Text(activePhone.isEmpty ? "—" : activePhone)
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundColor(SemanticColors.textPrimary)
+                        }
                     }
                 }
                 .padding(12)
@@ -2057,12 +2145,13 @@ public struct CrmInboxZnsInviteSheet: View {
             .padding(16)
             .safeAreaInset(edge: .bottom) {
                 Button {
+                    guard !activePhone.isEmpty else { return }
                     Task {
                         let ok = await viewModel.sendCrmInboxZnsInvite(
                             careCycleId: cycleId,
                             contactId: contactId,
                             channelAccountId: channelAccountId,
-                            phone: phone
+                            phone: activePhone
                         )
                         if ok {
                             HapticsManager.success()
@@ -2081,11 +2170,11 @@ public struct CrmInboxZnsInviteSheet: View {
                     }
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(thread.canSendZnsInvite ? theme.primary : SemanticColors.textMuted.opacity(0.4))
+                    .background((thread.canSendZnsInvite && !activePhone.isEmpty) ? theme.primary : SemanticColors.textMuted.opacity(0.4))
                     .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                 }
                 .buttonStyle(HrpPressableButtonStyle())
-                .disabled(!thread.canSendZnsInvite || viewModel.crmInboxThreadMutating)
+                .disabled(!thread.canSendZnsInvite || activePhone.isEmpty || viewModel.crmInboxThreadMutating)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .background(Color.white)
@@ -2099,6 +2188,11 @@ public struct CrmInboxZnsInviteSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Đóng") { dismiss() }
                 }
+            }
+        }
+        .onAppear {
+            if selectedPhone.isEmpty || !authorizedPhones.contains(selectedPhone) {
+                selectedPhone = authorizedPhones.first ?? ""
             }
         }
     }
@@ -2126,6 +2220,10 @@ public struct CrmLeadEmbeddedChatCard: View {
 
     private var theme: MiniBiThemePalette {
         viewModel.selectedTheme
+    }
+
+    private var isManagerOrAdmin: Bool {
+        viewModel.crmAccess.isManagerOrAdmin
     }
 
     private var resolvedThread: CrmInboxThreadDetail {
