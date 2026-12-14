@@ -16643,6 +16643,7 @@ final class HRPBTests: XCTestCase {
 
         var sendBehavior = "timeout_once"
         var didTimeoutOnce = false
+        var failNextSilentThreadGet = false
 
         MockURLProtocol.resetRecordedUrls()
         MockURLProtocol.requestHandler = { req in
@@ -16655,6 +16656,7 @@ final class HRPBTests: XCTestCase {
                     throw URLError(.timedOut)
                 }
                 if sendBehavior == "replay_200" {
+                    failNextSilentThreadGet = true
                     return Self.makeJsonResponse(
                         req,
                         statusCode: 200,
@@ -16668,6 +16670,7 @@ final class HRPBTests: XCTestCase {
                         json: #"{"ok":false,"error":{"code":"CRM_WINDOW_EXPIRED","message":"Window expired"}}"#
                     )
                 }
+                failNextSilentThreadGet = true
                 return Self.makeJsonResponse(
                     req,
                     statusCode: 201,
@@ -16704,6 +16707,14 @@ final class HRPBTests: XCTestCase {
             }
 
             if path == "/api/crm/inbox/conversations/\(convId)" && method == "GET" {
+                if failNextSilentThreadGet {
+                    failNextSilentThreadGet = false
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 503,
+                        json: #"{"ok":false,"error":{"code":"INTERNAL_ERROR","message":"Transient reload delay"}}"#
+                    )
+                }
                 return Self.makeJsonResponse(
                     req,
                     statusCode: 200,
@@ -17279,6 +17290,14 @@ final class HRPBTests: XCTestCase {
                 )
             }
             if path == "/api/crm/inbox/conversations/\(convId)" && method == "GET" {
+                if failNextSilentThreadGet {
+                    failNextSilentThreadGet = false
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 503,
+                        json: #"{"ok":false,"error":{"code":"INTERNAL_ERROR","message":"Transient reload delay"}}"#
+                    )
+                }
                 return Self.makeJsonResponse(
                     req,
                     statusCode: 200,
