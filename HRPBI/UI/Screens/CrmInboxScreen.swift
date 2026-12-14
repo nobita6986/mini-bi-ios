@@ -30,10 +30,6 @@ public struct CrmInboxTabView: View {
         viewModel.crmAccess.isManagerOrAdmin
     }
 
-    private var isManagerOrAdmin: Bool {
-        viewModel.crmAccess.isManagerOrAdmin
-    }
-
     private var roleTabs: [CrmInboxTabSpec] {
         CrmInboxContract.getInboxTabsForRole(canManageCrm: isManagerOrAdmin)
     }
