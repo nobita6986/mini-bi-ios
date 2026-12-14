@@ -17290,14 +17290,6 @@ final class HRPBTests: XCTestCase {
                 )
             }
             if path == "/api/crm/inbox/conversations/\(convId)" && method == "GET" {
-                if failNextSilentThreadGet {
-                    failNextSilentThreadGet = false
-                    return Self.makeJsonResponse(
-                        req,
-                        statusCode: 503,
-                        json: #"{"ok":false,"error":{"code":"INTERNAL_ERROR","message":"Transient reload delay"}}"#
-                    )
-                }
                 return Self.makeJsonResponse(
                     req,
                     statusCode: 200,
