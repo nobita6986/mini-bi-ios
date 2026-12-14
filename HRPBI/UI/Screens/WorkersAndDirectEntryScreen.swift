@@ -165,6 +165,11 @@ public struct DirectEntryNewWorkersScreen: View {
                             }
                             .buttonStyle(HrpPressableButtonStyle())
 
+                            let isLegacyMode = viewModel.isWorkerIdentityLegacyFallback
+                            let hasLoadingLookup = !isLegacyMode && viewModel.newWorkerDraftRows.contains { $0.lookupStatus == .loading }
+                            let hasReadyRow = viewModel.newWorkerDraftRows.contains { $0.isReadyForIntake(isLegacyMode: isLegacyMode) }
+                            let isSaveDisabled = viewModel.isSubmittingNewWorkers || hasLoadingLookup || !hasReadyRow
+
                             Button {
                                 HapticsManager.success()
                                 KeyboardDismissal.dismiss()
@@ -182,12 +187,13 @@ public struct DirectEntryNewWorkersScreen: View {
                                 }
                                 .font(.subheadline.weight(.bold))
                                 .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(theme.primary)
+                                .background(isSaveDisabled ? theme.primary.opacity(0.45) : theme.primary)
                                 .foregroundColor(.white)
+                                .opacity(isSaveDisabled ? 0.8 : 1.0)
                                 .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                             }
                             .buttonStyle(HrpPressableButtonStyle())
-                            .disabled(viewModel.isSubmittingNewWorkers)
+                            .disabled(isSaveDisabled)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -307,7 +313,7 @@ struct NewWorkerDraftRowCard: View {
                             .foregroundColor(SemanticColors.infoText)
                             .clipShape(Capsule())
                     }
-                    if draft.isReadyForSubmit && draft.lookupStatus != .needsReconciliation && draft.lookupStatus != .networkError {
+                    if draft.isReadyForIntake(isLegacyMode: isLegacyMode) {
                         Image(systemName: "checkmark.seal.fill")
                             .foregroundColor(SemanticColors.successText)
                             .font(.caption)
@@ -336,33 +342,84 @@ struct NewWorkerDraftRowCard: View {
             }
 
             // STEP 0 (TOP OF CARD): CCCD-First 12-Digit Input + QR Scanner + Lookup Status
+            let isCccdLocked = !isLegacyMode && draft.lookupStatus == .existing
             HStack {
                 Text("Bước 1 · Tra cứu CCCD (12 chữ số)")
                     .font(.caption.weight(.bold))
                     .foregroundColor(SemanticColors.textPrimary)
                 Spacer()
-                Button(action: onScanQrTap) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "qrcode.viewfinder")
-                        Text("Quét QR CCCD")
+                if isCccdLocked {
+                    Button {
+                        HapticsManager.selection()
+                        KeyboardDismissal.dismiss()
+                        viewModel.unlockNewWorkerDraftCccd(rowId: draft.rowId)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "lock.open")
+                            Text("Đổi CCCD")
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(SemanticColors.chipSelectedBg)
+                        .foregroundColor(SemanticColors.chipSelectedText)
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(SemanticColors.chipSelectedBorder, lineWidth: 1)
+                        )
                     }
-                    .font(.caption.weight(.bold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(theme.primary)
-                    .foregroundColor(.white)
-                    .cornerRadius(8)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("unlock_cccd_button_\(draft.rowId)")
+                } else {
+                    Button(action: onScanQrTap) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "qrcode.viewfinder")
+                            Text("Quét QR CCCD")
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(theme.primary)
+                        .foregroundColor(.white)
+                        .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
 
-            draftTextField(
-                label: "Số CCCD (12 chữ số, giữ số 0 đầu) *",
-                placeholder: "Nhập hoặc dán đủ 12 chữ số CCCD",
-                value: draft.soCccd,
-                keyboard: .numberPad
-            ) { val in
-                viewModel.updateNewWorkerDraftCccd(rowId: draft.rowId, rawCccd: val)
+            if isCccdLocked {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Số CCCD (12 chữ số, giữ số 0 đầu) *")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(SemanticColors.textSecondary)
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
+                            .foregroundColor(SemanticColors.textMuted)
+                        Text(draft.soCccd)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundColor(SemanticColors.textSecondary)
+                        Spacer()
+                    }
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(SemanticColors.surfaceMuted)
+                    .cornerRadius(8)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                    )
+                }
+            } else {
+                draftTextField(
+                    label: "Số CCCD (12 chữ số, giữ số 0 đầu) *",
+                    placeholder: "Nhập hoặc dán đủ 12 chữ số CCCD",
+                    value: draft.soCccd,
+                    keyboard: .numberPad
+                ) { val in
+                    viewModel.updateNewWorkerDraftCccd(rowId: draft.rowId, rawCccd: val)
+                }
             }
 
             // Lookup State Feedback Banner / Read-Only Profile Summary
@@ -1336,6 +1393,9 @@ struct NewWorkerDraftRowCard: View {
 
     private func autoFillCccdFromAttachedImage(rowId: String, imageData: Data) {
         guard let current = viewModel.newWorkerDraftRows.first(where: { $0.rowId == rowId }) else { return }
+        if !viewModel.isWorkerIdentityLegacyFallback && current.lookupStatus == .existing {
+            return
+        }
         let needsScan = current.soCccd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || current.hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !current.hoTen.unicodeScalars.contains(where: { $0.value > 127 })
@@ -1600,7 +1660,7 @@ struct NewWorkerDraftRowCard: View {
                     .font(.caption.weight(.semibold))
                     .foregroundColor(SemanticColors.dangerText)
             } else {
-                Text("Nhập đủ 12 chữ số CCCD hoặc quét QR để tra cứu hồ sơ gốc trước khi gắn dự án.")
+                Text("Quét mã QR hoặc nhập đủ 12 chữ số CCCD để hệ thống rà soát hồ sơ trước khi tạo mới hoặc gắn dự án.")
                     .font(.caption2)
                     .foregroundColor(SemanticColors.textSecondary)
             }

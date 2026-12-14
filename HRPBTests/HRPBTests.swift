@@ -7312,6 +7312,7 @@ final class HRPBTests: XCTestCase {
             row.portraitFile = att
         }
 
+        await vm.lookupDirectEntryDraftCccd(rowId: rowId)
         await vm.submitNewWorkerDraftBatch(confirmedDuplicates: false)
         XCTAssertFalse(vm.isSubmittingNewWorkers)
         XCTAssertTrue(vm.bannerIsError)
@@ -12056,6 +12057,7 @@ final class HRPBTests: XCTestCase {
             row.nganHang = ""
             row.bankAccountHolder = ""
         }
+        await vm.lookupDirectEntryDraftCccd(rowId: row2DevId)
         await vm.submitNewWorkerDraftBatch()
         let createReqs2Dev = MockURLProtocol.recordedRequests().filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles") && $0.method == "POST" }
         let attachReqs2Dev = MockURLProtocol.recordedRequests().filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles/\(workerId1)/projects") && $0.method == "POST" }
@@ -15199,5 +15201,443 @@ final class HRPBTests: XCTestCase {
         XCTAssertNil(r2PutReq.value(forHTTPHeaderField: "Cookie"))
         XCTAssertNil(r2PutReq.value(forHTTPHeaderField: "Origin"))
         XCTAssertEqual(r2PutReq.value(forHTTPHeaderField: "Content-Type"), "image/jpeg")
+    }
+
+    // MARK: - CCCD Intake Guards & Existing Profile Lock Tests
+
+    @MainActor
+    func testCccdIntakeGuards_AddRowCopiesContextAndBlocksNonResolvedLookupStatuses() async throws {
+        DirectEntryService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            DirectEntryService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let recruiterUuid = "11111111-1111-4111-8111-111111111111"
+        MockURLProtocol.requestHandler = { req in
+            if req.url?.path == "/api/direct-entry/worker-profiles/lookup" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"status":"NOT_FOUND"}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "intake.guards1")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-intake-1",
+            username: "nvtd.intake",
+            fullName: "NVTD Một",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["recruited"]
+        )
+        vm.isAuthenticated = true
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Alpha")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: recruiterUuid, displayName: "NVTD Một", providerType: "hrp")]
+        )
+
+        let row1Id = try XCTUnwrap(vm.newWorkerDraftRows.first?.rowId)
+        vm.updateNewWorkerDraftRow(rowId: row1Id) { row in
+            row.projectId = "proj-1"
+            row.duAn = "Dự án Alpha"
+            row.recruiterId = recruiterUuid
+            row.nguoiTuyen = "NVTD Một"
+        }
+
+        vm.addNewWorkerDraftRow()
+        XCTAssertEqual(vm.newWorkerDraftRows.count, 2)
+        let row2 = vm.newWorkerDraftRows[1]
+        XCTAssertEqual(row2.projectId, "proj-1")
+        XCTAssertEqual(row2.duAn, "Dự án Alpha")
+        XCTAssertEqual(row2.recruiterId, recruiterUuid)
+        XCTAssertEqual(row2.nguoiTuyen, "NVTD Một")
+
+        // Typing 12 digits leaves status `.idle` immediately -> NOT ready for intake
+        vm.updateNewWorkerDraftCccd(rowId: row2.rowId, rawCccd: "001234567890")
+        XCTAssertEqual(vm.newWorkerDraftRows[1].lookupStatus, .idle)
+        XCTAssertFalse(vm.newWorkerDraftRows[1].isReadyForIntake(isLegacyMode: false))
+
+        // Check `.idle`, `.loading`, `.needsReconciliation`, `.networkError` on draft model
+        var statusDraft = vm.newWorkerDraftRows[1]
+        statusDraft.ngayVaoLam = "08/12/2026"
+        for blockedStatus in [WorkerLookupStatus.idle, .loading, .needsReconciliation, .networkError] {
+            statusDraft.lookupStatus = blockedStatus
+            XCTAssertFalse(statusDraft.isReadyForIntake(isLegacyMode: false), "Status \(blockedStatus) must block intake")
+        }
+
+        // CCCD / lookup error MUST appear BEFORE `"Vui lòng chọn Dự án."` even when projectId/duAn are empty
+        var emptyProjectDraft = NewWorkerEntryDraft(
+            projectId: "",
+            soCccd: "001234",
+            duAn: "",
+            recruiterId: "",
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: ""
+        )
+        let shortCccdErr = try XCTUnwrap(emptyProjectDraft.validateIntakeError(isLegacyMode: false))
+        XCTAssertNotEqual(shortCccdErr, "Vui lòng chọn Dự án.")
+
+        emptyProjectDraft.soCccd = "001234567890"
+        for blockedStatus in [WorkerLookupStatus.idle, .loading, .needsReconciliation, .networkError] {
+            emptyProjectDraft.lookupStatus = blockedStatus
+            let lookupErr = try XCTUnwrap(emptyProjectDraft.validateIntakeError(isLegacyMode: false))
+            XCTAssertNotEqual(lookupErr, "Vui lòng chọn Dự án.", "Lookup error for \(blockedStatus) must precede project error")
+        }
+
+        // Temporary loan without `loanHomeEntryId` must block intake and mention dự án gốc
+        let invalidLoanDraft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "Nguyễn Văn Mượn",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            workerId: "aaaa1111-1111-4111-8111-111111111111",
+            lookupStatus: .existing,
+            assignmentKind: "TEMPORARY_LOAN",
+            loanHomeEntryId: nil
+        )
+        XCTAssertTrue(invalidLoanDraft.isTemporaryLoan)
+        XCTAssertFalse(invalidLoanDraft.isReadyForIntake(isLegacyMode: false))
+        let loanErr = try XCTUnwrap(invalidLoanDraft.validateIntakeError(isLegacyMode: false))
+        XCTAssertTrue(loanErr.lowercased().contains("dự án gốc"))
+
+        // `submitNewWorkerDraftBatch()` emits 0 `/worker-profiles` or `/projects` calls when all rows are blocked
+        await vm.lookupDirectEntryDraftCccd(rowId: row2.rowId, force: true)
+        MockURLProtocol.resetRecordedUrls()
+        let baseRow = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "NLĐ Chưa Sẵn Sàng",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một"
+        )
+        var rIdle = baseRow; rIdle.rowId = UUID().uuidString; rIdle.lookupStatus = .idle
+        var rLoading = baseRow; rLoading.rowId = UUID().uuidString; rLoading.lookupStatus = .loading
+        var rRecon = baseRow; rRecon.rowId = UUID().uuidString; rRecon.lookupStatus = .needsReconciliation
+        var rNetErr = baseRow; rNetErr.rowId = UUID().uuidString; rNetErr.lookupStatus = .networkError
+        vm.newWorkerDraftRows = [rIdle, rLoading, rRecon, rNetErr]
+
+        await vm.submitNewWorkerDraftBatch()
+        XCTAssertFalse(MockURLProtocol.recordedUrls().contains(where: { $0.contains("/worker-profiles") || $0.contains("/projects") }))
+        XCTAssertTrue(vm.bannerIsError)
+        XCTAssertFalse((vm.bannerMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    @MainActor
+    func testCccdIntakeGuards_NotFoundValidationAndTwoStepCreateThenAttach() async throws {
+        DirectEntryService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            DirectEntryService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let recruiterUuid = "11111111-1111-4111-8111-111111111111"
+        let workerId1 = "aaaa1111-1111-4111-8111-111111111111"
+        let entryId1 = "eeee1111-1111-4111-8111-111111111111"
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/worker-profiles" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "profile": {
+                        "worker_id": "\(workerId1)",
+                        "worker_code": "NLD-2026-000201",
+                        "display_name": "Nguyễn Văn Mới",
+                        "national_id": "001234567890",
+                        "version": 1,
+                        "allowed_actions": { "can_intake_edit": true, "can_attach_project": true }
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/direct-entry/worker-profiles/\(workerId1)/projects" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "worker_id": "\(workerId1)",
+                      "worker_code": "NLD-2026-000201",
+                      "entry_id": "\(entryId1)",
+                      "employee_code": "hrp-2026-000601",
+                      "submission_state": "SUBMITTED",
+                      "project_id": "proj-1",
+                      "first_work_date": "2026-12-08",
+                      "visible": true
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "intake.guards2")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-intake-2",
+            username: "nvtd.intake2",
+            fullName: "NVTD Một",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["recruited"]
+        )
+        vm.isAuthenticated = true
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Alpha")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: recruiterUuid, displayName: "NVTD Một", providerType: "hrp")]
+        )
+
+        var draft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "   ",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            lookupStatus: .notFound
+        )
+        XCTAssertFalse(draft.isReadyForIntake(isLegacyMode: false))
+        let missingNameErr = try XCTUnwrap(draft.validateIntakeError(isLegacyMode: false))
+        XCTAssertTrue(missingNameErr.lowercased().contains("họ") || missingNameErr.lowercased().contains("tên"))
+
+        draft.hoTen = "Nguyễn Văn Mới"
+        XCTAssertTrue(draft.isReadyForIntake(isLegacyMode: false))
+        XCTAssertNil(draft.validateIntakeError(isLegacyMode: false))
+
+        vm.newWorkerDraftRows = [draft]
+        MockURLProtocol.resetRecordedUrls()
+        await vm.submitNewWorkerDraftBatch()
+
+        let recorded = MockURLProtocol.recordedRequests()
+        let createIdx = try XCTUnwrap(recorded.firstIndex(where: { $0.url.hasSuffix("/api/direct-entry/worker-profiles") && $0.method == "POST" }))
+        let attachIdx = try XCTUnwrap(recorded.firstIndex(where: { $0.url.hasSuffix("/api/direct-entry/worker-profiles/\(workerId1)/projects") && $0.method == "POST" }))
+        XCTAssertLessThan(createIdx, attachIdx)
+        XCTAssertFalse(vm.bannerIsError)
+    }
+
+    @MainActor
+    func testCccdIntakeGuards_ExistingProfileDirectAttachCccdLockAndUnlockReset() async throws {
+        DirectEntryService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            DirectEntryService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let recruiterUuid = "11111111-1111-4111-8111-111111111111"
+        let workerId1 = "aaaa1111-1111-4111-8111-111111111111"
+        let entryId1 = "eeee1111-1111-4111-8111-111111111111"
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/worker-profiles/lookup" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"status":"NOT_FOUND"}"#)
+            }
+            if path == "/api/direct-entry/worker-profiles/\(workerId1)/projects" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "worker_id": "\(workerId1)",
+                      "worker_code": "NLD-2026-000301",
+                      "entry_id": "\(entryId1)",
+                      "employee_code": "hrp-2026-000701",
+                      "submission_state": "SUBMITTED",
+                      "project_id": "proj-1",
+                      "first_work_date": "2026-12-08",
+                      "visible": true
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "intake.guards3")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-intake-3",
+            username: "nvtd.intake3",
+            fullName: "NVTD Một",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["recruited"]
+        )
+        vm.isAuthenticated = true
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Alpha")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: recruiterUuid, displayName: "NVTD Một", providerType: "hrp")]
+        )
+
+        // `.existing` without `workerId` must NOT be ready for intake
+        let missingWorkerIdDraft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "Nguyễn Văn Gốc",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            workerId: nil,
+            lookupStatus: .existing
+        )
+        XCTAssertFalse(missingWorkerIdDraft.isReadyForIntake(isLegacyMode: false))
+        XCTAssertNotNil(missingWorkerIdDraft.validateIntakeError(isLegacyMode: false))
+
+        // `.existing` with `workerId` skips Step 1 create and directly calls Step 2 attach
+        let existingDraft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "Nguyễn Văn Gốc",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            workerId: workerId1,
+            workerCode: "NLD-2026-000301",
+            profileVersion: 3,
+            lookupStatus: .existing
+        )
+        XCTAssertTrue(existingDraft.isReadyForIntake(isLegacyMode: false))
+        XCTAssertNil(existingDraft.validateIntakeError(isLegacyMode: false))
+
+        vm.newWorkerDraftRows = [existingDraft]
+        MockURLProtocol.resetRecordedUrls()
+        await vm.submitNewWorkerDraftBatch()
+        let recorded = MockURLProtocol.recordedRequests()
+        XCTAssertEqual(recorded.filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles") && $0.method == "POST" }.count, 0)
+        XCTAssertEqual(recorded.filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles/\(workerId1)/projects") && $0.method == "POST" }.count, 1)
+        XCTAssertFalse(vm.bannerIsError)
+
+        // While `.existing`: CCCD edits and QR/OCR apply are blocked; `unlockNewWorkerDraftCccd` resets & unlocks
+        let lockedDraft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "Nguyễn Văn Gốc",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            workerId: workerId1,
+            workerCode: "NLD-2026-000301",
+            profileVersion: 3,
+            createIdempotencyKey: "idem-c-1",
+            patchIdempotencyKey: "idem-p-1",
+            attachIdempotencyKey: "idem-a-1",
+            lookupStatus: .existing,
+            lookupProfile: WorkerProfileSummary(
+                workerId: workerId1,
+                workerCode: "NLD-2026-000301",
+                displayName: "Nguyễn Văn Gốc",
+                nationalId: "001234567890",
+                version: 3
+            ),
+            assignmentKind: "TEMPORARY_LOAN",
+            loanHomeEntryId: "entry-home-1"
+        )
+        let lockedRowId = lockedDraft.rowId
+        vm.newWorkerDraftRows = [lockedDraft]
+
+        vm.updateNewWorkerDraftCccd(rowId: lockedRowId, rawCccd: "099888777666")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].soCccd, "001234567890")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].lookupStatus, .existing)
+
+        let qrData = CccdQrData(
+            soCccd: "099888777666",
+            hoTen: "Trần Văn Đổi",
+            ngaySinh: "01/01/1999",
+            gioiTinh: "Nam",
+            queQuan: "Hà Nội",
+            ngayCap: "01/01/2023"
+        )
+        XCTAssertFalse(vm.applyDecodedCccdData(rowId: lockedRowId, data: qrData, onlyEmptyFields: false))
+        XCTAssertEqual(vm.newWorkerDraftRows[0].soCccd, "001234567890")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].hoTen, "Nguyễn Văn Gốc")
+
+        XCTAssertFalse(vm.applyDecodedCccdData(rowId: lockedRowId, data: qrData, onlyEmptyFields: true))
+        XCTAssertEqual(vm.newWorkerDraftRows[0].soCccd, "001234567890")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].hoTen, "Nguyễn Văn Gốc")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].ngaySinh, "")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].queQuan, "")
+
+        vm.unlockNewWorkerDraftCccd(rowId: lockedRowId)
+        let unlocked = vm.newWorkerDraftRows[0]
+        XCTAssertEqual(unlocked.lookupStatus, .idle)
+        XCTAssertNil(unlocked.workerId)
+        XCTAssertNil(unlocked.workerCode)
+        XCTAssertNil(unlocked.profileVersion)
+        XCTAssertNil(unlocked.lookupProfile)
+        XCTAssertEqual(unlocked.assignmentKind, "STANDARD")
+        XCTAssertNil(unlocked.loanHomeEntryId)
+        XCTAssertNil(unlocked.createIdempotencyKey)
+        XCTAssertNil(unlocked.patchIdempotencyKey)
+        XCTAssertNil(unlocked.attachIdempotencyKey)
+
+        vm.updateNewWorkerDraftCccd(rowId: lockedRowId, rawCccd: "099888777666")
+        XCTAssertEqual(vm.newWorkerDraftRows[0].soCccd, "099888777666")
+        await vm.lookupDirectEntryDraftCccd(rowId: lockedRowId, force: true)
+    }
+
+    func testCccdIntakeGuards_LegacyModeCompatibilityAllowsIdleWithValidCccd() throws {
+        let draft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: "11111111-1111-4111-8111-111111111111",
+            ngayVaoLam: "08/12/2026",
+            nguoiTuyen: "NVTD Một",
+            lookupStatus: .idle
+        )
+        XCTAssertTrue(draft.isReadyForSubmit)
+        XCTAssertTrue(draft.isReadyForIntake(isLegacyMode: true))
+        XCTAssertNil(draft.validateIntakeError(isLegacyMode: true))
+        XCTAssertFalse(draft.isReadyForIntake(isLegacyMode: false))
+        XCTAssertNotNil(draft.validateIntakeError(isLegacyMode: false))
     }
 }

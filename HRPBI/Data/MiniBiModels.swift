@@ -2694,6 +2694,72 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         return nil
     }
 
+    public func validateIntakeError(isLegacyMode: Bool) -> String? {
+        if isLegacyMode {
+            return validateAndroidContractError()
+        }
+
+        // Step 1: Validate 12-digit CCCD & canonical lookup status FIRST
+        let cccdDigits = soCccd.filter { $0.isASCII && $0.isNumber }
+        if cccdDigits.count != 12 {
+            return "Số CCCD bắt buộc gồm đúng 12 chữ số."
+        }
+        if !DirectEntryContract.isValidCccd12(cccdDigits) {
+            return BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ)."
+        }
+
+        switch lookupStatus {
+        case .idle:
+            return "Vui lòng hoàn tất tra cứu số CCCD trước khi lưu."
+        case .loading:
+            return "Đang tra cứu hồ sơ gốc theo số CCCD, vui lòng chờ hoàn tất."
+        case .needsReconciliation:
+            let msg = (reconciliationMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return msg.isEmpty ? "Hồ sơ CCCD này đang chờ đối chiếu định danh, chưa thể lưu cấp mới." : msg
+        case .networkError:
+            let msg = (lookupErrorMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return msg.isEmpty ? "Chưa thể tra cứu CCCD do lỗi kết nối. Vui lòng bấm Thử lại tra cứu." : msg
+        case .existing:
+            if (workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "Không tìm thấy mã hồ sơ gốc từ kết quả tra cứu CCCD. Vui lòng tra cứu lại."
+            }
+        case .notFound:
+            if hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "Vui lòng nhập họ và tên người lao động để tạo hồ sơ gốc."
+            }
+        }
+
+        // Step 2: Validate Project Attach fields
+        if duAn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && projectId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Vui lòng chọn Dự án."
+        }
+        if nguoiTuyen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && recruiterId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Vui lòng chọn Người tuyển / Vendor."
+        }
+        if effectiveSourceMode == .ctv && !DirectEntryCatalogCollaborator.isValidId(collaboratorId) {
+            return "Vui lòng chọn Cộng tác viên (CTV) đang hoạt động."
+        }
+        if nganhNghe.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && laborTypeKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Vui lòng chọn Loại hình lao động."
+        }
+        if ngayVaoLam.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Vui lòng chọn Ngày bắt đầu làm việc."
+        }
+        if isTemporaryLoan && (loanHomeEntryId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Vui lòng chọn Dự án gốc đang làm việc cho tăng cường tạm thời."
+        }
+        return nil
+    }
+
+    public func isReadyForIntake(isLegacyMode: Bool) -> Bool {
+        if isLegacyMode {
+            return isReadyForSubmit
+        }
+        return validateIntakeError(isLegacyMode: false) == nil
+            && !trangThai.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     enum CodingKeys: String, CodingKey {
         case rowId, projectId, duAn, providerType, sourceMode, collaboratorId, collaboratorDisplayName
         case recruiterId, nguoiTuyen, laborTypeKey, nganhNghe, ngayVaoLam, trangThai, soCccd, hoTen

@@ -3559,6 +3559,9 @@ public final class MiniBiViewModel: ObservableObject {
     public func updateNewWorkerDraftCccd(rowId: String, rawCccd: String) {
         let digitsOnly = String(rawCccd.filter { $0.isASCII && $0.isNumber }.prefix(12))
         guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
+        if !isWorkerIdentityLegacyFallback && newWorkerDraftRows[idx].lookupStatus == .existing {
+            return
+        }
         let prevCccd = newWorkerDraftRows[idx].soCccd
         if prevCccd == digitsOnly { return }
         var copy = newWorkerDraftRows[idx]
@@ -3566,6 +3569,37 @@ public final class MiniBiViewModel: ObservableObject {
         newWorkerDraftRows[idx] = copy
         directEntryRowErrors.removeValue(forKey: rowId)
         handleDraftCccdChanged(rowId: rowId, previousRaw: prevCccd, currentRaw: digitsOnly)
+    }
+
+    public func unlockNewWorkerDraftCccd(rowId: String) {
+        directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
+        directEntryLookupGenerationByRow[rowId] = (directEntryLookupGenerationByRow[rowId] ?? 0) &+ 1
+        directEntryLastLookedUpCccdByRow.removeValue(forKey: rowId)
+        directEntryCreatePayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryPatchPayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryAttachPayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryRowErrors.removeValue(forKey: rowId)
+        if intakeProfileEditRowId == rowId {
+            closeIntakeProfileEdit()
+        }
+        guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
+        var copy = newWorkerDraftRows[idx]
+        copy.lookupStatus = .idle
+        copy.workerId = nil
+        copy.workerCode = nil
+        copy.profileVersion = nil
+        copy.lookupProfile = nil
+        copy.lookupErrorMessage = nil
+        copy.reconciliationMessage = nil
+        copy.assignmentKind = "STANDARD"
+        copy.loanHomeEntryId = nil
+        copy.phoneMasked = false
+        copy.maskedPhoneDisplay = nil
+        copy.createIdempotencyKey = nil
+        copy.patchIdempotencyKey = nil
+        copy.attachIdempotencyKey = nil
+        newWorkerDraftRows[idx] = copy
+        persistDraftRowsIfAuthenticated()
     }
 
     private func handleDraftCccdChanged(rowId: String, previousRaw: String, currentRaw: String) {
@@ -3588,6 +3622,10 @@ public final class MiniBiViewModel: ObservableObject {
             copy.profileVersion = nil
             copy.lookupProfile = nil
             copy.reconciliationMessage = nil
+            copy.assignmentKind = "STANDARD"
+            copy.loanHomeEntryId = nil
+            copy.phoneMasked = false
+            copy.maskedPhoneDisplay = nil
             copy.createIdempotencyKey = nil
             copy.patchIdempotencyKey = nil
             copy.attachIdempotencyKey = nil
@@ -4054,6 +4092,9 @@ public final class MiniBiViewModel: ObservableObject {
             return false
         }
         let before = newWorkerDraftRows[idx]
+        if !isWorkerIdentityLegacyFallback && before.lookupStatus == .existing {
+            return false
+        }
         let updated = CccdQrDecoder.applyToDraft(before, qrData: data, onlyEmptyFields: onlyEmptyFields)
         guard updated != before else {
             return false
@@ -4249,13 +4290,19 @@ public final class MiniBiViewModel: ObservableObject {
               user.canAccessNewWorkerEntry else {
             return
         }
-        let validRows = newWorkerDraftRows.filter { $0.isReadyForSubmit }
+        let effectiveLegacyMode = directEntryService.isWorkerIdentityUnavailable || isWorkerIdentityLegacyFallback
+        if directEntryService.isWorkerIdentityUnavailable {
+            isWorkerIdentityLegacyFallback = true
+        }
+        let validRows = newWorkerDraftRows.filter { $0.isReadyForIntake(isLegacyMode: effectiveLegacyMode) }
         if validRows.isEmpty {
-            if let firstRow = newWorkerDraftRows.first, let err = firstRow.validateAndroidContractError() {
-                showBanner(err, isError: true)
-            } else {
-                showBanner("Vui lòng chọn Dự án, Người tuyển / Vendor, Loại hình LĐ và nhập Số CCCD (12 chữ số).", isError: true)
-            }
+            let firstErr = newWorkerDraftRows.lazy
+                .compactMap { $0.validateIntakeError(isLegacyMode: effectiveLegacyMode) }
+                .first
+            showBanner(
+                firstErr ?? "Vui lòng tra cứu CCCD (12 chữ số) và hoàn tất thông tin bắt buộc trước khi lưu.",
+                isError: true
+            )
             return
         }
         if validRows.contains(where: { $0.effectiveSourceMode == .ctv && !DirectEntryCatalogCollaborator.isValidId($0.collaboratorId) }) {
@@ -4270,8 +4317,7 @@ public final class MiniBiViewModel: ObservableObject {
             }
         }
 
-        if directEntryService.isWorkerIdentityUnavailable {
-            isWorkerIdentityLegacyFallback = true
+        if effectiveLegacyMode {
             await submitLegacyFullProfileBatch(validRows: validRows, confirmedDuplicates: confirmedDuplicates, token: token)
             return
         }
@@ -4291,9 +4337,9 @@ public final class MiniBiViewModel: ObservableObject {
             var row = newWorkerDraftRows[rowIndex]
             directEntryRowErrors.removeValue(forKey: rowId)
 
-            if let contractErr = row.validateAndroidContractError() {
-                directEntryRowErrors[rowId] = contractErr
-                failedMessages.append(contractErr)
+            if let intakeErr = row.validateIntakeError(isLegacyMode: false) {
+                directEntryRowErrors[rowId] = intakeErr
+                failedMessages.append(intakeErr)
                 continue
             }
 
@@ -4303,46 +4349,6 @@ public final class MiniBiViewModel: ObservableObject {
                 directEntryRowErrors[rowId] = err
                 failedMessages.append(err)
                 continue
-            }
-
-            if row.lookupStatus == .needsReconciliation {
-                let err = row.reconciliationMessage ?? workerReviewHoldGuidanceMessage()
-                directEntryRowErrors[rowId] = err
-                failedMessages.append(err)
-                continue
-            }
-
-            if row.lookupStatus == .networkError {
-                let err = row.lookupErrorMessage ?? "Chưa thể tra cứu CCCD do lỗi mạng. Vui lòng bấm Thử lại tra cứu."
-                directEntryRowErrors[rowId] = err
-                failedMessages.append(err)
-                continue
-            }
-
-            // Ensure lookup ran if row is still `.idle` without `workerId`
-            if (row.workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && row.lookupStatus == .idle {
-                await lookupDirectEntryDraftCccd(rowId: rowId, force: false)
-                guard !Task.isCancelled, isSessionValid(token) else { return }
-                if directEntryService.isWorkerIdentityUnavailable {
-                    isWorkerIdentityLegacyFallback = true
-                    let remainingValid = validRows.filter { !succeededRowIds.contains($0.rowId) }
-                    await submitLegacyFullProfileBatch(validRows: remainingValid, confirmedDuplicates: confirmedDuplicates, token: token)
-                    return
-                }
-                guard let refreshedIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { continue }
-                row = newWorkerDraftRows[refreshedIdx]
-                if row.lookupStatus == .needsReconciliation {
-                    let err = row.reconciliationMessage ?? workerReviewHoldGuidanceMessage()
-                    directEntryRowErrors[rowId] = err
-                    failedMessages.append(err)
-                    continue
-                }
-                if row.lookupStatus == .networkError {
-                    let err = row.lookupErrorMessage ?? "Không thể tra cứu CCCD. Vui lòng thử lại."
-                    directEntryRowErrors[rowId] = err
-                    failedMessages.append(err)
-                    continue
-                }
             }
 
             // Step 1: Create canonical worker profile if not yet resolved
