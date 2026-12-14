@@ -14213,6 +14213,7 @@ final class HRPBTests: XCTestCase {
         }
         let homeCopySamples: [String] = [
             HomeLabels.readOnlyProfileNotice,
+            HomeLabels.selfEditableProfileNotice,
             HomeLabels.openOnWebAction,
             HomeLabels.quietSectionHeading,
             HomeLabels.overviewModeHomeLabel,
@@ -15639,5 +15640,516 @@ final class HRPBTests: XCTestCase {
         XCTAssertNil(draft.validateIntakeError(isLegacyMode: true))
         XCTAssertFalse(draft.isReadyForIntake(isLegacyMode: false))
         XCTAssertNotNil(draft.validateIntakeError(isLegacyMode: false))
+    }
+
+    // MARK: - UAT Parity Wave 2 Tests
+
+    func testUatParity_TemporaryLoanAutoSwitchesVendorAndCtvToHrpDirect() throws {
+        let cand1 = WorkerLoanHomeCandidate(
+            entryId: "entry-home-1",
+            employeeCode: "hrp-2026-000100",
+            projectId: "proj-home",
+            projectName: "Dự án Gốc",
+            firstWorkDate: "2026-10-01"
+        )
+        let vendorRecruiterId = "22222222-2222-4222-8222-222222222222"
+        let hrpRecruiterId = "11111111-1111-4111-8111-111111111111"
+
+        // 1. Vendor draft -> auto-switches to .hrpDirect, clears vendor recruiter, picks loanHomeEntryId, forces "Đang làm"
+        var vendorDraft = NewWorkerEntryDraft(
+            projectId: "proj-loan",
+            hoTen: "Nguyễn Văn Vendor",
+            soCccd: "001234567890",
+            duAn: "Dự án Mượn",
+            providerType: "vendor",
+            sourceMode: .vendor,
+            recruiterId: vendorRecruiterId,
+            trangThai: "Đang chờ việc",
+            ngayVaoLam: "14/12/2026",
+            nguoiTuyen: "Vendor ABC",
+            workerId: "worker-1",
+            lookupStatus: .existing
+        )
+        vendorDraft.applyTemporaryLoan(loanCandidates: [cand1])
+        XCTAssertEqual(vendorDraft.assignmentKind, "TEMPORARY_LOAN")
+        XCTAssertEqual(vendorDraft.loanHomeEntryId, cand1.entryId)
+        XCTAssertEqual(vendorDraft.effectiveSourceMode, .hrpDirect)
+        XCTAssertEqual(vendorDraft.providerType, "hrp")
+        XCTAssertEqual(vendorDraft.recruiterId, "")
+        XCTAssertEqual(vendorDraft.nguoiTuyen, "")
+        XCTAssertEqual(vendorDraft.trangThai, "Đang làm")
+
+        // 2. CTV draft -> auto-switches to .hrpDirect, clears collaboratorId, preserves HRP recruiter, forces "Đang làm"
+        var ctvDraft = NewWorkerEntryDraft(
+            projectId: "proj-loan",
+            hoTen: "Trần Thị CTV",
+            soCccd: "001234567891",
+            duAn: "Dự án Mượn",
+            providerType: "hrp",
+            sourceMode: .ctv,
+            collaboratorId: "ctv_hoa",
+            collaboratorDisplayName: "Chị Hoa CTV",
+            recruiterId: hrpRecruiterId,
+            trangThai: "Đang chờ việc",
+            ngayVaoLam: "14/12/2026",
+            nguoiTuyen: "NVTD HRP",
+            workerId: "worker-2",
+            lookupStatus: .existing
+        )
+        ctvDraft.applyTemporaryLoan(loanCandidates: [cand1])
+        XCTAssertEqual(ctvDraft.assignmentKind, "TEMPORARY_LOAN")
+        XCTAssertEqual(ctvDraft.loanHomeEntryId, cand1.entryId)
+        XCTAssertEqual(ctvDraft.effectiveSourceMode, .hrpDirect)
+        XCTAssertEqual(ctvDraft.providerType, "hrp")
+        XCTAssertEqual(ctvDraft.collaboratorId, "")
+        XCTAssertEqual(ctvDraft.collaboratorDisplayName, "")
+        XCTAssertEqual(ctvDraft.recruiterId, hrpRecruiterId)
+        XCTAssertEqual(ctvDraft.nguoiTuyen, "NVTD HRP")
+        XCTAssertEqual(ctvDraft.trangThai, "Đang làm")
+    }
+
+    func testUatParity_FriendlyProfileRevisionsHideTechnicalKeysAndBackfillNotes() throws {
+        // 1. Technical keys are completely hidden
+        let hiddenKeys = [
+            "identity_status", "national_id_kind", "profile_candidate_id",
+            "cccd_hash", "cccd_ref", "cccd_last4", "cccd_locked",
+            "worker_id", "merged_from_worker_id", "source_entry_id",
+            "version", "updated_by", "run_id",
+            "custom_hash", "custom_ref", "custom_id"
+        ]
+        XCTAssertEqual(DirectEntryContract.formatRevisionChangedFieldsUi(hiddenKeys), [])
+
+        // 2. Deduplicate CCCD keys & map known Vietnamese fields & unknown snake_case
+        let dedupedCccd = DirectEntryContract.formatRevisionChangedFieldsUi([
+            "national_id", "national_id_normalized", "cccd"
+        ])
+        XCTAssertEqual(dedupedCccd, ["Số CCCD"])
+
+        let mappedFields = DirectEntryContract.formatRevisionChangedFieldsUi([
+            "display_name", "phone", "project_id", "recruiter_id",
+            "collaborator_id", "employment_status", "first_work_date"
+        ])
+        XCTAssertEqual(mappedFields.count, 7)
+        for label in mappedFields {
+            XCTAssertFalse(label.isEmpty)
+            XCTAssertFalse(label.contains("_"), "Changed field label must be human Vietnamese, got: \(label)")
+        }
+        XCTAssertEqual(DirectEntryContract.formatRevisionChangedFieldsUi(["some_other_field"]), ["Thông tin khác"])
+
+        // 3. System revision detection & source labels
+        XCTAssertTrue(DirectEntryContract.isSystemRevision(source: "BACKFILL", reasonNote: nil))
+        XCTAssertTrue(DirectEntryContract.isSystemRevision(source: "MIGRATION", reasonNote: nil))
+        XCTAssertTrue(DirectEntryContract.isSystemRevision(source: "SYSTEM", reasonNote: nil))
+        XCTAssertTrue(DirectEntryContract.isSystemRevision(source: "INTAKE_EDIT", reasonNote: "Phase 4 backfill"))
+        XCTAssertTrue(DirectEntryContract.isSystemRevision(source: nil, reasonNote: "rehearsal sync"))
+        XCTAssertFalse(DirectEntryContract.isSystemRevision(source: "INTAKE_EDIT", reasonNote: "Cập nhật số điện thoại"))
+
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionSourceLabel(source: "BACKFILL", reasonNote: nil, version: 1),
+            "Đồng bộ từ hệ thống"
+        )
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionSourceLabel(source: "INTAKE_EDIT", reasonNote: "Phase 4 backfill", version: 2),
+            "Đồng bộ từ hệ thống"
+        )
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionSourceLabel(source: nil, reasonNote: "rehearsal", version: 3),
+            "Đồng bộ từ hệ thống"
+        )
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionSourceLabel(source: "", reasonNote: nil, version: 1),
+            "Khởi tạo hồ sơ"
+        )
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionSourceLabel(source: nil, reasonNote: nil, version: 2),
+            "Cập nhật thông tin"
+        )
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionSourceLabel(source: "CREATE", reasonNote: nil, version: 1),
+            "Tạo hồ sơ mới"
+        )
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionSourceLabel(source: "INTAKE_EDIT", reasonNote: nil, version: 2),
+            "Cập nhật thông tin"
+        )
+        for enumSource in ["PRIVILEGED_EDIT", "RECONCILE_MERGE", "CHANGE_REQUEST", "UNKNOWN_TECH_SOURCE"] {
+            let label = DirectEntryContract.formatRevisionSourceLabel(source: enumSource, reasonNote: nil, version: 2)
+            XCTAssertFalse(label.isEmpty)
+            XCTAssertNotEqual(label, enumSource)
+            XCTAssertFalse(label.contains("_"), "Source label must not leak raw enum \(enumSource)")
+        }
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionSourceLabel(source: "Bổ sung từ tuyển dụng", reasonNote: nil, version: 2),
+            "Bổ sung từ tuyển dụng"
+        )
+
+        // 4. Reason formatting & stripping technical parentheticals
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionReasonUi(source: "BACKFILL", reasonNote: "Phase 4 backfill (run_id=r1)"),
+            "Đồng bộ hồ sơ từ dữ liệu hệ thống cũ"
+        )
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionReasonUi(source: "INTAKE_EDIT", reasonNote: "Cập nhật SĐT mới (run_id=abc-123)"),
+            "Cập nhật SĐT mới"
+        )
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionReasonUi(source: "INTAKE_EDIT", reasonNote: "Điều chỉnh dự án (11111111-1111-4111-8111-111111111111)"),
+            "Điều chỉnh dự án"
+        )
+        XCTAssertNil(
+            DirectEntryContract.formatRevisionReasonUi(source: "INTAKE_EDIT", reasonNote: "(run_id=abc-123)")
+        )
+
+        // 5. Timestamp formatting in Asia/Ho_Chi_Minh
+        XCTAssertEqual(
+            DirectEntryContract.formatRevisionTimestampUi("2026-12-14T02:30:00Z"),
+            "09:30 · 14/12/2026"
+        )
+    }
+
+    @MainActor
+    func testUatParity_ProposeChangeOneTapOpensSheetForNonDirectEditWorker() async throws {
+        DirectEntryService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            DirectEntryService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let recruiterUuid = "11111111-1111-4111-8111-111111111111"
+        let entryId1 = "eeee1111-1111-4111-8111-111111111111"
+        let entryId2 = "eeee2222-2222-4222-8222-222222222222"
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/entries/\(entryId1)" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "entry": {
+                        "entry_id": "\(entryId1)",
+                        "employee_code": "hrp-2026-000801",
+                        "version": 2,
+                        "project_id": "proj-1",
+                        "project_display": "Dự án Alpha",
+                        "recruiter_id": "\(recruiterUuid)",
+                        "recruiter_display": "NVTD Một",
+                        "provider_type": "hrp",
+                        "labor_type": "SEASONAL",
+                        "first_work_date": "2026-12-01",
+                        "employment_status": "ON",
+                        "display_name": "Trần Văn Đề Xuất",
+                        "national_id": "001234567890",
+                        "allowed_actions": {
+                          "direct_edit": false,
+                          "propose_change": true
+                        }
+                      }
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "uat.proposeChange")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-propose-1",
+            username: "nvtd.propose",
+            fullName: "NVTD Một",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["recruited"]
+        )
+        vm.isAuthenticated = true
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Alpha")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: recruiterUuid, displayName: "NVTD Một", providerType: "hrp")]
+        )
+
+        let workerPropose = WorkerItem(
+            entryId: entryId1,
+            maNld: entryId1,
+            employeeCode: "hrp-2026-000801",
+            entryVersion: 2,
+            hoTen: "Trần Văn Đề Xuất",
+            duAn: "Dự án Alpha",
+            canProposeChange: true,
+            canDirectEdit: false,
+            projectId: "proj-1",
+            recruiterId: recruiterUuid
+        )
+        await vm.openProposeChange(workerPropose)
+        XCTAssertEqual(vm.proposeChangeWorkerTarget, workerPropose)
+        XCTAssertFalse(vm.proposeChangeLoadingDetail)
+        XCTAssertNotNil(vm.proposeChangeEntryDetail)
+        XCTAssertEqual(vm.proposeChangeEntryDetail?.entryId, entryId1)
+        XCTAssertNil(vm.proposeChangeErrorMessage)
+
+        vm.closeProposeChange()
+        XCTAssertNil(vm.proposeChangeWorkerTarget)
+        XCTAssertNil(vm.proposeChangeEntryDetail)
+        XCTAssertFalse(vm.proposeChangeLoadingDetail)
+        XCTAssertNil(vm.proposeChangeErrorMessage)
+
+        let workerNoPropose = WorkerItem(
+            entryId: entryId2,
+            maNld: entryId2,
+            employeeCode: "hrp-2026-000802",
+            hoTen: "NLĐ Chỉ Xem",
+            canProposeChange: false,
+            canDirectEdit: false,
+            projectId: "proj-1",
+            recruiterId: recruiterUuid
+        )
+        await vm.openProposeChange(workerNoPropose)
+        XCTAssertNil(vm.proposeChangeWorkerTarget)
+        XCTAssertNil(vm.proposeChangeEntryDetail)
+    }
+
+    @MainActor
+    func testUatParity_HomeHeroBioSubtitleAndHrpProfileSelfEditFlow() async throws {
+        HomeService.resetCapabilityCache()
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            HomeService.resetCapabilityCache()
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        // 1. HomeLabels.resolveHeroSubtitle states
+        XCTAssertEqual(
+            HomeLabels.resolveHeroSubtitle(banner: HomeProfileBanner(profileState: "LINKED", readOnly: true, jobTitle: "Chuyên viên TD")),
+            .bio("Chuyên viên TD")
+        )
+        XCTAssertEqual(
+            HomeLabels.resolveHeroSubtitle(banner: HomeProfileBanner(profileState: "LINKED", readOnly: false, jobTitle: "   ")),
+            .addBioPrompt
+        )
+        XCTAssertEqual(
+            HomeLabels.resolveHeroSubtitle(banner: HomeProfileBanner(profileState: "LINKED", readOnly: false, jobTitle: nil)),
+            .addBioPrompt
+        )
+        XCTAssertEqual(
+            HomeLabels.resolveHeroSubtitle(banner: HomeProfileBanner(profileState: "LINKED", readOnly: true, jobTitle: "")),
+            .hidden
+        )
+        XCTAssertEqual(HomeLabels.resolveHeroSubtitle(banner: nil), .hidden)
+
+        // 2. HomeService.validateHrpProfileSelfEditInput rules
+        XCTAssertNil(HomeService.validateHrpProfileSelfEditInput(
+            phone: "0912 345 678",
+            contactEmail: "user@hrpartner.vn",
+            address: String(repeating: "b", count: 400),
+            jobTitle: String(repeating: "a", count: 120)
+        ))
+        XCTAssertNotNil(HomeService.validateHrpProfileSelfEditInput(
+            phone: nil, contactEmail: nil, address: nil, jobTitle: String(repeating: "a", count: 121)
+        ))
+        XCTAssertNotNil(HomeService.validateHrpProfileSelfEditInput(
+            phone: nil, contactEmail: nil, address: nil, jobTitle: "Line 1\nLine 2"
+        ))
+        XCTAssertNotNil(HomeService.validateHrpProfileSelfEditInput(
+            phone: nil, contactEmail: nil, address: nil, jobTitle: "Bio\u{0007}"
+        ))
+        XCTAssertNotNil(HomeService.validateHrpProfileSelfEditInput(
+            phone: "1234567", contactEmail: nil, address: nil, jobTitle: nil
+        ))
+        XCTAssertNotNil(HomeService.validateHrpProfileSelfEditInput(
+            phone: "abc123456", contactEmail: nil, address: nil, jobTitle: nil
+        ))
+        XCTAssertNotNil(HomeService.validateHrpProfileSelfEditInput(
+            phone: nil, contactEmail: "bad-email", address: nil, jobTitle: nil
+        ))
+        XCTAssertNotNil(HomeService.validateHrpProfileSelfEditInput(
+            phone: nil, contactEmail: nil, address: String(repeating: "b", count: 401), jobTitle: nil
+        ))
+
+        // 3. Self-edit PATCH contract, sticky Idempotency-Key on timeout retry, 409 VERSION_CONFLICT auto-refresh, and live Hero update
+        let personId = "99999999-1111-4111-8111-111111111111"
+        var serverVersion = 2
+        var patchMode = "timeout_once" // "timeout_once" | "version_conflict" | "ok"
+        var timeoutFired = false
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+
+            if path == "/api/hrp-profiles/me" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "profile": {
+                        "profile_state": "LINKED",
+                        "viewer_mode": "SELF",
+                        "can_edit_fields": true,
+                        "read_only": false,
+                        "person": {
+                          "person_id": "\(personId)",
+                          "employee_code": "NV001",
+                          "full_name": "Nguyễn Tự Sửa",
+                          "status": "ACTIVE",
+                          "phone": null,
+                          "contact_email": "old@hrpartner.vn",
+                          "address": "Hà Nội",
+                          "job_title": null,
+                          "version": \(serverVersion),
+                          "updated_at": "2026-12-14T02:00:00Z",
+                          "missing_fields": ["job_title", "phone"]
+                        }
+                      }
+                    }
+                    """
+                )
+            }
+
+            if path == "/api/hrp-profiles/\(personId)" && method == "PATCH" {
+                if patchMode == "timeout_once" && !timeoutFired {
+                    timeoutFired = true
+                    throw URLError(.timedOut)
+                }
+                if patchMode == "version_conflict" {
+                    serverVersion = 3
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 409,
+                        json: #"{"ok":false,"error":{"code":"VERSION_CONFLICT","message":"Hồ sơ đã được cập nhật ở phiên khác"}}"#
+                    )
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "replayed": false,
+                      "person_id": "\(personId)",
+                      "version": 4,
+                      "phone": "0912345678",
+                      "contact_email": null,
+                      "address": "TP.HCM",
+                      "job_title": "Trưởng nhóm Tuyển dụng",
+                      "updated_at": "2026-12-14T03:00:00Z",
+                      "audit_event_id": "audit-1"
+                    }
+                    """
+                )
+            }
+
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "uat.hrpSelfEdit")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-self-1",
+            username: "nv.self",
+            fullName: "Nguyễn Tự Sửa",
+            roleLabel: "Admin",
+            permissions: ["entry_read"],
+            allowedWorkerTabs: ["recruited"]
+        )
+        vm.isAuthenticated = true
+        vm.homeSummary = HomeSummaryPayload(
+            actor: HomeActorSummary(appUserId: "u-self-1", displayName: "Nguyễn Tự Sửa", personId: personId, employeeCode: "NV001"),
+            profileBanner: HomeProfileBanner(
+                profileState: "LINKED",
+                readOnly: false,
+                missingFields: ["job_title", "phone"],
+                personId: personId,
+                employeeCode: "NV001",
+                jobTitle: nil
+            )
+        )
+
+        await vm.openHrpProfileSheet(startInEditMode: true)
+        XCTAssertTrue(vm.hrpProfileStartInEditMode)
+        XCTAssertEqual(vm.hrpProfile?.person?.version, 2)
+        XCTAssertEqual(vm.hrpProfile?.canEditFields, true)
+        XCTAssertEqual(vm.hrpProfile?.readOnly, false)
+
+        // Attempt 1: timeout -> captures PATCH payload contract & sticky Idempotency-Key
+        MockURLProtocol.resetRecordedUrls()
+        patchMode = "timeout_once"
+        let okTimeout = await vm.saveHrpProfileSelfEdit(
+            phone: "0912345678",
+            contactEmail: "",
+            address: "TP.HCM",
+            jobTitle: "Trưởng nhóm Tuyển dụng",
+            reason: ""
+        )
+        XCTAssertFalse(okTimeout)
+        let patchReq1 = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.method == "PATCH" }))
+        XCTAssertTrue(patchReq1.url.hasSuffix("/api/hrp-profiles/\(personId)"))
+        XCTAssertFalse(patchReq1.url.contains("?"))
+        XCTAssertNotNil(Self.headerValue(patchReq1.headers, name: "Origin"))
+        let idem1 = try XCTUnwrap(Self.headerValue(patchReq1.headers, name: "Idempotency-Key"))
+        let body1 = try XCTUnwrap(Self.parseJsonDictionary(patchReq1.bodyString))
+        XCTAssertEqual(
+            Set(body1.keys),
+            ["expected_version", "phone", "contact_email", "address", "job_title", "reason", "idempotency_key"]
+        )
+        XCTAssertEqual(body1["expected_version"] as? Int, 2)
+        XCTAssertTrue(body1["contact_email"] is NSNull, "Empty text field MUST serialize as JSON null")
+        XCTAssertEqual(body1["reason"] as? String, HomeService.defaultSelfEditReason)
+        XCTAssertEqual(body1["idempotency_key"] as? String, idem1)
+
+        // Attempt 2: retry on 409 VERSION_CONFLICT -> reuses exact same Idempotency-Key, refreshes version to 3
+        MockURLProtocol.resetRecordedUrls()
+        patchMode = "version_conflict"
+        let okConflict = await vm.saveHrpProfileSelfEdit(
+            phone: "0912345678",
+            contactEmail: "",
+            address: "TP.HCM",
+            jobTitle: "Trưởng nhóm Tuyển dụng",
+            reason: ""
+        )
+        XCTAssertFalse(okConflict)
+        let patchReq2 = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.method == "PATCH" }))
+        XCTAssertEqual(Self.headerValue(patchReq2.headers, name: "Idempotency-Key"), idem1, "Timeout retry MUST reuse exact same Idempotency-Key")
+        XCTAssertNotNil(vm.hrpProfileSaveError)
+        XCTAssertTrue(MockURLProtocol.recordedUrls().contains(where: { $0.hasSuffix("/api/hrp-profiles/me") }), "409 conflict MUST refresh /api/hrp-profiles/me")
+        XCTAssertEqual(vm.hrpProfile?.person?.version, 3)
+
+        // Attempt 3: retry after 409 conflict -> uses refreshed expected_version=3 and new Idempotency-Key, updates profile & Hero subtitle
+        MockURLProtocol.resetRecordedUrls()
+        patchMode = "ok"
+        let okSaved = await vm.saveHrpProfileSelfEdit(
+            phone: "0912345678",
+            contactEmail: "",
+            address: "TP.HCM",
+            jobTitle: "Trưởng nhóm Tuyển dụng",
+            reason: nil
+        )
+        XCTAssertTrue(okSaved)
+        let patchReq3 = try XCTUnwrap(MockURLProtocol.recordedRequests().first(where: { $0.method == "PATCH" }))
+        let idem3 = try XCTUnwrap(Self.headerValue(patchReq3.headers, name: "Idempotency-Key"))
+        XCTAssertNotEqual(idem3, idem1, "Retry after 409 VERSION_CONFLICT MUST rotate Idempotency-Key")
+        let body3 = try XCTUnwrap(Self.parseJsonDictionary(patchReq3.bodyString))
+        XCTAssertEqual(body3["expected_version"] as? Int, 3)
+        XCTAssertEqual(body3["reason"] as? String, HomeService.defaultSelfEditReason)
+
+        XCTAssertEqual(vm.hrpProfile?.person?.version, 4)
+        XCTAssertEqual(vm.hrpProfile?.person?.jobTitle, "Trưởng nhóm Tuyển dụng")
+        XCTAssertEqual(vm.hrpProfile?.person?.phone, "0912345678")
+        XCTAssertNil(vm.hrpProfile?.person?.contactEmail)
+        XCTAssertEqual(vm.hrpProfile?.person?.address, "TP.HCM")
+        XCTAssertEqual(vm.homeSummary?.profileBanner?.jobTitle, "Trưởng nhóm Tuyển dụng")
+        XCTAssertEqual(
+            HomeLabels.resolveHeroSubtitle(banner: vm.homeSummary?.profileBanner),
+            .bio("Trưởng nhóm Tuyển dụng")
+        )
+        XCTAssertFalse(vm.hrpProfileStartInEditMode)
+        XCTAssertNil(vm.hrpProfileSaveError)
     }
 }

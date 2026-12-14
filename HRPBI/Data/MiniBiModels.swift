@@ -2656,6 +2656,19 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         }
     }
 
+    public mutating func applyTemporaryLoan(loanCandidates: [WorkerLoanHomeCandidate]) {
+        assignmentKind = "TEMPORARY_LOAN"
+        if loanHomeEntryId == nil || !loanCandidates.contains(where: { $0.entryId == loanHomeEntryId }) {
+            loanHomeEntryId = loanCandidates.first?.entryId
+        }
+        if effectiveSourceMode != .hrpDirect {
+            switchSourceMode(to: .hrpDirect)
+        }
+        if trangThai != "Đang làm" {
+            trangThai = "Đang làm"
+        }
+    }
+
     public static func defaultTodayDateUi() -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")

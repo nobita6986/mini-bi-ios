@@ -565,14 +565,7 @@ struct NewWorkerDraftRowCard: View {
                             Button {
                                 HapticsManager.selection()
                                 viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
-                                    row.assignmentKind = "TEMPORARY_LOAN"
-                                    if row.loanHomeEntryId == nil
-                                        || !loanCandidates.contains(where: { $0.entryId == row.loanHomeEntryId }) {
-                                        row.loanHomeEntryId = loanCandidates.first?.entryId
-                                    }
-                                    if row.trangThai != "Đang làm" {
-                                        row.trangThai = "Đang làm"
-                                    }
+                                    row.applyTemporaryLoan(loanCandidates: loanCandidates)
                                 }
                             } label: {
                                 Text("Tăng cường tạm thời")
@@ -2889,6 +2882,59 @@ public struct WorkersScreen: View {
             WorkerDirectEditSheet(viewModel: viewModel, worker: worker)
                 .hrpSheetPresentation(detents: [.medium, .large])
         }
+        .sheet(item: $viewModel.proposeChangeWorkerTarget, onDismiss: {
+            viewModel.closeProposeChange()
+        }) { worker in
+            Group {
+                if let detail = viewModel.proposeChangeEntryDetail {
+                    WorkerProposeChangeSheet(viewModel: viewModel, detail: detail)
+                } else {
+                    NavigationStack {
+                        VStack(spacing: 12) {
+                            if viewModel.proposeChangeLoadingDetail {
+                                ProgressView()
+                                Text("Đang tải chi tiết hồ sơ...")
+                                    .font(.footnote)
+                                    .foregroundColor(SemanticColors.textSecondary)
+                            } else {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .font(.title3)
+                                    .foregroundColor(SemanticColors.warningText)
+                                Text(viewModel.proposeChangeErrorMessage ?? "Không thể tải thông tin để đề xuất thay đổi.")
+                                    .font(.footnote)
+                                    .foregroundColor(SemanticColors.textSecondary)
+                                    .multilineTextAlignment(.center)
+                                Button {
+                                    HapticsManager.selection()
+                                    Task { await viewModel.openProposeChange(worker) }
+                                } label: {
+                                    Text("Thử lại")
+                                        .font(.footnote.weight(.bold))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(viewModel.selectedTheme.primary)
+                                        .foregroundColor(.white)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(24)
+                        .navigationTitle("Đề xuất chỉnh sửa")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .navigationBarTrailing) {
+                                Button("Đóng") {
+                                    viewModel.closeProposeChange()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .hrpSheetPresentation(detents: [.medium, .large])
+        }
         .sheet(isPresented: Binding(
             get: { exportedShareUrl != nil },
             set: { if !$0 { exportedShareUrl = nil } }
@@ -2990,6 +3036,22 @@ public struct WorkersScreen: View {
                             }
                             .buttonStyle(HrpPressableButtonStyle())
                             .accessibilityLabel("Sửa trực tiếp")
+                        } else if worker.canProposeChange && hasEpisode {
+                            Button {
+                                HapticsManager.selection()
+                                KeyboardDismissal.dismiss()
+                                Task { await viewModel.openProposeChange(worker) }
+                            } label: {
+                                Image(systemName: "square.and.pencil")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(theme.primary)
+                                    .frame(width: 28, height: 28)
+                                    .background(SemanticColors.chipIdleBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(HrpPressableButtonStyle())
+                            .accessibilityLabel("Đề xuất thay đổi")
+                            .accessibilityIdentifier("worker_row_propose_change_\(worker.id)")
                         }
 
                         if isCardTappable {
@@ -3955,30 +4017,47 @@ struct WorkerDetailSheet: View {
                                 .foregroundColor(theme.primary)
 
                             ForEach(revisions) { rev in
+                                let sourceLabel = DirectEntryContract.formatRevisionSourceLabel(
+                                    source: rev.sourceFlow,
+                                    reasonNote: rev.reasonNote,
+                                    version: rev.version
+                                )
+                                let timestampLabel = DirectEntryContract.formatRevisionTimestampUi(rev.createdAt)
+                                let friendlyFields = DirectEntryContract.formatRevisionChangedFieldsUi(rev.changedFields)
+                                let friendlyReason = DirectEntryContract.formatRevisionReasonUi(
+                                    source: rev.sourceFlow,
+                                    reasonNote: rev.reasonNote
+                                )
+
                                 VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text("v\(rev.version) · \(rev.sourceFlow.isEmpty ? "Cập nhật" : rev.sourceFlow)")
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Text("Lần \(rev.version) · \(sourceLabel)")
                                             .font(.caption.weight(.bold))
                                             .foregroundColor(SemanticColors.textPrimary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                         Spacer()
-                                        Text(HrpDateFormatting.isoToDisplayDateTime(rev.createdAt))
-                                            .font(.caption2)
-                                            .foregroundColor(SemanticColors.textMuted)
+                                        if !timestampLabel.isEmpty {
+                                            Text(timestampLabel)
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundColor(SemanticColors.textMuted)
+                                        }
                                     }
                                     if let actor = rev.actorDisplayName, !actor.isEmpty {
                                         Text("Người sửa: \(actor)")
                                             .font(.caption2)
                                             .foregroundColor(SemanticColors.textSecondary)
                                     }
-                                    if !rev.changedFields.isEmpty {
-                                        Text("Trường thay đổi: \(rev.changedFields.joined(separator: ", "))")
+                                    if !friendlyFields.isEmpty {
+                                        Text("Trường thay đổi: \(friendlyFields.joined(separator: ", "))")
                                             .font(.caption2.weight(.medium))
                                             .foregroundColor(SemanticColors.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
-                                    if let reason = rev.reasonNote, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        Text("Lý do: \(reason)")
+                                    if let friendlyReason {
+                                        Text("Lý do: \(friendlyReason)")
                                             .font(.caption2)
                                             .foregroundColor(theme.primaryDark)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                                 .padding(10)

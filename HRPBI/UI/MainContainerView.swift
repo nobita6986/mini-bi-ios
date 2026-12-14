@@ -424,13 +424,12 @@ public struct MainContainerView: View {
             VStack(spacing: 4) {
                 Image(systemName: iconName)
                     .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                    .scaleEffect(isSelected ? 1.04 : 1.0)
-                    .animation(.spring(response: 0.26, dampingFraction: 0.78), value: isSelected)
                 Text(title)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
+            .transaction { $0.animation = nil }
             .frame(maxWidth: .infinity, minHeight: 49)
             .padding(.vertical, 4)
             .foregroundColor(isSelected ? primaryColor : SemanticColors.textMuted)

@@ -163,6 +163,179 @@ public enum DirectEntryContract {
             return status.isEmpty ? "Chờ kiểm tra" : status
         }
     }
+
+    private static let revisionFormatLock = NSLock()
+    private static let revisionIsoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let revisionIsoStandardFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let revisionDisplayTimestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = HrpDateFormatting.vietnamTimeZone
+        f.dateFormat = "HH:mm · dd/MM/yyyy"
+        return f
+    }()
+
+    public static func isSystemRevision(source: String?, reasonNote: String?) -> Bool {
+        let upperSource = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upperSource.contains("BACKFILL") || upperSource.contains("MIGRATION") || upperSource.contains("SYSTEM") {
+            return true
+        }
+        let cleanReason = (reasonNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanReason.isEmpty,
+           cleanReason.range(
+               of: #"(?i)(phase\s*\d+\s+backfill|\bbackfill\b|\brehearsal\b|\bmigration\b|\bsystem[_\s-]?sync\b)"#,
+               options: .regularExpression
+           ) != nil {
+            return true
+        }
+        return false
+    }
+
+    public static func formatRevisionSourceLabel(
+        source: String?,
+        reasonNote: String?,
+        version: Int = 1
+    ) -> String {
+        if isSystemRevision(source: source, reasonNote: reasonNote) {
+            return "Đồng bộ từ hệ thống"
+        }
+        let trimmed = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return version <= 1 ? "Khởi tạo hồ sơ" : "Cập nhật thông tin"
+        }
+        switch trimmed.uppercased() {
+        case "CREATE", "CREATED", "INTAKE_CREATE", "INITIAL", "INITIAL_CREATE":
+            return "Tạo hồ sơ mới"
+        case "INTAKE_EDIT", "INTAKE_UPDATE", "PATCH", "PROFILE_PATCH", "UPDATE", "UPDATED":
+            return "Cập nhật thông tin"
+        case "PRIVILEGED_EDIT", "ADMIN_EDIT", "DIRECT_EDIT":
+            return "Sửa trực tiếp"
+        case "RECONCILE_MERGE", "MERGE", "HOLD_RESOLVE", "RECONCILIATION":
+            return "Hợp nhất hồ sơ"
+        case "CHANGE_REQUEST", "APPROVED_CHANGE_REQUEST":
+            return "Duyệt đề xuất sửa"
+        default:
+            if trimmed.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil {
+                return "Cập nhật thông tin"
+            }
+            return trimmed
+        }
+    }
+
+    private static let revisionChangedFieldLabelsVi: [String: String] = [
+        "display_name": "Họ và tên",
+        "full_name": "Họ và tên",
+        "national_id": "Số CCCD",
+        "national_id_normalized": "Số CCCD",
+        "cccd": "Số CCCD",
+        "date_of_birth": "Ngày sinh",
+        "dob": "Ngày sinh",
+        "gender": "Giới tính",
+        "phone": "Số điện thoại",
+        "phone_number": "Số điện thoại",
+        "address": "Địa chỉ",
+        "permanent_address": "Địa chỉ",
+        "national_id_issued_at": "Ngày cấp CCCD",
+        "cccd_issue_date": "Ngày cấp CCCD",
+        "national_id_issued_place": "Nơi cấp CCCD",
+        "cccd_issue_place": "Nơi cấp CCCD",
+        "worker_code": "Mã NLĐ",
+        "employee_code": "Mã đợt",
+        "bank_name": "Ngân hàng",
+        "bank_account_no": "Số tài khoản",
+        "bank_account_number": "Số tài khoản",
+        "bank_account_holder": "Chủ tài khoản",
+        "general_note": "Ghi chú",
+        "note": "Ghi chú",
+        "employment_status": "Trạng thái làm việc",
+        "project_id": "Dự án",
+        "recruiter_id": "Người tuyển",
+        "collaborator_id": "CTV",
+        "provider_type": "Nguồn tuyển",
+        "labor_type": "Loại hình LĐ",
+        "first_work_date": "Ngày bắt đầu",
+        "leave_date": "Ngày nghỉ",
+        "leave_reason_text": "Lý do nghỉ"
+    ]
+
+    private static let hiddenRevisionFieldKeys: Set<String> = [
+        "identity_status", "national_id_kind", "profile_candidate_id",
+        "cccd_hash", "cccd_ref", "cccd_last4", "cccd_locked",
+        "worker_id", "merged_from_worker_id", "merged_into_worker_id",
+        "canonical_worker_id", "source_entry_id", "reconciliation_hold_id",
+        "version", "profile_version", "created_at", "updated_at",
+        "created_by", "updated_by", "run_id", "candidate_id"
+    ]
+
+    public static func formatRevisionChangedFieldsUi(_ fields: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for raw in fields {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            let mapped: String
+            if let explicit = revisionChangedFieldLabelsVi[key] {
+                mapped = explicit
+            } else if hiddenRevisionFieldKeys.contains(key)
+                || key.hasSuffix("_hash")
+                || key.hasSuffix("_ref")
+                || key.hasSuffix("_id") {
+                continue
+            } else if key.contains("_"),
+                      key.range(of: #"^[a-z][a-z0-9_]*$"#, options: .regularExpression) != nil {
+                mapped = "Thông tin khác"
+            } else {
+                mapped = trimmed
+            }
+            if seen.insert(mapped).inserted {
+                result.append(mapped)
+            }
+        }
+        return result
+    }
+
+    public static func formatRevisionReasonUi(source: String?, reasonNote: String?) -> String? {
+        if isSystemRevision(source: source, reasonNote: reasonNote) {
+            return "Đồng bộ hồ sơ từ dữ liệu hệ thống cũ"
+        }
+        let raw = (reasonNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let stripped = raw.replacingOccurrences(
+            of: #"\s*\([^)]*(?:run_id\s*=|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})[^)]*\)"#,
+            with: "",
+            options: .regularExpression
+        )
+        let collapsed = stripped
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return collapsed.isEmpty ? nil : collapsed
+    }
+
+    public static func formatRevisionTimestampUi(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("T") {
+            revisionFormatLock.lock()
+            let parsed = revisionIsoFractionalFormatter.date(from: trimmed)
+                ?? revisionIsoStandardFormatter.date(from: trimmed)
+            let formatted = parsed.map { revisionDisplayTimestampFormatter.string(from: $0) }
+            revisionFormatLock.unlock()
+            if let formatted {
+                return formatted
+            }
+        }
+        return HrpDateFormatting.isoToDisplay(trimmed)
+    }
 }
 
 private extension String {

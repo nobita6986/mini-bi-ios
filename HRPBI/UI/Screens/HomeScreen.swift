@@ -33,28 +33,6 @@ public struct HomeScreen: View {
         return viewModel.currentUser?.username ?? "Bạn"
     }
 
-    private var heroSubtitleText: String {
-        let dateText: String = {
-            if let summaryDate = viewModel.homeSummary?.todayDisplay,
-               !summaryDate.isEmpty,
-               summaryDate != "—" {
-                return summaryDate
-            }
-            return HrpDateFormatting.isoToDisplay(LeaveContract.todayVietnamIsoDate(), placeholder: "—")
-        }()
-
-        var parts: [String] = [dateText]
-        if let code = (viewModel.homeSummary?.actor.employeeCode ?? viewModel.homeSummary?.profileBanner?.employeeCode)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !code.isEmpty {
-            parts.append(code)
-        }
-        if let summary = viewModel.homeSummary {
-            parts.append("\(summary.priorityHighCount) nhóm việc ưu tiên cao")
-        }
-        return parts.joined(separator: " · ")
-    }
-
     public var body: some View {
         let theme = viewModel.selectedTheme
 
@@ -248,13 +226,45 @@ public struct HomeScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home_hero_greeting")
 
-                Text(heroSubtitleText)
-                    .font(.footnote.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundColor(SemanticColors.textSecondary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("home_hero_subtitle")
+                switch HomeLabels.resolveHeroSubtitle(banner: viewModel.homeSummary?.profileBanner) {
+                case .bio(let bioText):
+                    if viewModel.homeSummary?.profileBanner?.readOnly == false {
+                        Button {
+                            HapticsManager.selection()
+                            Task { await viewModel.openHrpProfileSheet(startInEditMode: false) }
+                        } label: {
+                            Text(bioText)
+                                .font(.footnote.weight(.medium))
+                                .foregroundColor(SemanticColors.textSecondary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("home_hero_subtitle")
+                    } else {
+                        Text(bioText)
+                            .font(.footnote.weight(.medium))
+                            .foregroundColor(SemanticColors.textSecondary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("home_hero_subtitle")
+                    }
+                case .addBioPrompt:
+                    Button {
+                        HapticsManager.selection()
+                        Task { await viewModel.openHrpProfileSheet(startInEditMode: true) }
+                    } label: {
+                        Text("+ Thêm Bio cá nhân…")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(theme.primary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("home_hero_add_bio_button")
+                case .hidden:
+                    EmptyView()
+                }
             }
 
             Spacer(minLength: 8)
@@ -500,7 +510,7 @@ public struct HomeScreen: View {
                         .foregroundColor(SemanticColors.textPrimary)
                         .lineLimit(1)
 
-                    Text(HomeLabels.readOnlyProfileNotice)
+                    Text((banner.readOnly || banner.isUnlinked) ? HomeLabels.readOnlyProfileNotice : HomeLabels.selfEditableProfileNotice)
                         .font(.system(size: 12, weight: .regular))
                         .foregroundColor(SemanticColors.textSecondary)
                         .lineLimit(2)
@@ -2032,30 +2042,43 @@ public struct HrpProfileReadOnlySheet: View {
     @ObservedObject var viewModel: MiniBiViewModel
     @Environment(\.dismiss) private var dismiss
 
+    @State private var isEditing: Bool = false
+    @State private var bioDraft: String = ""
+    @State private var phoneDraft: String = ""
+    @State private var emailDraft: String = ""
+    @State private var addressDraft: String = ""
+    @State private var localValidationError: String? = nil
+    @State private var hasSyncedStartMode: Bool = false
+
     public init(viewModel: MiniBiViewModel) {
         self.viewModel = viewModel
     }
 
     public var body: some View {
         let theme = viewModel.selectedTheme
+        let canSelfEdit = (viewModel.hrpProfile?.canEditFields == true)
+            && (viewModel.hrpProfile?.readOnly == false)
+            && (viewModel.hrpProfile?.person != nil)
 
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Mandatory Read-Only Notice
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "lock.shield")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(SemanticColors.infoText)
-                            .padding(.top, 1)
-                        Text(viewModel.hrpProfile?.readOnlyNotice ?? HomeLabels.readOnlyProfileNotice)
-                            .font(.footnote)
-                            .foregroundColor(SemanticColors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if !canSelfEdit {
+                        // Mandatory Read-Only Notice
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "lock.shield")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(SemanticColors.infoText)
+                                .padding(.top, 1)
+                            Text(viewModel.hrpProfile?.readOnlyNotice ?? HomeLabels.readOnlyProfileNotice)
+                                .font(.footnote)
+                                .foregroundColor(SemanticColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .homeCalmCardSurface()
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .homeCalmCardSurface()
 
                     if viewModel.hrpProfileLoading && viewModel.hrpProfile == nil {
                         VStack(spacing: 10) {
@@ -2078,7 +2101,7 @@ public struct HrpProfileReadOnlySheet: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Button {
                                 HapticsManager.lightImpact()
-                                Task { await viewModel.openHrpProfileSheet() }
+                                Task { await viewModel.openHrpProfileSheet(startInEditMode: viewModel.hrpProfileStartInEditMode) }
                             } label: {
                                 Text("Thử lại")
                                     .font(.footnote.weight(.semibold))
@@ -2091,7 +2114,7 @@ public struct HrpProfileReadOnlySheet: View {
                         .padding(16)
                         .homeCalmCardSurface()
                     } else if let profile = viewModel.hrpProfile {
-                        profileSectionsView(profile: profile, theme: theme)
+                        profileSectionsView(profile: profile, canSelfEdit: canSelfEdit, theme: theme)
                     }
                 }
                 .padding(16)
@@ -2118,10 +2141,44 @@ public struct HrpProfileReadOnlySheet: View {
                 }
             }
         }
+        .onAppear {
+            syncInitialEditModeIfNeeded()
+        }
+        .onChange(of: viewModel.hrpProfile) { _ in
+            syncInitialEditModeIfNeeded()
+        }
+        .onChange(of: viewModel.hrpProfileStartInEditMode) { _ in
+            syncInitialEditModeIfNeeded()
+        }
+        .onDisappear {
+            viewModel.closeHrpProfileSheet()
+        }
+    }
+
+    private func seedDrafts(from person: HrpProfilePerson) {
+        bioDraft = person.jobTitle ?? ""
+        phoneDraft = person.phone ?? ""
+        emailDraft = person.contactEmail ?? ""
+        addressDraft = person.address ?? ""
+        localValidationError = nil
+    }
+
+    private func syncInitialEditModeIfNeeded() {
+        guard !hasSyncedStartMode,
+              viewModel.hrpProfileStartInEditMode,
+              let profile = viewModel.hrpProfile,
+              profile.canEditFields,
+              !profile.readOnly,
+              let person = profile.person else {
+            return
+        }
+        hasSyncedStartMode = true
+        seedDrafts(from: person)
+        isEditing = true
     }
 
     @ViewBuilder
-    private func profileSectionsView(profile: HrpProfilePayload, theme: MiniBiThemePalette) -> some View {
+    private func profileSectionsView(profile: HrpProfilePayload, canSelfEdit: Bool, theme: MiniBiThemePalette) -> some View {
         // Missing Fields Vietnamese Labels
         if !profile.missingFieldLabelsVi.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
@@ -2153,12 +2210,42 @@ public struct HrpProfileReadOnlySheet: View {
                 .homeCalmCardSurface()
         }
 
+        if canSelfEdit && isEditing {
+            selfEditFormCard(theme: theme)
+        }
+
         // Section 1: Personal Info
         VStack(alignment: .leading, spacing: 0) {
-            profileSectionTitle("Thông tin cá nhân")
+            HStack(alignment: .center) {
+                profileSectionTitle("Thông tin cá nhân")
+                Spacer()
+                if canSelfEdit && !isEditing {
+                    Button {
+                        HapticsManager.selection()
+                        if let person = profile.person {
+                            seedDrafts(from: person)
+                        }
+                        viewModel.hrpProfileSaveError = nil
+                        isEditing = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "pencil")
+                            Text("Chỉnh sửa")
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(theme.primaryLight)
+                        .foregroundColor(theme.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("hrp_profile_edit_button")
+                }
+            }
             profileKeyValueRow("Họ và tên", value: profile.displayName.isEmpty ? "—" : profile.displayName)
             profileKeyValueRow("Mã nhân viên", value: profile.employeeCode ?? "—")
-            profileKeyValueRow("Chức danh", value: profile.position ?? "—")
+            profileKeyValueRow("Bio / Chức danh", value: profile.position ?? "—")
             profileKeyValueRow("Phòng ban", value: profile.department ?? "—")
             profileKeyValueRow("Trạng thái lao động", value: profile.employmentStatusLabelVi)
             profileKeyValueRow("Ngày vào làm", value: profile.joinedOnDisplay)
@@ -2250,6 +2337,187 @@ public struct HrpProfileReadOnlySheet: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .homeCalmCardSurface()
+        }
+    }
+
+    @ViewBuilder
+    private func selfEditFormCard(theme: MiniBiThemePalette) -> some View {
+        let errorText = localValidationError ?? viewModel.hrpProfileSaveError
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Cập nhật thông tin cá nhân")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(theme.primary)
+                Spacer()
+                if let version = viewModel.hrpProfile?.person?.version {
+                    Text("v\(version)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundColor(SemanticColors.textMuted)
+                }
+            }
+
+            if let errorText, !errorText.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.dangerText)
+                        .padding(.top, 2)
+                    Text(errorText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SemanticColors.dangerText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SemanticColors.dangerBg)
+                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Bio")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(SemanticColors.textSecondary)
+                    Spacer()
+                    Text("\(bioDraft.count)/120")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(bioDraft.count > 120 ? SemanticColors.dangerText : SemanticColors.textMuted)
+                }
+                TextField("VD: Chuyên viên tuyển dụng", text: $bioDraft)
+                    .submitLabel(.next)
+                    .font(.caption)
+                    .foregroundColor(SemanticColors.textPrimary)
+                    .padding(10)
+                    .background(Color(hex: 0xF8FAFC))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                    )
+                    .accessibilityIdentifier("hrp_profile_bio_field")
+            }
+
+            selfEditField(
+                label: "Số điện thoại",
+                placeholder: "VD: 0912 345 678",
+                text: $phoneDraft,
+                keyboard: .phonePad,
+                accessibilityId: "hrp_profile_phone_field"
+            )
+
+            selfEditField(
+                label: "Email liên hệ",
+                placeholder: "ten@congty.vn",
+                text: $emailDraft,
+                keyboard: .emailAddress,
+                autocapitalization: .never,
+                accessibilityId: "hrp_profile_email_field"
+            )
+
+            selfEditField(
+                label: "Địa chỉ",
+                placeholder: "Số nhà, đường, phường/xã, tỉnh/TP",
+                text: $addressDraft,
+                keyboard: .default,
+                accessibilityId: "hrp_profile_address_field"
+            )
+
+            HStack(spacing: 10) {
+                Button {
+                    HapticsManager.selection()
+                    KeyboardDismissal.dismiss()
+                    localValidationError = nil
+                    viewModel.hrpProfileSaveError = nil
+                    isEditing = false
+                } label: {
+                    Text("Hủy")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 42)
+                        .background(SemanticColors.surfaceMuted)
+                        .foregroundColor(SemanticColors.textPrimary)
+                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.hrpProfileSaving)
+                .accessibilityIdentifier("hrp_profile_cancel_edit_button")
+
+                Button {
+                    HapticsManager.selection()
+                    KeyboardDismissal.dismiss()
+                    viewModel.hrpProfileSaveError = nil
+                    if let err = HomeService.validateHrpProfileSelfEditInput(
+                        phone: phoneDraft,
+                        contactEmail: emailDraft,
+                        address: addressDraft,
+                        jobTitle: bioDraft
+                    ) {
+                        localValidationError = err
+                        return
+                    }
+                    localValidationError = nil
+                    Task {
+                        let ok = await viewModel.saveHrpProfileSelfEdit(
+                            phone: phoneDraft,
+                            contactEmail: emailDraft,
+                            address: addressDraft,
+                            jobTitle: bioDraft
+                        )
+                        if ok {
+                            isEditing = false
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if viewModel.hrpProfileSaving {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.8)
+                        }
+                        Text("Lưu thay đổi")
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .background(viewModel.hrpProfileSaving ? theme.primary.opacity(0.6) : theme.primary)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.hrpProfileSaving)
+                .accessibilityIdentifier("hrp_profile_save_edit_button")
+            }
+        }
+        .padding(16)
+        .homeCalmCardSurface()
+    }
+
+    private func selfEditField(
+        label: String,
+        placeholder: String,
+        text: Binding<String>,
+        keyboard: UIKeyboardType = .default,
+        autocapitalization: TextInputAutocapitalization = .sentences,
+        accessibilityId: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(SemanticColors.textSecondary)
+            TextField(placeholder, text: text)
+                .keyboardType(keyboard)
+                .textInputAutocapitalization(autocapitalization)
+                .autocorrectionDisabled(keyboard == .emailAddress || keyboard == .phonePad)
+                .submitLabel(.done)
+                .font(.caption)
+                .foregroundColor(SemanticColors.textPrimary)
+                .padding(10)
+                .background(Color(hex: 0xF8FAFC))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                )
+                .accessibilityIdentifier(accessibilityId)
         }
     }
 
