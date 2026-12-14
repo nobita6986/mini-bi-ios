@@ -171,12 +171,29 @@ public struct HomeMobileCardSections: Equatable, Sendable {
 
 // MARK: - Vietnamese Display Labels & Formatting Helpers
 
+public enum HomeHeroSubtitleState: Equatable, Sendable {
+    case bio(String)
+    case addBioPrompt
+    case hidden
+}
+
 public enum HomeLabels {
     public static let readOnlyProfileNotice = "Chế độ chỉ đọc — liên hệ Quản trị viên để cập nhật"
+    public static let selfEditableProfileNotice = "Cập nhật Bio & thông tin liên hệ cá nhân"
     public static let openOnWebAction = "Mở trên Web"
     public static let quietSectionHeading = "Không có việc tồn đọng"
     public static let overviewModeHomeLabel = "Không gian của tôi"
     public static let overviewModeReportingLabel = "Báo cáo chuyên sâu"
+
+    public static func resolveHeroSubtitle(banner: HomeProfileBanner?) -> HomeHeroSubtitleState {
+        if let title = banner?.jobTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return .bio(title)
+        }
+        if let banner, !banner.readOnly, !banner.isUnlinked {
+            return .addBioPrompt
+        }
+        return .hidden
+    }
 
     public static func profileMissingFieldLabel(_ fieldKey: String) -> String {
         switch fieldKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -2201,6 +2218,75 @@ public struct HomeSummaryPayload: Equatable, Sendable {
         self.cardAdmin = cardAdmin
         self.cardBod0Pii = cardBod0Pii
     }
+
+    public func updatingProfileBanner(jobTitle: String?, missingFields: [String]? = nil) -> HomeSummaryPayload {
+        guard let banner = profileBanner else { return self }
+        let trimmedTitle = jobTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = (trimmedTitle?.isEmpty == false) ? trimmedTitle : nil
+        let resolvedMissing = missingFields ?? banner.missingFields
+        let updatedBanner = HomeProfileBanner(
+            profileState: banner.profileState,
+            readOnly: banner.readOnly,
+            href: banner.href,
+            missingFields: resolvedMissing,
+            missingCount: resolvedMissing.count,
+            isComplete: resolvedMissing.isEmpty && !banner.isUnlinked,
+            personId: banner.personId,
+            employeeCode: banner.employeeCode,
+            jobTitle: resolvedTitle
+        )
+        return HomeSummaryPayload(
+            generatedAt: generatedAt,
+            todayVn: todayVn,
+            actor: actor,
+            capabilities: capabilities,
+            cardsStatus: cardsStatus,
+            rawPriorityHighCount: rawPriorityHighCount,
+            profileBanner: updatedBanner,
+            cardCrmOperate: cardCrmOperate,
+            cardCrmManage: cardCrmManage,
+            cardRecruitOps: cardRecruitOps,
+            cardManagerPeople: cardManagerPeople,
+            cardAttendanceSelf: cardAttendanceSelf,
+            cardPartnerFinance: cardPartnerFinance,
+            cardAdmin: cardAdmin,
+            cardBod0Pii: cardBod0Pii
+        )
+    }
+}
+
+public struct HrpProfilePatchResult: Equatable, Sendable {
+    public let replayed: Bool
+    public let personId: String
+    public let version: Int
+    public let phone: String?
+    public let contactEmail: String?
+    public let address: String?
+    public let jobTitle: String?
+    public let updatedAt: String
+    public let auditEventId: String?
+
+    public init(
+        replayed: Bool = false,
+        personId: String,
+        version: Int,
+        phone: String? = nil,
+        contactEmail: String? = nil,
+        address: String? = nil,
+        jobTitle: String? = nil,
+        updatedAt: String = "",
+        auditEventId: String? = nil
+    ) {
+        self.replayed = replayed
+        self.personId = personId
+        self.version = version
+        self.phone = phone
+        self.contactEmail = contactEmail
+        self.address = address
+        self.jobTitle = jobTitle
+        self.updatedAt = updatedAt
+        self.auditEventId = auditEventId
+    }
 }
 
 // MARK: - Card 0 Full Profile DTOs (`GET /api/hrp-profiles/me` — top-level `"profile"` envelope)
@@ -2741,6 +2827,60 @@ public struct HrpProfilePayload: Equatable, Sendable {
             fallbackPosition: resolvedPosition
         )
     }
+
+    public func applyingPatch(_ result: HrpProfilePatchResult) -> HrpProfilePayload {
+        guard let existingPerson = person else { return self }
+        let editableFieldKeys: Set<String> = ["phone", "contact_email", "address", "job_title"]
+        var updatedMissing = existingPerson.missingFields.filter { !editableFieldKeys.contains($0) }
+        if (result.phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            updatedMissing.append("phone")
+        }
+        if (result.contactEmail ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            updatedMissing.append("contact_email")
+        }
+        if (result.address ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            updatedMissing.append("address")
+        }
+        if (result.jobTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            updatedMissing.append("job_title")
+        }
+        let updatedPerson = HrpProfilePerson(
+            personId: result.personId.isEmpty ? existingPerson.personId : result.personId,
+            employeeCode: existingPerson.employeeCode,
+            fullName: existingPerson.fullName,
+            status: existingPerson.status,
+            joinedOn: existingPerson.joinedOn,
+            phone: result.phone,
+            contactEmail: result.contactEmail,
+            address: result.address,
+            jobTitle: result.jobTitle,
+            recruiterId: existingPerson.recruiterId,
+            version: max(1, result.version),
+            updatedAt: result.updatedAt.isEmpty ? existingPerson.updatedAt : result.updatedAt,
+            missingFields: updatedMissing
+        )
+        return HrpProfilePayload(
+            profileState: profileState,
+            viewerMode: viewerMode,
+            canEditFields: canEditFields,
+            readOnly: readOnly,
+            readOnlyNotice: readOnlyNotice,
+            guidance: guidance,
+            period: period,
+            person: updatedPerson,
+            employmentDates: employmentDates,
+            account: account,
+            organization: organization,
+            recruitmentKpi: recruitmentKpi,
+            attendanceLeaveWork: attendanceLeaveWork,
+            isFallbackFromBanner: isFallbackFromBanner,
+            fallbackMissingFields: [],
+            fallbackDisplayName: fallbackDisplayName,
+            fallbackEmployeeCode: fallbackEmployeeCode,
+            fallbackDepartment: fallbackDepartment,
+            fallbackPosition: fallbackPosition
+        )
+    }
 }
 
 // MARK: - Per-Host 404 Availability Cache
@@ -3002,6 +3142,181 @@ public final class HomeService: @unchecked Sendable {
             }
         }
         return result
+    }
+
+    // MARK: 3. Self-Edit Personal Profile (`PATCH /api/hrp-profiles/{personId}`)
+
+    public static let defaultSelfEditReason = "Tự cập nhật thông tin cá nhân"
+
+    public static func validateHrpProfileSelfEditInput(
+        phone: String?,
+        contactEmail: String?,
+        address: String?,
+        jobTitle: String?
+    ) -> String? {
+        for raw in [phone, contactEmail, address, jobTitle] {
+            if let raw,
+               raw.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) {
+                return "Dữ liệu nhập không được chứa ký tự điều khiển hoặc xuống dòng."
+            }
+        }
+
+        let cleanTitle = (jobTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty && cleanTitle.count > 120 {
+            return "Bio / Chức danh không được vượt quá 120 ký tự."
+        }
+
+        let cleanPhone = (phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanPhone.isEmpty {
+            let digits = cleanPhone.filter { $0.isASCII && $0.isNumber }
+            let validChars = cleanPhone.range(of: #"^[0-9+() .-]+$"#, options: .regularExpression) != nil
+            if cleanPhone.count < 8 || cleanPhone.count > 32 || !validChars || digits.count < 8 {
+                return "Số điện thoại không hợp lệ (8–32 ký tự, ít nhất 8 chữ số)."
+            }
+        }
+
+        let cleanEmail = (contactEmail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanEmail.isEmpty {
+            let validEmail = cleanEmail.range(of: #"^[^@\s]+@[^@\s]+\.[^@\s]+$"#, options: .regularExpression) != nil
+            if cleanEmail.count < 3 || cleanEmail.count > 254 || !validEmail {
+                return "Email liên hệ không đúng định dạng."
+            }
+        }
+
+        let cleanAddress = (address ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanAddress.isEmpty && cleanAddress.count > 400 {
+            return "Địa chỉ không được vượt quá 400 ký tự."
+        }
+
+        return nil
+    }
+
+    public func patchHrpProfileFields(
+        personId: String,
+        expectedVersion: Int,
+        phone: String?,
+        contactEmail: String?,
+        address: String?,
+        jobTitle: String?,
+        reason: String? = nil,
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<HrpProfilePatchResult> {
+        let cleanPersonId = personId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPersonId.isEmpty else {
+            return .failure(
+                message: "Thiếu mã nhân sự để cập nhật hồ sơ.",
+                httpStatus: 400,
+                errorCode: "HRP_PROFILE_VALIDATION_ERROR"
+            )
+        }
+        if let validationError = Self.validateHrpProfileSelfEditInput(
+            phone: phone,
+            contactEmail: contactEmail,
+            address: address,
+            jobTitle: jobTitle
+        ) {
+            return .failure(
+                message: validationError,
+                httpStatus: 400,
+                errorCode: "HRP_PROFILE_VALIDATION_ERROR"
+            )
+        }
+
+        func nullableField(_ raw: String?) -> Any {
+            let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? NSNull() : trimmed
+        }
+
+        let trimmedReason = (reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedReason = trimmedReason.isEmpty ? Self.defaultSelfEditReason : trimmedReason
+        let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+        let encodedPersonId = cleanPersonId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanPersonId
+
+        let body: [String: Any] = [
+            "expected_version": max(1, expectedVersion),
+            "phone": nullableField(phone),
+            "contact_email": nullableField(contactEmail),
+            "address": nullableField(address),
+            "job_title": nullableField(jobTitle),
+            "reason": resolvedReason,
+            "idempotency_key": cleanIdemKey
+        ]
+
+        let response = await httpClient.request(
+            method: "PATCH",
+            path: "/api/hrp-profiles/\(encodedPersonId)",
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanIdemKey]
+        )
+
+        if response.errorCode == "REQUEST_CANCELLED" {
+            return .failure(message: "", httpStatus: 0, errorCode: "REQUEST_CANCELLED")
+        }
+
+        guard response.isSuccess, let root = response.jsonObject, (root["ok"] as? Bool) != false else {
+            let codeUpper = response.errorCode?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            if response.statusCode == 503 || codeUpper == "MAINTENANCE_MODE" {
+                return Self.failureFromResponse(
+                    response,
+                    fallbackMessage: "Hệ thống đang bảo trì. Vui lòng thử lại sau."
+                )
+            }
+            if codeUpper == "VERSION_CONFLICT" || response.statusCode == 409 {
+                return .failure(
+                    message: "Hồ sơ đã được cập nhật bởi phiên khác. Đã tải lại phiên bản mới nhất, vui lòng kiểm tra và lưu lại.",
+                    httpStatus: response.statusCode,
+                    errorCode: codeUpper ?? "VERSION_CONFLICT",
+                    rawBody: response.rawBody
+                )
+            }
+            if codeUpper == "HRP_PROFILE_VALIDATION_ERROR" {
+                let serverMsg = response.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return .failure(
+                    message: (serverMsg?.isEmpty == false) ? serverMsg! : "Thông tin cập nhật chưa hợp lệ. Vui lòng kiểm tra lại.",
+                    httpStatus: response.statusCode,
+                    errorCode: codeUpper,
+                    rawBody: response.rawBody
+                )
+            }
+            if codeUpper == "HRP_PROFILE_ACCESS_DENIED" {
+                return .failure(
+                    message: "Bạn không có quyền tự chỉnh sửa hồ sơ này.",
+                    httpStatus: response.statusCode,
+                    errorCode: codeUpper,
+                    rawBody: response.rawBody
+                )
+            }
+            if codeUpper == "HRP_PROFILE_NOT_FOUND" {
+                return .failure(
+                    message: "Không tìm thấy hồ sơ nhân sự để cập nhật.",
+                    httpStatus: response.statusCode,
+                    errorCode: codeUpper,
+                    rawBody: response.rawBody
+                )
+            }
+            return Self.failureFromResponse(
+                response,
+                fallbackMessage: "Không thể cập nhật thông tin cá nhân. Vui lòng thử lại."
+            )
+        }
+
+        let personObj = root["person"] as? [String: Any]
+        let parsed = HrpProfilePatchResult(
+            replayed: root.optBool("replayed", defaultValue: false),
+            personId: root.optNullableString("person_id")
+                ?? personObj?.optNullableString("person_id")
+                ?? cleanPersonId,
+            version: max(1, root.optInt("version", defaultValue: personObj?.optInt("version", defaultValue: expectedVersion) ?? expectedVersion)),
+            phone: root.optNullableString("phone") ?? personObj?.optNullableString("phone"),
+            contactEmail: root.optNullableString("contact_email") ?? personObj?.optNullableString("contact_email"),
+            address: root.optNullableString("address") ?? personObj?.optNullableString("address"),
+            jobTitle: root.optNullableString("job_title") ?? personObj?.optNullableString("job_title"),
+            updatedAt: root.optNullableString("updated_at") ?? personObj?.optNullableString("updated_at") ?? "",
+            auditEventId: root.optNullableString("audit_event_id")
+        )
+        return .success(parsed, statusCode: response.statusCode)
     }
 
     // MARK: - Error Mapping Helpers

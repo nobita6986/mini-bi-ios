@@ -247,6 +247,11 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var hrpProfileLoading: Bool = false
     @Published public var hrpProfileError: String? = nil
     @Published public var isHrpProfileSheetPresented: Bool = false
+    @Published public var hrpProfileStartInEditMode: Bool = false
+    @Published public var hrpProfileSaving: Bool = false
+    @Published public var hrpProfileSaveError: String? = nil
+    private var hrpProfileSelfEditIdempotencyKey: String? = nil
+    private var hrpProfileSelfEditFingerprint: String? = nil
     @Published public var homeQuickLaunchSlots: [HomeQuickLaunchSlot] = []
     @Published public var homePinnedQuickLaunchIds: Set<String> = []
     @Published public var activeSafariWebUrl: URL? = nil
@@ -458,6 +463,7 @@ public final class MiniBiViewModel: ObservableObject {
     private var dashboardLoadGeneration: Int64 = 0
     private var ownSubmissionsFetchGeneration: Int64 = 0
     private var openDirectEditGeneration: Int64 = 0
+    private var openProposeChangeGeneration: Int64 = 0
 
     private struct SessionRequestToken: Equatable {
         let generation: Int64
@@ -710,6 +716,12 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var directEditFieldErrors: [String: String] = [:]
     @Published public var directEditProfileSavedMessage: String?
     @Published public var directEditFileStatuses: [String: DirectEditFileStatus] = [:]
+
+    // MARK: - Propose Change ("Đề xuất thay đổi" 1-tap) State
+    @Published public var proposeChangeWorkerTarget: WorkerItem?
+    @Published public var proposeChangeEntryDetail: WorkerEntryDetail?
+    @Published public var proposeChangeLoadingDetail: Bool = false
+    @Published public var proposeChangeErrorMessage: String?
 
     // MARK: - Salary Advance ("Ứng lương" for QLDA) State
     @Published public var salaryAdvanceContext: SalaryAdvanceActorContext?
@@ -1830,6 +1842,7 @@ public final class MiniBiViewModel: ObservableObject {
         nextAllowedOutboxFlushElapsedMs = 0
         ownSubmissionsFetchGeneration &+= 1
         openDirectEditGeneration &+= 1
+        openProposeChangeGeneration &+= 1
         selectedWorkerScope = ""
         workerSearchQuery = ""
         workerProjectFilter = ""
@@ -1883,6 +1896,7 @@ public final class MiniBiViewModel: ObservableObject {
         isWorkerIdentityLegacyFallback = directEntryService.isWorkerIdentityUnavailable
         directEntryService.clearCatalogCache()
         closeDirectEdit()
+        closeProposeChange()
         salaryAdvanceContext = nil
         salaryAdvanceSelectedProjectId = nil
         closeSalaryAdvanceSheet()
@@ -1973,6 +1987,11 @@ public final class MiniBiViewModel: ObservableObject {
         hrpProfileLoading = false
         hrpProfileError = nil
         isHrpProfileSheetPresented = false
+        hrpProfileStartInEditMode = false
+        hrpProfileSaving = false
+        hrpProfileSaveError = nil
+        hrpProfileSelfEditIdempotencyKey = nil
+        hrpProfileSelfEditFingerprint = nil
         homeQuickLaunchSlots = []
         homePinnedQuickLaunchIds = []
         activeSafariWebUrl = nil
@@ -2055,6 +2074,7 @@ public final class MiniBiViewModel: ObservableObject {
             nextAllowedOutboxFlushElapsedMs = 0
             ownSubmissionsFetchGeneration &+= 1
             openDirectEditGeneration &+= 1
+            openProposeChangeGeneration &+= 1
             workers = []
             workersTotalCount = 0
             workersHasMore = false
@@ -3559,6 +3579,9 @@ public final class MiniBiViewModel: ObservableObject {
     public func updateNewWorkerDraftCccd(rowId: String, rawCccd: String) {
         let digitsOnly = String(rawCccd.filter { $0.isASCII && $0.isNumber }.prefix(12))
         guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
+        if !isWorkerIdentityLegacyFallback && newWorkerDraftRows[idx].lookupStatus == .existing {
+            return
+        }
         let prevCccd = newWorkerDraftRows[idx].soCccd
         if prevCccd == digitsOnly { return }
         var copy = newWorkerDraftRows[idx]
@@ -3566,6 +3589,37 @@ public final class MiniBiViewModel: ObservableObject {
         newWorkerDraftRows[idx] = copy
         directEntryRowErrors.removeValue(forKey: rowId)
         handleDraftCccdChanged(rowId: rowId, previousRaw: prevCccd, currentRaw: digitsOnly)
+    }
+
+    public func unlockNewWorkerDraftCccd(rowId: String) {
+        directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
+        directEntryLookupGenerationByRow[rowId] = (directEntryLookupGenerationByRow[rowId] ?? 0) &+ 1
+        directEntryLastLookedUpCccdByRow.removeValue(forKey: rowId)
+        directEntryCreatePayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryPatchPayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryAttachPayloadFingerprintByRow.removeValue(forKey: rowId)
+        directEntryRowErrors.removeValue(forKey: rowId)
+        if intakeProfileEditRowId == rowId {
+            closeIntakeProfileEdit()
+        }
+        guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
+        var copy = newWorkerDraftRows[idx]
+        copy.lookupStatus = .idle
+        copy.workerId = nil
+        copy.workerCode = nil
+        copy.profileVersion = nil
+        copy.lookupProfile = nil
+        copy.lookupErrorMessage = nil
+        copy.reconciliationMessage = nil
+        copy.assignmentKind = "STANDARD"
+        copy.loanHomeEntryId = nil
+        copy.phoneMasked = false
+        copy.maskedPhoneDisplay = nil
+        copy.createIdempotencyKey = nil
+        copy.patchIdempotencyKey = nil
+        copy.attachIdempotencyKey = nil
+        newWorkerDraftRows[idx] = copy
+        persistDraftRowsIfAuthenticated()
     }
 
     private func handleDraftCccdChanged(rowId: String, previousRaw: String, currentRaw: String) {
@@ -3588,6 +3642,10 @@ public final class MiniBiViewModel: ObservableObject {
             copy.profileVersion = nil
             copy.lookupProfile = nil
             copy.reconciliationMessage = nil
+            copy.assignmentKind = "STANDARD"
+            copy.loanHomeEntryId = nil
+            copy.phoneMasked = false
+            copy.maskedPhoneDisplay = nil
             copy.createIdempotencyKey = nil
             copy.patchIdempotencyKey = nil
             copy.attachIdempotencyKey = nil
@@ -4054,6 +4112,9 @@ public final class MiniBiViewModel: ObservableObject {
             return false
         }
         let before = newWorkerDraftRows[idx]
+        if !isWorkerIdentityLegacyFallback && before.lookupStatus == .existing {
+            return false
+        }
         let updated = CccdQrDecoder.applyToDraft(before, qrData: data, onlyEmptyFields: onlyEmptyFields)
         guard updated != before else {
             return false
@@ -4249,13 +4310,19 @@ public final class MiniBiViewModel: ObservableObject {
               user.canAccessNewWorkerEntry else {
             return
         }
-        let validRows = newWorkerDraftRows.filter { $0.isReadyForSubmit }
+        let effectiveLegacyMode = directEntryService.isWorkerIdentityUnavailable || isWorkerIdentityLegacyFallback
+        if directEntryService.isWorkerIdentityUnavailable {
+            isWorkerIdentityLegacyFallback = true
+        }
+        let validRows = newWorkerDraftRows.filter { $0.isReadyForIntake(isLegacyMode: effectiveLegacyMode) }
         if validRows.isEmpty {
-            if let firstRow = newWorkerDraftRows.first, let err = firstRow.validateAndroidContractError() {
-                showBanner(err, isError: true)
-            } else {
-                showBanner("Vui lòng chọn Dự án, Người tuyển / Vendor, Loại hình LĐ và nhập Số CCCD (12 chữ số).", isError: true)
-            }
+            let firstErr = newWorkerDraftRows.lazy
+                .compactMap { $0.validateIntakeError(isLegacyMode: effectiveLegacyMode) }
+                .first
+            showBanner(
+                firstErr ?? "Vui lòng tra cứu CCCD (12 chữ số) và hoàn tất thông tin bắt buộc trước khi lưu.",
+                isError: true
+            )
             return
         }
         if validRows.contains(where: { $0.effectiveSourceMode == .ctv && !DirectEntryCatalogCollaborator.isValidId($0.collaboratorId) }) {
@@ -4270,8 +4337,7 @@ public final class MiniBiViewModel: ObservableObject {
             }
         }
 
-        if directEntryService.isWorkerIdentityUnavailable {
-            isWorkerIdentityLegacyFallback = true
+        if effectiveLegacyMode {
             await submitLegacyFullProfileBatch(validRows: validRows, confirmedDuplicates: confirmedDuplicates, token: token)
             return
         }
@@ -4291,9 +4357,9 @@ public final class MiniBiViewModel: ObservableObject {
             var row = newWorkerDraftRows[rowIndex]
             directEntryRowErrors.removeValue(forKey: rowId)
 
-            if let contractErr = row.validateAndroidContractError() {
-                directEntryRowErrors[rowId] = contractErr
-                failedMessages.append(contractErr)
+            if let intakeErr = row.validateIntakeError(isLegacyMode: false) {
+                directEntryRowErrors[rowId] = intakeErr
+                failedMessages.append(intakeErr)
                 continue
             }
 
@@ -4303,46 +4369,6 @@ public final class MiniBiViewModel: ObservableObject {
                 directEntryRowErrors[rowId] = err
                 failedMessages.append(err)
                 continue
-            }
-
-            if row.lookupStatus == .needsReconciliation {
-                let err = row.reconciliationMessage ?? workerReviewHoldGuidanceMessage()
-                directEntryRowErrors[rowId] = err
-                failedMessages.append(err)
-                continue
-            }
-
-            if row.lookupStatus == .networkError {
-                let err = row.lookupErrorMessage ?? "Chưa thể tra cứu CCCD do lỗi mạng. Vui lòng bấm Thử lại tra cứu."
-                directEntryRowErrors[rowId] = err
-                failedMessages.append(err)
-                continue
-            }
-
-            // Ensure lookup ran if row is still `.idle` without `workerId`
-            if (row.workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && row.lookupStatus == .idle {
-                await lookupDirectEntryDraftCccd(rowId: rowId, force: false)
-                guard !Task.isCancelled, isSessionValid(token) else { return }
-                if directEntryService.isWorkerIdentityUnavailable {
-                    isWorkerIdentityLegacyFallback = true
-                    let remainingValid = validRows.filter { !succeededRowIds.contains($0.rowId) }
-                    await submitLegacyFullProfileBatch(validRows: remainingValid, confirmedDuplicates: confirmedDuplicates, token: token)
-                    return
-                }
-                guard let refreshedIdx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { continue }
-                row = newWorkerDraftRows[refreshedIdx]
-                if row.lookupStatus == .needsReconciliation {
-                    let err = row.reconciliationMessage ?? workerReviewHoldGuidanceMessage()
-                    directEntryRowErrors[rowId] = err
-                    failedMessages.append(err)
-                    continue
-                }
-                if row.lookupStatus == .networkError {
-                    let err = row.lookupErrorMessage ?? "Không thể tra cứu CCCD. Vui lòng thử lại."
-                    directEntryRowErrors[rowId] = err
-                    failedMessages.append(err)
-                    continue
-                }
             }
 
             // Step 1: Create canonical worker profile if not yet resolved
@@ -5383,6 +5409,63 @@ public final class MiniBiViewModel: ObservableObject {
         directEditFieldErrors = [:]
         directEditProfileSavedMessage = nil
         directEditFileStatuses = [:]
+    }
+
+    public func openProposeChange(_ worker: WorkerItem) async {
+        guard let token = captureSessionToken(), currentUser != nil else { return }
+        guard worker.canProposeChange else {
+            showBanner("Bạn không có quyền đề xuất thay đổi hồ sơ này.", isError: true)
+            return
+        }
+        openProposeChangeGeneration &+= 1
+        let expectedOpenGen = openProposeChangeGeneration
+        let trimmedEntryId = worker.entryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetEntryId = trimmedEntryId.isEmpty ? worker.maNld : trimmedEntryId
+        proposeChangeWorkerTarget = worker
+        proposeChangeEntryDetail = nil
+        proposeChangeLoadingDetail = true
+        proposeChangeErrorMessage = nil
+
+        if directEntryOptions.catalogProjects.isEmpty {
+            await loadDirectEntryAssigneeOptions(allowForDirectEdit: true)
+            guard !Task.isCancelled,
+                  isSessionValid(token),
+                  openProposeChangeGeneration == expectedOpenGen,
+                  proposeChangeWorkerTarget?.id == worker.id else {
+                return
+            }
+        }
+
+        let detailRes = await directEntryService.fetchWorkerEntryDetail(entryId: targetEntryId)
+        guard !Task.isCancelled,
+              isSessionValid(token),
+              openProposeChangeGeneration == expectedOpenGen,
+              proposeChangeWorkerTarget?.id == worker.id else {
+            return
+        }
+        proposeChangeLoadingDetail = false
+
+        switch detailRes {
+        case .success(let detail, _):
+            guard detail.entryId.isEmpty
+                || detail.entryId.caseInsensitiveCompare(targetEntryId) == .orderedSame
+                || detail.employeeCode.caseInsensitiveCompare(targetEntryId) == .orderedSame
+                || detail.entryId.caseInsensitiveCompare(worker.maNld) == .orderedSame else {
+                return
+            }
+            proposeChangeEntryDetail = detail
+        case .failure(let message, _, _, _):
+            guard !detailRes.isCancelledRequest else { return }
+            proposeChangeErrorMessage = message
+        }
+    }
+
+    public func closeProposeChange() {
+        openProposeChangeGeneration &+= 1
+        proposeChangeWorkerTarget = nil
+        proposeChangeEntryDetail = nil
+        proposeChangeLoadingDetail = false
+        proposeChangeErrorMessage = nil
     }
 
     public func submitDirectEditProfileAndDocuments(
@@ -10473,10 +10556,12 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
-    public func openHrpProfileSheet() async {
+    public func openHrpProfileSheet(startInEditMode: Bool = false) async {
         guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else {
             return
         }
+        hrpProfileStartInEditMode = startInEditMode
+        hrpProfileSaveError = nil
         isHrpProfileSheetPresented = true
         hrpProfileLoading = true
         hrpProfileError = nil
@@ -10504,6 +10589,133 @@ public final class MiniBiViewModel: ObservableObject {
                 return
             }
             hrpProfileError = message
+        }
+    }
+
+    public func closeHrpProfileSheet() {
+        isHrpProfileSheetPresented = false
+        hrpProfileStartInEditMode = false
+        hrpProfileSaveError = nil
+    }
+
+    @discardableResult
+    public func saveHrpProfileSelfEdit(
+        phone: String?,
+        contactEmail: String?,
+        address: String?,
+        jobTitle: String?,
+        reason: String? = nil
+    ) async -> Bool {
+        guard !hrpProfileSaving else { return false }
+        guard isAuthenticated, currentUser?.isPartner != true, let token = captureSessionToken() else {
+            return false
+        }
+        guard let currentProfile = hrpProfile,
+              currentProfile.canEditFields,
+              !currentProfile.readOnly,
+              let person = currentProfile.person,
+              !person.personId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            hrpProfileSaveError = "Tài khoản hiện tại chỉ có quyền xem hồ sơ."
+            return false
+        }
+        if let validationErr = HomeService.validateHrpProfileSelfEditInput(
+            phone: phone,
+            contactEmail: contactEmail,
+            address: address,
+            jobTitle: jobTitle
+        ) {
+            hrpProfileSaveError = validationErr
+            return false
+        }
+
+        let cleanPhone = (phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEmail = (contactEmail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAddress = (address ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanJobTitle = (jobTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedReason = (reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanReason = trimmedReason.isEmpty ? HomeService.defaultSelfEditReason : trimmedReason
+
+        let fingerprint = [
+            person.personId,
+            String(person.version),
+            cleanPhone,
+            cleanEmail,
+            cleanAddress,
+            cleanJobTitle,
+            cleanReason
+        ].joined(separator: "|")
+        if hrpProfileSelfEditFingerprint != fingerprint || hrpProfileSelfEditIdempotencyKey == nil {
+            hrpProfileSelfEditFingerprint = fingerprint
+            hrpProfileSelfEditIdempotencyKey = UUID().uuidString.lowercased()
+        }
+        let idempotencyKey = hrpProfileSelfEditIdempotencyKey ?? UUID().uuidString.lowercased()
+
+        hrpProfileSaving = true
+        hrpProfileSaveError = nil
+        defer {
+            if isSessionValid(token) {
+                hrpProfileSaving = false
+            }
+        }
+
+        let res = await homeService.patchHrpProfileFields(
+            personId: person.personId,
+            expectedVersion: person.version,
+            phone: cleanPhone.isEmpty ? nil : cleanPhone,
+            contactEmail: cleanEmail.isEmpty ? nil : cleanEmail,
+            address: cleanAddress.isEmpty ? nil : cleanAddress,
+            jobTitle: cleanJobTitle.isEmpty ? nil : cleanJobTitle,
+            reason: cleanReason,
+            idempotencyKey: idempotencyKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+
+        switch res {
+        case .success(let result, _):
+            hrpProfileSelfEditIdempotencyKey = nil
+            hrpProfileSelfEditFingerprint = nil
+            let updatedProfile = (hrpProfile ?? currentProfile).applyingPatch(result)
+            hrpProfile = updatedProfile
+            homeSummary = homeSummary?.updatingProfileBanner(
+                jobTitle: result.jobTitle,
+                missingFields: updatedProfile.missingFields
+            )
+            hrpProfileStartInEditMode = false
+            hrpProfileSaveError = nil
+            showBanner("Đã cập nhật thông tin cá nhân.")
+            return true
+
+        case .failure(let message, let httpStatus, let errorCode, _):
+            guard !res.isCancelledRequest else { return false }
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return false
+            }
+            if httpStatus == 401 {
+                expireSessionAndReturnToLogin()
+                return false
+            }
+            let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if httpStatus == 409 || codeUpper == "VERSION_CONFLICT" {
+                hrpProfileSelfEditIdempotencyKey = nil
+                hrpProfileSelfEditFingerprint = nil
+                hrpProfileSaveError = message
+                let refreshRes = await homeService.fetchMyHrpProfileWithBannerFallback(
+                    banner: homeSummary?.profileBanner,
+                    actor: homeSummary?.actor,
+                    user: currentUser
+                )
+                guard !Task.isCancelled, isSessionValid(token) else { return false }
+                if case .success(let refreshed, _) = refreshRes {
+                    hrpProfile = refreshed
+                    homeSummary = homeSummary?.updatingProfileBanner(
+                        jobTitle: refreshed.person?.jobTitle,
+                        missingFields: refreshed.missingFields
+                    )
+                }
+                return false
+            }
+            hrpProfileSaveError = message
+            return false
         }
     }
 
