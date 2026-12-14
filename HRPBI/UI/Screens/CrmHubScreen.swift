@@ -14,6 +14,7 @@ public struct CrmHubScreen: View {
     @State private var isSavedPresetsSheetPresented: Bool = false
     @State private var isLeadDetailSheetPresented: Bool = false
     @State private var activeLeadDetailCycleId: String? = nil
+    @State private var pendingLeadCycleIdAfterInboxDismiss: String? = nil
     @State private var didInitialLoad: Bool = false
 
     public init(viewModel: MiniBiViewModel) {
@@ -49,7 +50,9 @@ public struct CrmHubScreen: View {
             get: { effectiveSubTab },
             set: { newTab in
                 viewModel.crmSelectedSubTab = newTab
-                if newTab == .manage && viewModel.crmAccess.hasDisputeResolverAccess && !viewModel.crmAccess.isPureBodViewer {
+                if newTab == .inbox && viewModel.canOperateCrmInbox {
+                    Task { await viewModel.loadCrmInboxConversations(reset: true) }
+                } else if newTab == .manage && viewModel.crmAccess.hasDisputeResolverAccess && !viewModel.crmAccess.isPureBodViewer {
                     Task {
                         await viewModel.loadCrmDisputes(page: 1)
                         await viewModel.loadCrmHandoffs()
@@ -61,10 +64,36 @@ public struct CrmHubScreen: View {
 
     private var rootQuickLogBinding: Binding<CrmCareCycleItem?> {
         Binding(
-            get: { isLeadDetailSheetPresented ? nil : viewModel.crmQuickLogTarget },
+            get: {
+                (isLeadDetailSheetPresented || viewModel.crmInboxSelectedConversationId != nil)
+                    ? nil
+                    : viewModel.crmQuickLogTarget
+            },
+            set: { newValue in
+                if !isLeadDetailSheetPresented && viewModel.crmInboxSelectedConversationId == nil {
+                    viewModel.crmQuickLogTarget = newValue
+                }
+            }
+        )
+    }
+
+    private var rootInboxThreadBinding: Binding<CrmIdentifiableConversationTarget?> {
+        Binding(
+            get: {
+                guard !isLeadDetailSheetPresented,
+                      let convId = viewModel.crmInboxSelectedConversationId,
+                      !convId.isEmpty else {
+                    return nil
+                }
+                return CrmIdentifiableConversationTarget(conversationId: convId)
+            },
             set: { newValue in
                 if !isLeadDetailSheetPresented {
-                    viewModel.crmQuickLogTarget = newValue
+                    if let nextId = newValue?.conversationId {
+                        viewModel.crmInboxSelectedConversationId = nextId
+                    } else {
+                        viewModel.closeCrmInboxThread()
+                    }
                 }
             }
         )
@@ -188,6 +217,22 @@ public struct CrmHubScreen: View {
             CrmSavedPresetsSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
         }
+        .sheet(item: rootInboxThreadBinding, onDismiss: {
+            if let pendingCycleId = pendingLeadCycleIdAfterInboxDismiss {
+                pendingLeadCycleIdAfterInboxDismiss = nil
+                openLeadDetail(careCycleId: pendingCycleId)
+            }
+        }) { target in
+            CrmInboxThreadSheet(
+                viewModel: viewModel,
+                conversationId: target.conversationId,
+                onRequestOpenLeadDetail: { cycleId in
+                    pendingLeadCycleIdAfterInboxDismiss = cycleId
+                    viewModel.closeCrmInboxThread()
+                }
+            )
+            .hrpSheetPresentation(detents: [.large])
+        }
     }
 
     private var shouldShowCreateFab: Bool {
@@ -216,6 +261,14 @@ public struct CrmHubScreen: View {
                     selection: subTabBinding,
                     title: { $0.titleVi },
                     badgeCount: { tab in
+                        if tab == .inbox {
+                            if viewModel.crmAccess.canManageCrm {
+                                let unassigned = viewModel.crmInboxBucketCounts.needsAssignment
+                                return unassigned > 0 ? unassigned : nil
+                            }
+                            let unreadThreads = viewModel.crmInboxConversations.filter { $0.unreadCount > 0 }.count
+                            return unreadThreads > 0 ? unreadThreads : nil
+                        }
                         if tab == .manage {
                             let openCount = viewModel.crmDisputes.filter { $0.status == .open }.count
                             return openCount > 0 ? openCount : nil
@@ -231,7 +284,12 @@ public struct CrmHubScreen: View {
                 case .profiles:
                     profilesTabBody
                 case .inbox:
-                    inboxBridgeTabBody
+                    CrmInboxTabView(
+                        viewModel: viewModel,
+                        onOpenLeadDetail: { cycleId in
+                            openLeadDetail(careCycleId: cycleId)
+                        }
+                    )
                 case .manage:
                     manageBridgeTabBody
                 }
@@ -264,7 +322,8 @@ public struct CrmHubScreen: View {
             if viewModel.crmAccess.canOperateLeads {
                 async let leadsTask: Void = viewModel.loadCrmLeads(reset: true)
                 async let presetsTask: Void = viewModel.loadCrmPolicyAndPresets()
-                _ = await (leadsTask, presetsTask)
+                async let inboxTask: Void = viewModel.loadCrmInboxConversations(reset: true, silent: true)
+                _ = await (leadsTask, presetsTask, inboxTask)
             }
             if viewModel.crmAccess.canOperateLeads || viewModel.crmAccess.hasDisputeResolverAccess {
                 await viewModel.loadCrmDisputes(page: 1)
@@ -741,71 +800,6 @@ public struct CrmHubScreen: View {
         }
     }
 
-    // MARK: - Tab 2: Hộp thư (Đợt 2 Web-only Bridge)
-
-    private var inboxBridgeTabBody: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(SemanticColors.chipSelectedBg)
-                                .frame(width: 44, height: 44)
-                            Image(systemName: "bubble.left.and.bubble.right.fill")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundColor(theme.primary)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Hộp thư đa kênh CRM")
-                                .font(.headline.weight(.semibold))
-                                .foregroundColor(SemanticColors.textPrimary)
-                            Text("Zalo OA · Facebook · Hội thoại ứng viên")
-                                .font(.caption)
-                                .foregroundColor(SemanticColors.textSecondary)
-                        }
-                        Spacer()
-                    }
-
-                    Text("Hộp thư nhắn tin trực tiếp đang được vận hành đầy đủ trên giao diện Web để hỗ trợ gửi ảnh, mẫu trả lời nhanh và phân công hội thoại.")
-                        .font(.subheadline)
-                        .foregroundColor(SemanticColors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Button {
-                        HapticsManager.lightImpact()
-                        viewModel.openWebPath("/crm/inbox")
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "safari")
-                                .font(.system(size: 15, weight: .semibold))
-                            Text("Mở trên Web")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(theme.primary)
-                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-                    }
-                    .buttonStyle(HrpPressableButtonStyle())
-                    .accessibilityIdentifier("crm_inbox_open_web_button")
-                }
-                .padding(16)
-                .hrpCardSurface(
-                    cornerRadius: HrpDesignTokens.radiusCard,
-                    fill: .white,
-                    borderColor: SemanticColors.cardHairline,
-                    lineWidth: 0.5,
-                    showShadow: false
-                )
-
-                // Quick bridge to in-app QLDA handoffs / disputes
-                crmQuickOperationalLinksCard
-            }
-            .padding(14)
-        }
-    }
-
     // MARK: - Tab 3: Quản lý (Web Bridge + Actionable In-App Disputes)
 
     private var manageBridgeTabBody: some View {
@@ -840,7 +834,7 @@ public struct CrmHubScreen: View {
 
                     Button {
                         HapticsManager.lightImpact()
-                        viewModel.openWebPath("/crm/manage")
+                        viewModel.openWebPath(CrmContract.managementWebBridgePath)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "safari")
@@ -2449,7 +2443,7 @@ private enum CrmFollowUpPreset: String, CaseIterable, Identifiable {
     }
 }
 
-private struct CrmQuickLogSheet: View {
+struct CrmQuickLogSheet: View {
     @ObservedObject var viewModel: MiniBiViewModel
     let lead: CrmCareCycleItem
     @Environment(\.dismiss) private var dismiss
@@ -2773,6 +2767,37 @@ private struct CrmLeadDetailSheet: View {
     @State private var isStopCareSheetPresented: Bool = false
     @State private var isAcknowledgeMismatchSheetPresented: Bool = false
     @State private var isCreateDisputeSheetPresented: Bool = false
+    @State private var embeddedZnsTarget: CrmInboxThreadDetail? = nil
+    @State private var isEmbeddedZnsSheetPresented: Bool = false
+
+    private var detailQuickLogBinding: Binding<CrmCareCycleItem?> {
+        Binding(
+            get: { viewModel.crmInboxSelectedConversationId == nil ? viewModel.crmQuickLogTarget : nil },
+            set: { newValue in
+                if viewModel.crmInboxSelectedConversationId == nil {
+                    viewModel.crmQuickLogTarget = newValue
+                }
+            }
+        )
+    }
+
+    private var detailInboxThreadBinding: Binding<CrmIdentifiableConversationTarget?> {
+        Binding(
+            get: {
+                guard let convId = viewModel.crmInboxSelectedConversationId, !convId.isEmpty else {
+                    return nil
+                }
+                return CrmIdentifiableConversationTarget(conversationId: convId)
+            },
+            set: { newValue in
+                if let nextId = newValue?.conversationId {
+                    viewModel.crmInboxSelectedConversationId = nextId
+                } else {
+                    viewModel.closeCrmInboxThread()
+                }
+            }
+        )
+    }
 
     var body: some View {
         let theme = viewModel.selectedTheme
@@ -2823,7 +2848,10 @@ private struct CrmLeadDetailSheet: View {
                 if detail != nil {
                     ToolbarItem(placement: .primaryAction) {
                         Button {
-                            Task { await viewModel.loadCrmLeadDetail(careCycleId: careCycleId) }
+                            Task {
+                                await viewModel.loadCrmLeadDetail(careCycleId: careCycleId)
+                                await viewModel.loadCrmLeadEmbeddedThread(careCycleId: careCycleId, limit: 15)
+                            }
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
@@ -2831,7 +2859,12 @@ private struct CrmLeadDetailSheet: View {
                 }
             }
         }
-        .sheet(item: $viewModel.crmQuickLogTarget) { lead in
+        .task(id: careCycleId) {
+            if !careCycleId.isEmpty {
+                await viewModel.loadCrmLeadEmbeddedThread(careCycleId: careCycleId, limit: 15)
+            }
+        }
+        .sheet(item: detailQuickLogBinding) { lead in
             CrmQuickLogSheet(viewModel: viewModel, lead: lead)
                 .hrpSheetPresentation(detents: [.large])
         }
@@ -2878,6 +2911,26 @@ private struct CrmLeadDetailSheet: View {
                         : detail.primaryPhone
                 )
                 .hrpSheetPresentation(detents: [.medium, .large])
+            }
+        }
+        .sheet(item: detailInboxThreadBinding, onDismiss: {
+            if !careCycleId.isEmpty {
+                Task { await viewModel.loadCrmLeadEmbeddedThread(careCycleId: careCycleId, limit: 15) }
+            }
+        }) { target in
+            CrmInboxThreadSheet(
+                viewModel: viewModel,
+                conversationId: target.conversationId,
+                onRequestOpenLeadDetail: { _ in
+                    viewModel.closeCrmInboxThread()
+                }
+            )
+            .hrpSheetPresentation(detents: [.large])
+        }
+        .sheet(isPresented: $isEmbeddedZnsSheetPresented) {
+            if let znsTarget = embeddedZnsTarget {
+                CrmInboxZnsInviteSheet(viewModel: viewModel, thread: znsTarget)
+                    .hrpSheetPresentation(detents: [.medium])
             }
         }
     }
@@ -3054,6 +3107,19 @@ private struct CrmLeadDetailSheet: View {
                         showShadow: false
                     )
                 }
+
+                // Embedded Zalo OA / Fanpage Chat History (`GET /api/crm/inbox/thread?care_cycle_id=...&limit=15`)
+                CrmLeadEmbeddedChatCard(
+                    viewModel: viewModel,
+                    detail: detail,
+                    onOpenConversation: { convId in
+                        Task { await viewModel.selectCrmInboxConversation(convId) }
+                    },
+                    onRequestZnsInvite: { znsThread in
+                        embeddedZnsTarget = znsThread
+                        isEmbeddedZnsSheetPresented = true
+                    }
+                )
 
                 // Appointments Section (POST-only create/edit)
                 appointmentsCard(detail: detail)
@@ -5828,6 +5894,11 @@ private struct CrmSavedPresetsSheet: View {
 }
 
 // MARK: - Private Shared Visual Helpers & Mappers
+
+private struct CrmIdentifiableConversationTarget: Identifiable, Equatable {
+    var id: String { conversationId }
+    let conversationId: String
+}
 
 private struct CrmSoftPill: View {
     let label: String

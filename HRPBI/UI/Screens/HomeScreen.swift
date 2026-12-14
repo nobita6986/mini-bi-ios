@@ -764,10 +764,11 @@ public struct HomeScreen: View {
                             subtitle: inbox.lastMessagePreview ?? "Hội thoại đang chờ phản hồi",
                             pillText: inbox.slaBreached ? "Quá SLA" : (inbox.unreadCount > 0 ? "\(inbox.unreadCount) mới" : nil),
                             pillColor: inbox.slaBreached ? SemanticColors.dangerText : theme.primary,
-                            pillBg: inbox.slaBreached ? SemanticColors.dangerBg : SemanticColors.chipSelectedBg
+                            pillBg: inbox.slaBreached ? SemanticColors.dangerBg : SemanticColors.chipSelectedBg,
+                            trailingActionText: "Trả lời",
+                            trailingActionColor: theme.primary
                         ) {
-                            viewModel.crmSelectedSubTab = .inbox
-                            viewModel.navigateTo(.crm)
+                            viewModel.openNativeCrmInbox(conversationId: inbox.conversationId)
                         }
                     }
                 }
@@ -932,10 +933,14 @@ public struct HomeScreen: View {
                             subtitle: inbox.slaBreached ? "Đã vượt thời gian phản hồi" : "Hội thoại chờ phân công",
                             pillText: inbox.slaBreached ? "Quá SLA" : nil,
                             pillColor: SemanticColors.dangerText,
-                            pillBg: SemanticColors.dangerBg
+                            pillBg: SemanticColors.dangerBg,
+                            trailingActionText: "Phân công",
+                            trailingActionColor: theme.primary
                         ) {
-                            viewModel.crmSelectedSubTab = .inbox
-                            viewModel.navigateTo(.crm)
+                            viewModel.openNativeCrmInbox(
+                                conversationId: inbox.conversationId,
+                                preferredBucket: .needsAssignment
+                            )
                         }
                     }
                 }

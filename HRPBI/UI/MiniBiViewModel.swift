@@ -185,6 +185,7 @@ public final class MiniBiViewModel: ObservableObject {
     public let taskReminderManager: TaskReminderManager
     public let homeService: HomeService
     public let crmService: CrmService
+    public let crmInboxService: CrmInboxService
     private let draftStoreDefaults: UserDefaults
 
     // MARK: - Environment & Theme
@@ -290,6 +291,60 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var crmNotifications: [CrmNotificationItem] = []
     @Published public var unreadCrmNotificationCount: Int = 0
     @Published public var isCrmHandoffsSheetPresented: Bool = false
+
+    // MARK: - CRM Mobile Đợt 2 — Omnichannel Inbox State (Zalo OA & Fanpage)
+    @Published public var crmInboxQuery: CrmInboxConversationsQuery = CrmInboxConversationsQuery(bucket: .myAssigned)
+    @Published public var crmInboxConversations: [CrmInboxConversationSummary] = []
+    @Published public var crmInboxTotal: Int = 0
+    @Published public var crmInboxHasMore: Bool = false
+    @Published public var crmInboxBucketCounts: CrmInboxBucketCounts = .zero
+    @Published public var crmInboxLoading: Bool = false
+    @Published public var crmInboxError: String? = nil
+    @Published public var crmInboxSelectedConversationId: String? = nil
+    @Published public var crmInboxActiveThread: CrmInboxThreadDetail? = nil
+    @Published public var crmInboxThreadLoading: Bool = false
+    @Published public var crmInboxThreadError: String? = nil
+    @Published public var crmInboxSendingMessage: Bool = false
+    @Published public var crmInboxThreadMutating: Bool = false
+    @Published public var crmInboxThreadMutationError: String? = nil
+    @Published public var crmInboxLastSendErrorCode: String? = nil
+    @Published public var crmInboxProtectedOwnerBanner: String? = nil
+    @Published public var crmInboxQuickReplies: [CrmInboxQuickReply] = []
+    @Published public var crmInboxQuickRepliesLoaded: Bool = false
+    @Published public var crmInboxQuickRepliesLoading: Bool = false
+    @Published public var crmLeadEmbeddedThread: CrmInboxThreadDetail? = nil
+    @Published public var crmLeadEmbeddedThreadCycleId: String? = nil
+    @Published public var crmLeadEmbeddedThreadLoading: Bool = false
+    @Published public var crmLeadEmbeddedThreadError: String? = nil
+
+    public var crmInboxListPollIntervalNanoseconds: UInt64 = 6_000_000_000
+    public var crmInboxThreadPollIntervalNanoseconds: UInt64 = 4_500_000_000
+    private var crmInboxListPollingTask: Task<Void, Never>? = nil
+    private var crmInboxThreadPollingTask: Task<Void, Never>? = nil
+    private var crmInboxThreadFetchGeneration: Int64 = 0
+    private var crmInboxIdempotencyByIntent: [String: (fingerprint: String, key: String)] = [:]
+
+    public var isCrmInboxListPollingActive: Bool {
+        if let task = crmInboxListPollingTask {
+            return !task.isCancelled
+        }
+        return false
+    }
+
+    public var isCrmInboxThreadPollingActive: Bool {
+        if let task = crmInboxThreadPollingTask {
+            return !task.isCancelled
+        }
+        return false
+    }
+
+    public var canOperateCrmInbox: Bool {
+        isAuthenticated
+            && currentUser?.isPartner != true
+            && !isCrmUnavailable
+            && crmAccess.canOperateLeads
+            && !crmAccess.isPureBodViewer
+    }
 
     // MARK: - Temporary Loan Decision State (PR #101)
     @Published public var activeTemporaryLoanDecisionContext: TemporaryLoanDecisionContext? = nil
@@ -488,6 +543,8 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     private func cancelAllSessionTasks() {
+        stopCrmInboxListPolling()
+        stopCrmInboxThreadPolling()
         dashboardReloadTask?.cancel()
         dashboardReloadTask = nil
         salaryAdvanceSearchTask?.cancel()
@@ -884,7 +941,8 @@ public final class MiniBiViewModel: ObservableObject {
         publicJobsService: PublicJobsPortalService = .shared,
         partnerFinanceService: PartnerFinanceService = .shared,
         homeService: HomeService? = nil,
-        crmService: CrmService? = nil
+        crmService: CrmService? = nil,
+        crmInboxService: CrmInboxService? = nil
     ) {
         self.repository = repository
         self.directEntryService = directEntryService
@@ -901,6 +959,7 @@ public final class MiniBiViewModel: ObservableObject {
         self.taskReminderManager = taskReminderManager
         self.homeService = homeService ?? HomeService(httpClient: repository.httpClient)
         self.crmService = crmService ?? CrmService(httpClient: repository.httpClient)
+        self.crmInboxService = crmInboxService ?? CrmInboxService(httpClient: repository.httpClient)
         self.draftStoreDefaults = draftStoreDefaults
         if let storedViewModeRaw = draftStoreDefaults.string(forKey: Self.crmViewModeDefaultsKey),
            let storedViewMode = CrmLeadsViewMode(rawValue: storedViewModeRaw) {
@@ -2028,6 +2087,34 @@ public final class MiniBiViewModel: ObservableObject {
         crmNotifications = []
         unreadCrmNotificationCount = 0
         isCrmHandoffsSheetPresented = false
+
+        stopCrmInboxListPolling()
+        stopCrmInboxThreadPolling()
+        crmInboxQuery = CrmInboxConversationsQuery(bucket: .myAssigned)
+        crmInboxConversations = []
+        crmInboxTotal = 0
+        crmInboxHasMore = false
+        crmInboxBucketCounts = .zero
+        crmInboxLoading = false
+        crmInboxError = nil
+        crmInboxSelectedConversationId = nil
+        crmInboxActiveThread = nil
+        crmInboxThreadLoading = false
+        crmInboxThreadError = nil
+        crmInboxSendingMessage = false
+        crmInboxThreadMutating = false
+        crmInboxThreadMutationError = nil
+        crmInboxLastSendErrorCode = nil
+        crmInboxProtectedOwnerBanner = nil
+        crmInboxQuickReplies = []
+        crmInboxQuickRepliesLoaded = false
+        crmInboxQuickRepliesLoading = false
+        crmLeadEmbeddedThread = nil
+        crmLeadEmbeddedThreadCycleId = nil
+        crmLeadEmbeddedThreadLoading = false
+        crmLeadEmbeddedThreadError = nil
+        crmInboxThreadFetchGeneration &+= 1
+        crmInboxIdempotencyByIntent.removeAll()
 
         activeTemporaryLoanDecisionContext = nil
         temporaryLoanDecisionSubmitting = false
@@ -10782,12 +10869,13 @@ public final class MiniBiViewModel: ObservableObject {
             case .crm:
                 if subTab == "disputes" || subTab == "manage" {
                     crmSelectedSubTab = .manage
+                    navigateTo(.crm)
                 } else if subTab == "inbox" {
-                    crmSelectedSubTab = .inbox
+                    openNativeCrmInbox()
                 } else {
                     crmSelectedSubTab = .profiles
+                    navigateTo(.crm)
                 }
-                navigateTo(.crm)
             case .workers:
                 if subTab == "cccd_review" {
                     overviewDisplayMode = .deepReporting
@@ -10826,6 +10914,24 @@ public final class MiniBiViewModel: ObservableObject {
 
     public func openWebPath(_ relativePath: String) {
         guard isAuthenticated, currentUser?.isPartner != true else { return }
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = URLComponents(string: trimmed)
+        let lowerPath = (parsed?.path ?? trimmed).lowercased()
+        if lowerPath == "/crm/inbox" || lowerPath.hasPrefix("/crm/inbox/") {
+            var convId = parsed?.queryItems?.first(where: {
+                $0.name.caseInsensitiveCompare("conversation_id") == .orderedSame
+                    || $0.name.caseInsensitiveCompare("conversationId") == .orderedSame
+            })?.value
+            if convId == nil, lowerPath.hasPrefix("/crm/inbox/") {
+                let suffix = String(lowerPath.dropFirst("/crm/inbox/".count))
+                    .split(separator: "/")
+                    .first
+                    .map(String.init)
+                convId = suffix
+            }
+            openNativeCrmInbox(conversationId: convId)
+            return
+        }
         guard let url = homeService.buildWebUrl(relativePath: relativePath),
               HrpSafariSheet.isSupportedWebURL(url) else {
             showBanner("Liên kết web chưa hợp lệ.", isError: true)
@@ -11014,6 +11120,7 @@ public final class MiniBiViewModel: ObservableObject {
                 self.isCrmUnavailable = false
                 self.crmAccess = access
                 self.crmAccessLoaded = true
+                self.reconcileCrmInboxQueryForCurrentRole()
                 if !access.canOperateLeads && (access.isPureBodViewer || access.hasDisputeResolverAccess || access.canManageCrm) {
                     self.crmSelectedSubTab = .manage
                 }
@@ -12066,6 +12173,13 @@ public final class MiniBiViewModel: ObservableObject {
                 await loadCrmHandoffs(projectId: item.projectId)
             }
 
+        case .inbox(let conversationId):
+            if canOperateCrmInbox {
+                openNativeCrmInbox(conversationId: conversationId)
+            } else if crmAccess.canAccess && !crmAccess.isPureBodViewer {
+                navigateTo(.crm)
+            }
+
         case .dispute:
             if crmAccess.canAccess && !crmAccess.isPureBodViewer {
                 if crmAccess.hasDisputeResolverAccess {
@@ -12153,5 +12267,671 @@ public final class MiniBiViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - CRM Mobile Đợt 2 — Omnichannel Inbox Actions, Sticky Idempotency & Foreground Polling
+
+    private func resolveCrmInboxIdempotencyKey(intent: String, fingerprint: String) -> String {
+        if let existing = crmInboxIdempotencyByIntent[intent], existing.fingerprint == fingerprint {
+            return existing.key
+        }
+        let fresh = CrmInboxContract.newIdempotencyKey()
+        crmInboxIdempotencyByIntent[intent] = (fingerprint: fingerprint, key: fresh)
+        return fresh
+    }
+
+    private func clearCrmInboxIdempotencyKey(intent: String) {
+        crmInboxIdempotencyByIntent.removeValue(forKey: intent)
+    }
+
+    public func reconcileCrmInboxQueryForCurrentRole() {
+        let allowedBuckets = CrmInboxContract.getInboxTabsForRole(canManageCrm: crmAccess.canManageCrm).map(\.bucket)
+        if !crmAccess.canManageCrm {
+            crmInboxQuery.bucket = .myAssigned
+            crmInboxQuery.assignedAppUserId = nil
+        } else if !allowedBuckets.contains(crmInboxQuery.bucket), let firstAllowed = allowedBuckets.first {
+            crmInboxQuery.bucket = firstAllowed
+        }
+    }
+
+    /// Deep-links directly into Native CRM Tab `Hộp thư` (never `HrpSafariSheet`), opening `conversationId` if provided.
+    public func openNativeCrmInbox(
+        conversationId: String? = nil,
+        preferredBucket: CrmInboxBucket? = nil
+    ) {
+        guard isAuthenticated, currentUser?.isPartner != true else { return }
+        if crmAccessLoaded && (!crmAccess.canOperateLeads || crmAccess.isPureBodViewer) {
+            return
+        }
+        activeSafariWebUrl = nil
+        crmSelectedSubTab = .inbox
+        if let preferredBucket, (!crmAccessLoaded || crmAccess.canManageCrm) {
+            crmInboxQuery.bucket = preferredBucket
+        } else if crmAccessLoaded {
+            reconcileCrmInboxQueryForCurrentRole()
+        }
+        let normalizedConvId = CrmContract.normalizeUuid(conversationId)
+        if let normalizedConvId {
+            crmInboxThreadFetchGeneration &+= 1
+            crmInboxSelectedConversationId = normalizedConvId
+            crmInboxThreadError = nil
+            crmInboxThreadMutationError = nil
+            crmInboxLastSendErrorCode = nil
+            crmInboxProtectedOwnerBanner = nil
+        }
+        navigateTo(.crm)
+
+        Task { [weak self] in
+            guard let self else { return }
+            if !self.crmAccessLoaded && !self.isCrmUnavailable {
+                await self.loadCrmAccess()
+            }
+            guard self.canOperateCrmInbox else {
+                self.crmInboxSelectedConversationId = nil
+                self.crmInboxActiveThread = nil
+                return
+            }
+            if let preferredBucket, self.crmAccess.canManageCrm {
+                self.crmInboxQuery.bucket = preferredBucket
+            } else {
+                self.reconcileCrmInboxQueryForCurrentRole()
+            }
+            await self.loadCrmInboxConversations(reset: true)
+            if let normalizedConvId, self.crmInboxSelectedConversationId == normalizedConvId {
+                await self.loadCrmInboxThread(conversationId: normalizedConvId)
+            }
+        }
+    }
+
+    /// Refuses `tel://` dialing when `phone_masked == true` or phone contains `*`, and records `PendingCrmDialSession` when callable.
+    public func startCrmInboxPhoneCall(thread: CrmInboxThreadDetail) {
+        guard canOperateCrmInbox,
+              let cleanPhone = thread.dialableUnmaskedPrimaryPhone else {
+            return
+        }
+        if let cycleId = thread.resolvedCareCycleId, !cycleId.isEmpty {
+            let lead = CrmCareCycleItem(
+                careCycleId: cycleId,
+                contactId: thread.resolvedContactId ?? "",
+                fullName: thread.resolvedDisplayTitle,
+                primaryPhone: cleanPhone,
+                phoneMasked: thread.phoneMasked,
+                doNotContact: thread.contact?.doNotContact ?? false,
+                queueState: thread.cycle?.queueState ?? .assigned,
+                stage: thread.cycle?.stage ?? .contacting,
+                targetProjectId: thread.cycle?.targetProjectId,
+                targetProjectName: thread.cycle?.targetProjectName,
+                tags: thread.cycle?.tags ?? [],
+                version: thread.cycle?.version ?? 1
+            )
+            startCrmPhoneCall(lead: lead, phone: cleanPhone)
+            return
+        }
+        #if canImport(UIKit)
+        if let telUrl = URL(string: "tel://\(cleanPhone)") {
+            UIApplication.shared.open(telUrl)
+        }
+        #endif
+    }
+
+    public func loadCrmInboxConversations(reset: Bool = true, silent: Bool = false) async {
+        guard canOperateCrmInbox, let token = captureSessionToken() else {
+            return
+        }
+        reconcileCrmInboxQueryForCurrentRole()
+        var effectiveQuery = crmInboxQuery
+        effectiveQuery.page = reset ? 1 : max(1, crmInboxQuery.page + 1)
+
+        if !silent {
+            crmInboxLoading = true
+            if reset {
+                crmInboxError = nil
+            }
+        }
+        let res = await crmInboxService.fetchConversations(
+            query: effectiveQuery,
+            canManageCrm: crmAccess.canManageCrm
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        if !silent {
+            crmInboxLoading = false
+        }
+
+        switch res {
+        case .success(let page, _):
+            crmInboxQuery.page = page.pagination.page
+            crmInboxBucketCounts = page.bucketCounts
+            if reset {
+                crmInboxConversations = page.items
+            } else {
+                var seen = Set(crmInboxConversations.map(\.conversationId))
+                for item in page.items where seen.insert(item.conversationId).inserted {
+                    crmInboxConversations.append(item)
+                }
+            }
+            crmInboxTotal = page.pagination.totalCount
+            crmInboxHasMore = page.pagination.page < page.pagination.totalPages
+            crmInboxError = nil
+        case .failure(let message, let httpStatus, let errorCode, _):
+            guard !res.isCancelledRequest else { return }
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return
+            }
+            if httpStatus == 401 {
+                expireSessionAndReturnToLogin()
+                return
+            }
+            if !silent {
+                crmInboxError = message
+            }
+        }
+    }
+
+    public func loadMoreCrmInboxConversations() async {
+        guard !crmInboxLoading, crmInboxHasMore else { return }
+        await loadCrmInboxConversations(reset: false, silent: false)
+    }
+
+    public func selectCrmInboxConversation(_ conversationId: String) async {
+        guard canOperateCrmInbox, let cleanId = CrmContract.normalizeUuid(conversationId) else {
+            return
+        }
+        if crmInboxSelectedConversationId?.caseInsensitiveCompare(cleanId) != .orderedSame {
+            crmInboxActiveThread = nil
+        }
+        crmInboxThreadFetchGeneration &+= 1
+        crmInboxSelectedConversationId = cleanId
+        crmInboxThreadError = nil
+        crmInboxThreadMutationError = nil
+        crmInboxLastSendErrorCode = nil
+        crmInboxProtectedOwnerBanner = nil
+        await loadCrmInboxThread(conversationId: cleanId, silent: false)
+    }
+
+    public func closeCrmInboxThread() {
+        stopCrmInboxThreadPolling()
+        crmInboxThreadFetchGeneration &+= 1
+        crmInboxSelectedConversationId = nil
+        crmInboxActiveThread = nil
+        crmInboxThreadLoading = false
+        crmInboxThreadError = nil
+        crmInboxThreadMutationError = nil
+        crmInboxLastSendErrorCode = nil
+        crmInboxProtectedOwnerBanner = nil
+    }
+
+    public func loadCrmInboxThread(conversationId: String, silent: Bool = false) async {
+        guard canOperateCrmInbox,
+              let cleanId = CrmContract.normalizeUuid(conversationId),
+              let token = captureSessionToken() else {
+            return
+        }
+        let expectedGen = crmInboxThreadFetchGeneration
+        if !silent {
+            crmInboxThreadLoading = true
+            crmInboxThreadError = nil
+        }
+        let res = await crmInboxService.fetchConversationThread(conversationId: cleanId, limit: 60)
+        guard !Task.isCancelled,
+              isSessionValid(token),
+              crmInboxThreadFetchGeneration == expectedGen,
+              crmInboxSelectedConversationId?.caseInsensitiveCompare(cleanId) == .orderedSame else {
+            return
+        }
+        if !silent {
+            crmInboxThreadLoading = false
+        }
+
+        switch res {
+        case .success(let thread, _):
+            crmInboxActiveThread = thread
+            crmInboxThreadError = nil
+            // Keep unread badge cleared in local list summary once opened
+            if let idx = crmInboxConversations.firstIndex(where: { $0.conversationId.caseInsensitiveCompare(cleanId) == .orderedSame }),
+               let updatedSummary = thread.conversation {
+                crmInboxConversations[idx] = updatedSummary
+            }
+        case .failure(let message, let httpStatus, let errorCode, _):
+            guard !res.isCancelledRequest else { return }
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return
+            }
+            if httpStatus == 401 {
+                expireSessionAndReturnToLogin()
+                return
+            }
+            if !silent {
+                crmInboxThreadError = message
+            }
+        }
+    }
+
+    public func loadCrmLeadEmbeddedThread(careCycleId: String, limit: Int = 15) async {
+        guard canOperateCrmInbox,
+              let cleanCycleId = CrmContract.normalizeUuid(careCycleId),
+              let token = captureSessionToken() else {
+            return
+        }
+        if crmLeadEmbeddedThreadCycleId?.caseInsensitiveCompare(cleanCycleId) != .orderedSame {
+            crmLeadEmbeddedThread = nil
+        }
+        crmLeadEmbeddedThreadCycleId = cleanCycleId
+        crmLeadEmbeddedThreadLoading = true
+        crmLeadEmbeddedThreadError = nil
+
+        let res = await crmInboxService.fetchLeadEmbeddedThread(careCycleId: cleanCycleId, limit: limit)
+        guard !Task.isCancelled,
+              isSessionValid(token),
+              crmLeadEmbeddedThreadCycleId?.caseInsensitiveCompare(cleanCycleId) == .orderedSame else {
+            return
+        }
+        crmLeadEmbeddedThreadLoading = false
+
+        switch res {
+        case .success(let thread, _):
+            crmLeadEmbeddedThread = thread
+            crmLeadEmbeddedThreadError = nil
+        case .failure(let message, let httpStatus, let errorCode, _):
+            guard !res.isCancelledRequest else { return }
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return
+            }
+            if httpStatus == 401 {
+                expireSessionAndReturnToLogin()
+                return
+            }
+            crmLeadEmbeddedThreadError = message
+        }
+    }
+
+    public func loadCrmInboxQuickRepliesIfNeeded(force: Bool = false) async {
+        guard canOperateCrmInbox, let token = captureSessionToken() else { return }
+        if crmInboxQuickRepliesLoaded && !force { return }
+        guard !crmInboxQuickRepliesLoading else { return }
+
+        crmInboxQuickRepliesLoading = true
+        let res = await crmInboxService.fetchQuickReplies()
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        crmInboxQuickRepliesLoading = false
+
+        switch res {
+        case .success(let snippets, _):
+            crmInboxQuickReplies = snippets
+            crmInboxQuickRepliesLoaded = true
+        case .failure(_, let httpStatus, let errorCode, _):
+            _ = handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode)
+        }
+    }
+
+    @discardableResult
+    public func sendCrmInboxMessage(conversationId: String, bodyText: String) async -> Bool {
+        guard canOperateCrmInbox,
+              !crmInboxSendingMessage,
+              let cleanId = CrmContract.normalizeUuid(conversationId),
+              let token = captureSessionToken() else {
+            return false
+        }
+        let sanitizedText = CrmInboxContract.sanitizeMessageBody(bodyText)
+        guard !sanitizedText.isEmpty else {
+            crmInboxThreadMutationError = "Vui lòng nhập nội dung tin nhắn."
+            return false
+        }
+        if let active = crmInboxActiveThread,
+           active.conversation?.conversationId.caseInsensitiveCompare(cleanId) == .orderedSame,
+           !active.isSec03Satisfied {
+            crmInboxThreadMutationError = crmAccess.canManageCrm
+                ? CrmInboxLabels.sec03HelperText
+                : "Vui lòng nhận phụ trách hội thoại trước khi gửi tin nhắn."
+            return false
+        }
+
+        let intent = "inbox_send_msg|\(cleanId)"
+        let idemKey = resolveCrmInboxIdempotencyKey(intent: intent, fingerprint: sanitizedText)
+
+        crmInboxSendingMessage = true
+        crmInboxThreadMutationError = nil
+        crmInboxLastSendErrorCode = nil
+        defer {
+            if isSessionValid(token) {
+                crmInboxSendingMessage = false
+            }
+        }
+
+        let res = await crmInboxService.sendMessage(
+            conversationId: cleanId,
+            bodyText: sanitizedText,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+
+        switch res {
+        case .success(let result, _):
+            clearCrmInboxIdempotencyKey(intent: intent)
+            crmInboxThreadMutationError = nil
+            crmInboxLastSendErrorCode = nil
+            if let sentMsg = result.message,
+               let active = crmInboxActiveThread,
+               active.conversation?.conversationId.caseInsensitiveCompare(cleanId) == .orderedSame {
+                var nextMessages = active.messages
+                if let existingIdx = nextMessages.firstIndex(where: { $0.messageId == sentMsg.messageId }) {
+                    nextMessages[existingIdx] = sentMsg
+                } else {
+                    nextMessages.append(sentMsg)
+                }
+                crmInboxActiveThread = CrmInboxThreadDetail(
+                    conversation: active.conversation,
+                    messages: nextMessages,
+                    contact: active.contact,
+                    linkedWorkerProfile: active.linkedWorkerProfile,
+                    cycle: active.cycle,
+                    freeWindowOpen: active.freeWindowOpen,
+                    freeWindowExpiresAt: active.freeWindowExpiresAt,
+                    apiWindowOpen: active.apiWindowOpen,
+                    apiWindowExpiresAt: active.apiWindowExpiresAt,
+                    humanActive: true,
+                    humanActiveUntil: active.humanActiveUntil,
+                    slaBreached: false,
+                    phoneMasked: active.phoneMasked
+                )
+            }
+            await loadCrmInboxThread(conversationId: cleanId, silent: true)
+            await loadCrmInboxConversations(reset: true, silent: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return false
+            }
+            let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if codeUpper == "IDEMPOTENCY_CONFLICT" {
+                clearCrmInboxIdempotencyKey(intent: intent)
+            }
+            crmInboxLastSendErrorCode = codeUpper.isEmpty ? nil : codeUpper
+            crmInboxThreadMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func assignCrmInboxConversation(
+        conversationId: String,
+        action: CrmInboxAssignAction,
+        targetAppUserId: String? = nil
+    ) async -> Bool {
+        guard canOperateCrmInbox,
+              crmAccess.canManageCrm,
+              !crmInboxThreadMutating,
+              let cleanId = CrmContract.normalizeUuid(conversationId),
+              let token = captureSessionToken() else {
+            return false
+        }
+        let cleanTarget = targetAppUserId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let intent = "inbox_assign|\(cleanId)"
+        let fingerprint = "\(action.rawValue)|\(cleanTarget.lowercased())"
+        let idemKey = resolveCrmInboxIdempotencyKey(intent: intent, fingerprint: fingerprint)
+
+        crmInboxThreadMutating = true
+        crmInboxThreadMutationError = nil
+        defer {
+            if isSessionValid(token) {
+                crmInboxThreadMutating = false
+            }
+        }
+
+        let res = await crmInboxService.assignConversation(
+            conversationId: cleanId,
+            action: action,
+            targetAppUserId: cleanTarget.isEmpty ? nil : cleanTarget,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+
+        switch res {
+        case .success:
+            clearCrmInboxIdempotencyKey(intent: intent)
+            crmInboxThreadMutationError = nil
+            let toast: String = {
+                switch action {
+                case .claim: return "Đã nhận tư vấn hội thoại."
+                case .assign: return "Đã giao hội thoại cho nhân sự."
+                case .reassign: return "Đã chuyển người phụ trách hội thoại."
+                }
+            }()
+            showBanner(toast)
+            if crmInboxSelectedConversationId?.caseInsensitiveCompare(cleanId) == .orderedSame {
+                await loadCrmInboxThread(conversationId: cleanId, silent: false)
+            }
+            await loadCrmInboxConversations(reset: true, silent: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return false
+            }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" {
+                clearCrmInboxIdempotencyKey(intent: intent)
+            }
+            crmInboxThreadMutationError = message
+            return false
+        }
+    }
+
+    @discardableResult
+    public func claimNextCrmInboxConversation() async -> String? {
+        guard canOperateCrmInbox,
+              crmAccess.canManageCrm,
+              !crmInboxThreadMutating,
+              let token = captureSessionToken() else {
+            return nil
+        }
+        let intent = "inbox_claim_next"
+        let idemKey = resolveCrmInboxIdempotencyKey(intent: intent, fingerprint: "CLAIM")
+
+        crmInboxThreadMutating = true
+        crmInboxError = nil
+        defer {
+            if isSessionValid(token) {
+                crmInboxThreadMutating = false
+            }
+        }
+
+        let res = await crmInboxService.claimNextConversation(idempotencyKey: idemKey)
+        guard !Task.isCancelled, isSessionValid(token) else { return nil }
+
+        switch res {
+        case .success(let result, _):
+            clearCrmInboxIdempotencyKey(intent: intent)
+            await loadCrmInboxConversations(reset: true, silent: true)
+            if result.claimed, let convId = result.conversationId, let cleanId = CrmContract.normalizeUuid(convId) {
+                showBanner("Đã nhận hội thoại tiếp theo.")
+                await selectCrmInboxConversation(cleanId)
+                return cleanId
+            } else {
+                showBanner("Hiện không còn hội thoại nào đang chờ nhận.")
+                return nil
+            }
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return nil
+            }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" {
+                clearCrmInboxIdempotencyKey(intent: intent)
+            }
+            showBanner(message, isError: true)
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func attachPhoneToCrmInboxConversation(
+        conversationId: String,
+        phone: String,
+        isSharedPhone: Bool = false
+    ) async -> CrmInboxAttachPhoneResult? {
+        guard canOperateCrmInbox,
+              !crmInboxThreadMutating,
+              let cleanId = CrmContract.normalizeUuid(conversationId),
+              let token = captureSessionToken() else {
+            return nil
+        }
+        guard !phone.contains("*"), let cleanPhone = CrmContract.normalizePhone(phone) else {
+            crmInboxThreadMutationError = "Số điện thoại chưa hợp lệ (cần 10–11 chữ số bắt đầu bằng 0)."
+            return nil
+        }
+        let intent = "inbox_attach_phone|\(cleanId)"
+        let fingerprint = "\(cleanPhone)|\(isSharedPhone)"
+        let idemKey = resolveCrmInboxIdempotencyKey(intent: intent, fingerprint: fingerprint)
+
+        crmInboxThreadMutating = true
+        crmInboxThreadMutationError = nil
+        defer {
+            if isSessionValid(token) {
+                crmInboxThreadMutating = false
+            }
+        }
+
+        let res = await crmInboxService.attachPhone(
+            conversationId: cleanId,
+            phone: cleanPhone,
+            isSharedPhone: isSharedPhone,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return nil }
+
+        switch res {
+        case .success(let result, _):
+            clearCrmInboxIdempotencyKey(intent: intent)
+            crmInboxThreadMutationError = nil
+            if result.reassignedToProtectedOwner {
+                crmInboxProtectedOwnerBanner = CrmInboxLabels.protectedOwnerReassignedBanner
+                showBanner(CrmInboxLabels.protectedOwnerReassignedBanner)
+            } else {
+                crmInboxProtectedOwnerBanner = nil
+                showBanner("Đã gắn số điện thoại \(result.phoneNormalized) vào hội thoại.")
+            }
+            if crmInboxSelectedConversationId?.caseInsensitiveCompare(cleanId) == .orderedSame {
+                await loadCrmInboxThread(conversationId: cleanId, silent: true)
+            }
+            await loadCrmInboxConversations(reset: true, silent: true)
+            return result
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return nil
+            }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" {
+                clearCrmInboxIdempotencyKey(intent: intent)
+            }
+            crmInboxThreadMutationError = message
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func sendCrmInboxZnsInvite(
+        careCycleId: String,
+        contactId: String,
+        channelAccountId: String?,
+        phone: String
+    ) async -> Bool {
+        guard canOperateCrmInbox,
+              !crmInboxThreadMutating,
+              let token = captureSessionToken() else {
+            return false
+        }
+        let cleanChannel = channelAccountId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanPhone = CrmContract.normalizePhone(phone) ?? phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let intent = "inbox_zns_invite|\(careCycleId.lowercased())"
+        let fingerprint = "\(contactId.lowercased())|\(cleanChannel.lowercased())|\(cleanPhone)"
+        let idemKey = resolveCrmInboxIdempotencyKey(intent: intent, fingerprint: fingerprint)
+
+        crmInboxThreadMutating = true
+        crmInboxThreadMutationError = nil
+        defer {
+            if isSessionValid(token) {
+                crmInboxThreadMutating = false
+            }
+        }
+
+        let res = await crmInboxService.sendZnsInvite(
+            careCycleId: careCycleId,
+            contactId: contactId,
+            channelAccountId: cleanChannel.isEmpty ? nil : cleanChannel,
+            phone: phone,
+            idempotencyKey: idemKey
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+
+        switch res {
+        case .success(let result, _):
+            clearCrmInboxIdempotencyKey(intent: intent)
+            crmInboxThreadMutationError = nil
+            crmInboxLastSendErrorCode = nil
+            showBanner("Đã gửi lời mời ZNS thành công.")
+            if let convId = result.conversationId ?? crmInboxSelectedConversationId,
+               let cleanConvId = CrmContract.normalizeUuid(convId),
+               crmInboxSelectedConversationId?.caseInsensitiveCompare(cleanConvId) == .orderedSame {
+                await loadCrmInboxThread(conversationId: cleanConvId, silent: true)
+            }
+            if crmLeadEmbeddedThreadCycleId?.caseInsensitiveCompare(careCycleId) == .orderedSame {
+                await loadCrmLeadEmbeddedThread(careCycleId: careCycleId)
+            }
+            await loadCrmInboxConversations(reset: true, silent: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return false
+            }
+            if (errorCode ?? "").uppercased() == "IDEMPOTENCY_CONFLICT" {
+                clearCrmInboxIdempotencyKey(intent: intent)
+            }
+            crmInboxThreadMutationError = message
+            return false
+        }
+    }
+
+    // MARK: Lifecycle-Safe Foreground Polling (`6s` List / `4.5s` Active Thread — 0 Background Battery Drain)
+
+    public func startCrmInboxListPolling(isSceneActive: Bool = true) {
+        stopCrmInboxListPolling()
+        guard isSceneActive, canOperateCrmInbox else { return }
+        let interval = max(20_000_000, crmInboxListPollIntervalNanoseconds)
+        crmInboxListPollingTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: interval)
+                guard !Task.isCancelled, let self, self.canOperateCrmInbox else { break }
+                await self.loadCrmInboxConversations(reset: true, silent: true)
+            }
+        }
+    }
+
+    public func stopCrmInboxListPolling() {
+        crmInboxListPollingTask?.cancel()
+        crmInboxListPollingTask = nil
+    }
+
+    public func startCrmInboxThreadPolling(conversationId: String, isSceneActive: Bool = true) {
+        stopCrmInboxThreadPolling()
+        guard isSceneActive,
+              canOperateCrmInbox,
+              let cleanId = CrmContract.normalizeUuid(conversationId),
+              crmInboxSelectedConversationId?.caseInsensitiveCompare(cleanId) == .orderedSame else {
+            return
+        }
+        let interval = max(20_000_000, crmInboxThreadPollIntervalNanoseconds)
+        crmInboxThreadPollingTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: interval)
+                guard !Task.isCancelled,
+                      let self,
+                      self.canOperateCrmInbox,
+                      self.crmInboxSelectedConversationId?.caseInsensitiveCompare(cleanId) == .orderedSame else {
+                    break
+                }
+                await self.loadCrmInboxThread(conversationId: cleanId, silent: true)
+            }
+        }
+    }
+
+    public func stopCrmInboxThreadPolling() {
+        crmInboxThreadPollingTask?.cancel()
+        crmInboxThreadPollingTask = nil
     }
 }

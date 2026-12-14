@@ -571,6 +571,7 @@ public enum CrmNotificationKind: String, CaseIterable, Identifiable, Equatable, 
 public enum CrmNotificationDeepLinkTarget: Equatable, Hashable, Sendable {
     case handoffInbox(projectId: String?)
     case leadDetail(careCycleId: String)
+    case inbox(conversationId: String?)
     case dispute(disputeId: String?)
     case appointment(careCycleId: String?, appointmentId: String?)
     case crmHome
@@ -4142,6 +4143,8 @@ public struct CrmValidationFailure: Error, Equatable, Hashable, Sendable {
 }
 
 public enum CrmContract {
+    public static let managementWebBridgePath = "/crm/management"
+
     // MARK: Validators
 
     /// Validates an RFC 4122 UUID string and returns its lowercased canonical form.
@@ -4961,6 +4964,22 @@ public enum CrmContract {
                 careCycleId: normalizeUuid(queryMap["care_cycle_id"] ?? careCycleId),
                 appointmentId: resolvedApptId
             )
+        }
+
+        // `/crm/inbox`, `/crm/inbox/<uuid>`, or `?conversation_id=<uuid>`
+        if cleanPath == "/crm/inbox" || cleanPath.hasPrefix("/crm/inbox/") || tabParam == "inbox" {
+            var convId = normalizeUuid(queryMap["conversation_id"] ?? queryMap["conversationid"])
+            if convId == nil, cleanPath.hasPrefix("/crm/inbox/") {
+                let suffix = String(cleanPath.dropFirst("/crm/inbox/".count))
+                    .split(separator: "/")
+                    .first
+                    .map(String.init)
+                convId = normalizeUuid(suffix)
+            }
+            return .inbox(conversationId: convId)
+        }
+        if let convFromQuery = normalizeUuid(queryMap["conversation_id"]) {
+            return .inbox(conversationId: convFromQuery)
         }
 
         // `/crm/leads/<uuid>` or `?care_cycle_id=<uuid>`
