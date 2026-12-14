@@ -16174,7 +16174,7 @@ final class HRPBTests: XCTestCase {
         )
         XCTAssertEqual(agentTabs.first?.count(from: counts), 3)
 
-        let forbiddenAgentSubstrings = [
+        let forbiddenGlobalInboxSubstrings = [
             "CLAIMABLE_QUEUE",
             "Kho chờ",
             "Kho chờ tự nhận",
@@ -16182,11 +16182,10 @@ final class HRPBTests: XCTestCase {
             "Tự nhận việc",
             "Nhận chăm sóc",
             "Kho Lead chung",
-            "Đang phụ trách",
             "Convert"
         ]
         for label in agentTabs.map(\.labelVi) + CrmInboxLabels.allUserFacingLabels {
-            for forbidden in forbiddenAgentSubstrings {
+            for forbidden in forbiddenGlobalInboxSubstrings {
                 XCTAssertFalse(
                     label.localizedCaseInsensitiveContains(forbidden),
                     "Inbox label '\(label)' MUST NOT contain forbidden string '\(forbidden)'"
@@ -16194,8 +16193,14 @@ final class HRPBTests: XCTestCase {
             }
         }
 
-        // 2. CRM_MANAGER (`canManageCrm: true`) -> STRICTLY 4 TABS with exact Vietnamese labels
+        // 2. CRM_MANAGER (`canManageCrm: true`) -> STRICTLY 4 TABS with exact Vietnamese labels (HUMAN_ACTIVE MUST be "Đang tư vấn", NEVER "Đang phụ trách")
         let managerTabs = CrmInboxContract.getInboxTabsForRole(canManageCrm: true)
+        for tabLabel in (agentTabs + managerTabs).map(\.labelVi) {
+            XCTAssertFalse(
+                tabLabel.localizedCaseInsensitiveContains("Đang phụ trách"),
+                "Inbox bucket tab '\(tabLabel)' MUST NEVER use 'Đang phụ trách'"
+            )
+        }
         XCTAssertEqual(managerTabs.map(\.bucket), [.needsAssignment, .botActive, .humanActive, .capturedOrConverted])
         XCTAssertEqual(
             managerTabs.map(\.labelVi),
