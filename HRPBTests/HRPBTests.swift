@@ -17351,12 +17351,12 @@ final class HRPBTests: XCTestCase {
 
         // 1. Contract deep-link parser preserves `careCycleId` & `contactId` on `.inbox(...)`
         let parsedTarget = CrmContract.parseNotificationDeepLink(
-            linkUrl: "/crm/inbox?care_cycle_id=\(cycleWithConv)&contact_id=\(contactWithConv)",
+            path: "/crm/inbox?care_cycle_id=\(cycleWithConv)&contact_id=\(contactWithConv)",
             careCycleId: nil
         )
         XCTAssertEqual(
             parsedTarget,
-            .inbox(conversationId: nil, careCycleId: cycleWithConv, contactId: contactWithConv)
+            CrmNotificationDeepLinkTarget.inbox(conversationId: nil, careCycleId: cycleWithConv, contactId: contactWithConv)
         )
 
         MockURLProtocol.resetRecordedUrls()
