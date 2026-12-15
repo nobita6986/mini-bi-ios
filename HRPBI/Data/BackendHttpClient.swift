@@ -575,6 +575,11 @@ public final class BackendHttpClient: @unchecked Sendable {
         return await executeRequest(req, session: apiSession, saveCookies: true)
     }
 
+    /// Sends a pre-built `URLRequest` (e.g. best-effort `DELETE /api/push/devices` snapshotted before host switch / 401 cookie clear).
+    public func sendPreparedRequest(_ request: URLRequest, saveCookies: Bool = false) async -> BackendHttpResponse {
+        await executeRequest(request, session: apiSession, saveCookies: saveCookies)
+    }
+
     private static let binaryPreviewCache = NSCache<NSString, NSData>()
 
     public func fetchBinaryData(path: String, useCache: Bool = true) async -> BackendHttpResponse {

@@ -151,6 +151,7 @@ public enum CrmAssignmentOrigin: String, CaseIterable, Identifiable, Equatable, 
     case selfClaim = "SELF_CLAIM"
     case priorityOffboardingRecruiter = "PRIORITY_OFFBOARDING_RECRUITER"
     case priorityWebProjectPm = "PRIORITY_WEB_PROJECT_PM"
+    case priorityOffboardingVendorPm = "PRIORITY_OFFBOARDING_VENDOR_PM"
     case weightedAutoDispatch = "WEIGHTED_AUTO_DISPATCH"
     case manualCreate = "MANUAL_CREATE"
     case inboxAssign = "INBOX_ASSIGN"
@@ -830,6 +831,8 @@ public enum CrmLabels {
             return "Ưu tiên người tuyển cũ"
         case .priorityWebProjectPm:
             return "Ưu tiên Quản lý dự án"
+        case .priorityOffboardingVendorPm:
+            return "Ưu tiên QLDA (NLĐ Vendor nghỉ)"
         case .weightedAutoDispatch:
             return "Phân bổ tự động"
         case .manualCreate:

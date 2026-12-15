@@ -97,6 +97,7 @@ public final class TaskReminderManager: ObservableObject {
     public static let defaultTitle = "Nhắc việc"
     public static let maxTitleLength = 120
     public static let notificationIdentifierPrefix = "hrp_task_reminder_"
+    public static var notificationCategories: Set<UNNotificationCategory> { [] }
 
     private let userDefaults: UserDefaults
     private let storageKey: String
@@ -439,21 +440,15 @@ public final class TaskReminderManager: ObservableObject {
         center.removeDeliveredNotifications(withIdentifiers: [requestId])
     }
 
+    /// Tracks unread HRPartner Bulletin count and cleans up delivered/pending bulletin notifications when `0`.
+    /// Note: OS App Icon Badge is exclusively driven by `PushNotificationManager` (single source of truth for CRM APNs badge).
     public func syncAppIconBadgeCount(_ unreadCount: Int) {
         let safeCount = max(0, unreadCount)
         lastSyncedAppBadgeCount = safeCount
         guard scheduleSystemNotifications else { return }
 
-        let center = UNUserNotificationCenter.current()
-        if #available(iOS 16.0, *) {
-            center.setBadgeCount(safeCount, withCompletionHandler: nil)
-        } else {
-            DispatchQueue.main.async {
-                UIApplication.shared.applicationIconBadgeNumber = safeCount
-            }
-        }
-
         if safeCount == 0 {
+            let center = UNUserNotificationCenter.current()
             center.getDeliveredNotifications { delivered in
                 let bulletinIds = delivered
                     .map(\.request.identifier)
@@ -479,7 +474,7 @@ public final class TaskReminderManager: ObservableObject {
         delaySeconds: TimeInterval = 1.0
     ) {
         guard scheduleSystemNotifications else { return }
-        let safeBadge = max(1, unreadCount)
+        _ = unreadCount
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             guard granted else { return }
@@ -491,7 +486,6 @@ public final class TaskReminderManager: ObservableObject {
             content.subtitle = bulletin.title
             content.body = bulletin.summary
             content.sound = .default
-            content.badge = NSNumber(value: safeBadge)
             content.userInfo = [
                 "bulletin_id": bulletin.id,
                 "type": "HR_BULLETIN"
@@ -517,12 +511,7 @@ public final class TaskReminderNotificationDelegate: NSObject, UNUserNotificatio
         UNUserNotificationCenter.current().delegate = self
     }
 
-    public func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-        let userInfo = notification.request.content.userInfo
+    public func handleWillPresent(userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
         if let reminderId = userInfo["reminder_id"] as? String {
             let soundId = userInfo["sound_id"] as? String
             Task { @MainActor in
@@ -532,15 +521,10 @@ public final class TaskReminderNotificationDelegate: NSObject, UNUserNotificatio
                 }
             }
         }
-        completionHandler([.banner, .list, .sound, .badge])
+        return [.banner, .list, .sound, .badge]
     }
 
-    public func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
-        let userInfo = response.notification.request.content.userInfo
+    public func handleDidReceive(userInfo: [AnyHashable: Any]) {
         if let reminderId = userInfo["reminder_id"] as? String {
             Task { @MainActor in
                 _ = TaskReminderManager.shared.onNotificationTriggered(id: reminderId)
@@ -551,6 +535,22 @@ public final class TaskReminderNotificationDelegate: NSObject, UNUserNotificatio
                 self.onOpenBulletinNotification?(bulletinId)
             }
         }
+    }
+
+    public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler(handleWillPresent(userInfo: notification.request.content.userInfo))
+    }
+
+    public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        handleDidReceive(userInfo: response.notification.request.content.userInfo)
         completionHandler()
     }
 }
