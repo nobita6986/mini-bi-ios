@@ -2221,6 +2221,21 @@ public enum CrmInboxContract {
             replayed: data.optBool("replayed", "idempotent_replay", defaultValue: statusCode == 200)
         )
     }
+    public static func parseMarkReadResult(
+        _ root: [String: Any],
+        fallbackConversationId: String,
+        fallbackReadThroughAt: String
+    ) -> CrmInboxMarkReadResult {
+        let data = unwrapData(root)
+        let unread = data.optNullableInt("total_unread_count", "unread_count")
+            ?? root.optNullableInt("total_unread_count", "unread_count")
+        let syncedIso = data.optNullableString("read_through_at") ?? fallbackReadThroughAt
+        return CrmInboxMarkReadResult(
+            conversationId: data.optString("conversation_id", defaultValue: fallbackConversationId),
+            readThroughAt: syncedIso,
+            unreadCount: unread
+        )
+    }
 }
 
 // MARK: - 5. CrmInboxService (HTTP Client Wrapper)
@@ -2544,16 +2559,11 @@ public final class CrmInboxService: @unchecked Sendable {
             )
             let checked: (root: [String: Any]?, failure: MiniBiApiResult<CrmInboxMarkReadResult>?) = checkOkEnvelope(response)
             if let failure = checked.failure { return failure }
-            let root = checked.root ?? [:]
-            let data = CrmInboxContract.unwrapData(root)
-            let unread = data.optNullableInt("total_unread_count", "unread_count")
-                ?? root.optNullableInt("total_unread_count", "unread_count")
-            let syncedIso = data.optNullableString("read_through_at") ?? cleanIso
             return .success(
-                CrmInboxMarkReadResult(
-                    conversationId: data.optString("conversation_id", defaultValue: cleanId),
-                    readThroughAt: syncedIso,
-                    unreadCount: unread
+                CrmInboxContract.parseMarkReadResult(
+                    checked.root ?? [:],
+                    fallbackConversationId: cleanId,
+                    fallbackReadThroughAt: cleanIso
                 ),
                 statusCode: response.statusCode
             )
