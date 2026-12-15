@@ -571,6 +571,7 @@ public enum CrmNotificationKind: String, CaseIterable, Identifiable, Equatable, 
 public enum CrmNotificationDeepLinkTarget: Equatable, Hashable, Sendable {
     case handoffInbox(projectId: String?)
     case leadDetail(careCycleId: String)
+    case inbox(conversationId: String?, careCycleId: String? = nil, contactId: String? = nil)
     case dispute(disputeId: String?)
     case appointment(careCycleId: String?, appointmentId: String?)
     case crmHome
@@ -697,6 +698,7 @@ public enum CrmLabels {
     public static let dncBadgeLabel = "Chặn liên hệ"
     public static let reappliedAfterDncLabel = "Ứng viên đăng ký lại sau khi chặn liên hệ"
     public static let newInboundTouchLabel = "Có tương tác mới"
+    public static let newInboundTouchWebOaBadgeLabel = "Web/OA mới tương tác"
     public static let stopCareProposedBadgeLabel = "Chờ duyệt ngừng chăm sóc"
     public static let stopCareArchivedBadgeLabel = "Đã ngừng chăm sóc"
     public static let adsLockedBadgeLabel = "Khóa chỉnh sửa nguồn quảng cáo"
@@ -4142,6 +4144,8 @@ public struct CrmValidationFailure: Error, Equatable, Hashable, Sendable {
 }
 
 public enum CrmContract {
+    public static let managementWebBridgePath = "/crm/management"
+
     // MARK: Validators
 
     /// Validates an RFC 4122 UUID string and returns its lowercased canonical form.
@@ -4960,6 +4964,32 @@ public enum CrmContract {
             return .appointment(
                 careCycleId: normalizeUuid(queryMap["care_cycle_id"] ?? careCycleId),
                 appointmentId: resolvedApptId
+            )
+        }
+
+        // `/crm/inbox`, `/crm/inbox/<uuid>`, `?conversation_id=<uuid>`, or `/crm/inbox?care_cycle_id=<uuid>&contact_id=<uuid>`
+        if cleanPath == "/crm/inbox" || cleanPath.hasPrefix("/crm/inbox/") || tabParam == "inbox" {
+            var convId = normalizeUuid(queryMap["conversation_id"] ?? queryMap["conversationid"])
+            if convId == nil, cleanPath.hasPrefix("/crm/inbox/") {
+                let suffix = String(cleanPath.dropFirst("/crm/inbox/".count))
+                    .split(separator: "/")
+                    .first
+                    .map(String.init)
+                convId = normalizeUuid(suffix)
+            }
+            let cycleFromInbox = normalizeUuid(queryMap["care_cycle_id"] ?? queryMap["carecycleid"] ?? careCycleId)
+            let contactFromInbox = normalizeUuid(queryMap["contact_id"] ?? queryMap["contactid"])
+            return .inbox(
+                conversationId: convId,
+                careCycleId: cycleFromInbox,
+                contactId: contactFromInbox
+            )
+        }
+        if let convFromQuery = normalizeUuid(queryMap["conversation_id"]) {
+            return .inbox(
+                conversationId: convFromQuery,
+                careCycleId: normalizeUuid(queryMap["care_cycle_id"] ?? careCycleId),
+                contactId: normalizeUuid(queryMap["contact_id"])
             )
         }
 

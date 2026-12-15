@@ -759,15 +759,21 @@ public struct HomeScreen: View {
             if !card.inboxItems.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(Array(card.inboxItems.prefix(2))) { inbox in
+                        let effectiveUnread = viewModel.effectiveCrmInboxUnreadCount(
+                            conversationId: inbox.conversationId,
+                            serverUnreadCount: inbox.unreadCount,
+                            serverTimestamps: [inbox.lastMessageAt, inbox.waitingAgentReplySince]
+                        )
                         homeHairlineActionRow(
                             title: inbox.displayTitle,
                             subtitle: inbox.lastMessagePreview ?? "Hội thoại đang chờ phản hồi",
-                            pillText: inbox.slaBreached ? "Quá SLA" : (inbox.unreadCount > 0 ? "\(inbox.unreadCount) mới" : nil),
+                            pillText: inbox.slaBreached ? "Quá SLA" : (effectiveUnread > 0 ? "\(effectiveUnread) mới" : nil),
                             pillColor: inbox.slaBreached ? SemanticColors.dangerText : theme.primary,
-                            pillBg: inbox.slaBreached ? SemanticColors.dangerBg : SemanticColors.chipSelectedBg
+                            pillBg: inbox.slaBreached ? SemanticColors.dangerBg : SemanticColors.chipSelectedBg,
+                            trailingActionText: "Trả lời",
+                            trailingActionColor: theme.primary
                         ) {
-                            viewModel.crmSelectedSubTab = .inbox
-                            viewModel.navigateTo(.crm)
+                            viewModel.openNativeCrmInbox(conversationId: inbox.conversationId)
                         }
                     }
                 }
@@ -932,10 +938,14 @@ public struct HomeScreen: View {
                             subtitle: inbox.slaBreached ? "Đã vượt thời gian phản hồi" : "Hội thoại chờ phân công",
                             pillText: inbox.slaBreached ? "Quá SLA" : nil,
                             pillColor: SemanticColors.dangerText,
-                            pillBg: SemanticColors.dangerBg
+                            pillBg: SemanticColors.dangerBg,
+                            trailingActionText: "Phân công",
+                            trailingActionColor: theme.primary
                         ) {
-                            viewModel.crmSelectedSubTab = .inbox
-                            viewModel.navigateTo(.crm)
+                            viewModel.openNativeCrmInbox(
+                                conversationId: inbox.conversationId,
+                                preferredBucket: .needsAssignment
+                            )
                         }
                     }
                 }

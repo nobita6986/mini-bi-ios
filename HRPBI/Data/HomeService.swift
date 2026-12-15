@@ -4900,7 +4900,7 @@ public final class HomeQuickLaunchStore: @unchecked Sendable {
             path: "/crm/inbox",
             defaultOrder: 3,
             sfSymbolName: "bubble.left.and.bubble.right.fill",
-            routeKind: .web(relativePath: "/crm/inbox")
+            routeKind: .native(.crm, subTab: "inbox")
         ),
         HomeQuickLaunchCatalogItem(
             entryId: "salary-advances",

@@ -18,7 +18,8 @@ public struct BackendHttpResponse: @unchecked Sendable {
 
     /// True when HTTP 404 indicates an unimplemented or disabled endpoint
     /// (including `text/html` 404 where `errorCode == nil`), distinct from domain 404s like
-    /// `CARE_CYCLE_NOT_FOUND`, `LOAN_TARGET_NOT_FOUND`, `DISPUTE_NOT_FOUND`, `PERSON_NOT_FOUND`, or `WORKER_PROFILE_NOT_FOUND`.
+    /// `CARE_CYCLE_NOT_FOUND`, `CONVERSATION_NOT_FOUND`, `CHANNEL_ACCOUNT_NOT_FOUND`, `CONTACT_NOT_FOUND`,
+    /// `LOAN_TARGET_NOT_FOUND`, `DISPUTE_NOT_FOUND`, `PERSON_NOT_FOUND`, or `WORKER_PROFILE_NOT_FOUND`.
     public var isNotFoundEndpoint: Bool {
         statusCode == 404 && (
             errorCode == nil
@@ -306,7 +307,27 @@ public final class BackendHttpClient: @unchecked Sendable {
         "SALARY_ADVANCE_EVIDENCE_CHECKSUM_INVALID": "Mã kiểm tra (checksum) của ảnh chứng từ không khớp. Vui lòng tải lại.",
         "SALARY_ADVANCE_EVIDENCE_CONTENT_INVALID": "Nội dung tệp chứng từ không hợp lệ hoặc bị hỏng.",
         "SALARY_ADVANCE_WORKER_PORTRAIT_MISSING": "Người lao động chưa có ảnh chân dung theo yêu cầu tạm ứng.",
-        "SALARY_ADVANCE_EXPORT_LIMIT_EXCEEDED": "Số lượng đơn tạm ứng vượt quá giới hạn xuất một lần. Vui lòng thu hẹp bộ lọc."
+        "SALARY_ADVANCE_EXPORT_LIMIT_EXCEEDED": "Số lượng đơn tạm ứng vượt quá giới hạn xuất một lần. Vui lòng thu hẹp bộ lọc.",
+        // CRM Mobile Đợt 2 — Omnichannel Inbox Zalo OA & Fanpage
+        "CRM_WINDOW_EXPIRED": "Đã hết cửa sổ chat tự do (7 ngày). Vui lòng gửi lời mời ZNS để mở lại hội thoại.",
+        "ZNS_TEMPLATE_NOT_CONFIGURED": "Kênh Zalo OA chưa cấu hình Mã mẫu ZNS mời tư vấn.",
+        "ZNS_PHONE_NOT_AVAILABLE": "Hồ sơ chưa có số điện thoại hợp lệ để gửi lời mời ZNS.",
+        "CRM_CONVERSATION_MESSAGE_IMMUTABLE": "Tin nhắn đã ghi nhận không thể chỉnh sửa hoặc xóa.",
+        "CHANNEL_ACCOUNT_NOT_FOUND": "Không tìm thấy kênh kết nối Zalo OA / Fanpage.",
+        "CONVERSATION_NOT_FOUND": "Không tìm thấy hội thoại.",
+        "CONTACT_NOT_FOUND": "Không tìm thấy thông tin liên hệ khách hàng.",
+        "CHANNEL_ACCOUNT_CONFLICT": "Kênh này đã tồn tại.",
+        "CONVERSATION_ALREADY_CLAIMED": "Hội thoại này vừa được nhân sự khác nhận xử lý.",
+        "CONVERSATION_ALREADY_ASSIGNED": "Hội thoại này đã được giao cho nhân sự khác.",
+        "CHANNEL_INACTIVE": "Kênh Zalo OA / Fanpage này đang bị tạm dừng.",
+        "ZALO_CS_SEND_FAILED": "Zalo OA từ chối tin nhắn. Vui lòng kiểm tra cửa sổ chat hoặc token.",
+        "ZALO_ZNS_SEND_FAILED": "Gửi thẻ ZNS qua Zalo OA thất bại. Vui lòng kiểm tra mẫu ZNS hoặc SĐT.",
+        "FACEBOOK_SEND_FAILED": "Facebook Messenger từ chối tin nhắn. Vui lòng kiểm tra cửa sổ chat hoặc Page Token.",
+        "CHANNEL_TRANSPORT_ERROR": "Không kết nối được tới máy chủ Zalo OA / Facebook.",
+        "CHANNEL_SEND_FAILED": "Gửi tin nhắn qua kênh thất bại. Vui lòng thử lại.",
+        "CHANNEL_TOKEN_MISSING": "Kênh chưa được cấu hình Access Token.",
+        "CRM_TOKEN_CRYPTO_NOT_CONFIGURED": "Máy chủ chưa cấu hình khóa mã hóa token kênh.",
+        "CRM_TOKEN_DECRYPT_FAILED": "Không giải mã được token kênh. Vui lòng liên hệ Quản trị viên."
     ]
 
     public init(
