@@ -43,9 +43,11 @@ public struct MainContainerView: View {
         .environment(\.colorScheme, .light)
         .dismissKeyboardOnTapOutside()
         .task {
+            viewModel.handleScenePhaseChanged(scenePhase == .active)
             await viewModel.bootstrapSession()
         }
         .onChange(of: scenePhase) { newPhase in
+            viewModel.handleScenePhaseChanged(newPhase == .active)
             if newPhase == .active {
                 Task { await viewModel.handleAppForegrounded() }
             }

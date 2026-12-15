@@ -186,7 +186,11 @@ public final class MiniBiViewModel: ObservableObject {
     public let homeService: HomeService
     public let crmService: CrmService
     public let crmInboxService: CrmInboxService
+    public let pushNotificationManager: PushNotificationManager
     private let draftStoreDefaults: UserDefaults
+    private var isAppSceneActive: Bool = true
+    private var crmInboxLastSyncedReadThroughByScopeConv: [String: TimeInterval] = [:]
+    public private(set) var lastPushUnregisterTask: Task<Bool, Never>? = nil
 
     // MARK: - Environment & Theme
     @Published public var environmentConfig: AppEnvironmentConfig = .current
@@ -219,7 +223,9 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var pendingLoginMode: String? = nil
 
     // MARK: - Navigation & Global Banner
-    @Published public var currentDestination: MiniBiNavDestination = .attendance
+    @Published public var currentDestination: MiniBiNavDestination = .attendance {
+        didSet { syncPushActiveConversationContext() }
+    }
     @Published public var selectedPartnerTab: PartnerPortalTab = .recruitment
     @Published public var selectedPartnerAccountSubSection: PartnerAccountSubSection? = nil
     @Published public var selectedPartnerPublicJobId: String? = nil
@@ -264,7 +270,9 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var crmAccessLoaded: Bool = false
     @Published public var isCrmUnavailable: Bool = false
     @Published public var crmCatalogs: CrmCatalogs? = nil
-    @Published public var crmSelectedSubTab: CrmHubSubTab = .profiles
+    @Published public var crmSelectedSubTab: CrmHubSubTab = .profiles {
+        didSet { syncPushActiveConversationContext() }
+    }
     @Published public var crmViewMode: CrmLeadsViewMode = .list
     @Published public var crmQuery: CrmLeadsQuery = CrmLeadsQuery()
     @Published public var crmLeads: [CrmCareCycleItem] = []
@@ -300,7 +308,9 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var crmInboxBucketCounts: CrmInboxBucketCounts = .zero
     @Published public var crmInboxLoading: Bool = false
     @Published public var crmInboxError: String? = nil
-    @Published public var crmInboxSelectedConversationId: String? = nil
+    @Published public var crmInboxSelectedConversationId: String? = nil {
+        didSet { syncPushActiveConversationContext() }
+    }
     @Published public var crmInboxActiveThread: CrmInboxThreadDetail? = nil
     @Published public var crmInboxThreadLoading: Bool = false
     @Published public var crmInboxThreadError: String? = nil
@@ -944,7 +954,8 @@ public final class MiniBiViewModel: ObservableObject {
         partnerFinanceService: PartnerFinanceService = .shared,
         homeService: HomeService? = nil,
         crmService: CrmService? = nil,
-        crmInboxService: CrmInboxService? = nil
+        crmInboxService: CrmInboxService? = nil,
+        pushNotificationManager: PushNotificationManager? = nil
     ) {
         self.repository = repository
         self.directEntryService = directEntryService
@@ -961,7 +972,21 @@ public final class MiniBiViewModel: ObservableObject {
         self.taskReminderManager = taskReminderManager
         self.homeService = homeService ?? HomeService(httpClient: repository.httpClient)
         self.crmService = crmService ?? CrmService(httpClient: repository.httpClient)
-        self.crmInboxService = crmInboxService ?? CrmInboxService(httpClient: repository.httpClient)
+        let resolvedCrmInboxService = crmInboxService ?? CrmInboxService(httpClient: repository.httpClient)
+        self.crmInboxService = resolvedCrmInboxService
+        if let pushNotificationManager {
+            self.pushNotificationManager = pushNotificationManager
+        } else if repository === MiniBiRepository.shared {
+            self.pushNotificationManager = .shared
+        } else {
+            self.pushNotificationManager = PushNotificationManager(
+                httpClient: repository.httpClient,
+                crmInboxService: resolvedCrmInboxService,
+                keychain: KeychainStore(serviceName: "com.aistudio.minibi.push.isolated.\(UUID().uuidString)"),
+                userDefaults: draftStoreDefaults,
+                systemBridge: NoopPushNotificationBridge()
+            )
+        }
         self.draftStoreDefaults = draftStoreDefaults
         self.crmInboxLocalReadStore = CrmInboxLocalReadStore(userDefaults: draftStoreDefaults)
         if let storedViewModeRaw = draftStoreDefaults.string(forKey: Self.crmViewModeDefaultsKey),
@@ -1024,6 +1049,36 @@ public final class MiniBiViewModel: ObservableObject {
             }
         }
 
+        self.pushNotificationManager.onOpenCrmConversation = { [weak self] target in
+            Task { @MainActor [weak self] in
+                self?.handleIncomingPushDeepLink(target)
+            }
+        }
+
+        self.pushNotificationManager.onForegroundActiveConversationPush = { [weak self] payload in
+            Task { @MainActor [weak self] in
+                await self?.handleForegroundActiveConversationPush(payload)
+            }
+        }
+
+        self.pushNotificationManager.onForegroundBackgroundConversationPush = { [weak self] payload in
+            Task { @MainActor [weak self] in
+                await self?.handleForegroundBackgroundConversationPush(payload)
+            }
+        }
+
+        self.pushNotificationManager.onSilentSyncReceived = { [weak self] payload in
+            Task { @MainActor [weak self] in
+                await self?.handleSilentPushSync(payload)
+            }
+        }
+
+        self.pushNotificationManager.onQuickReplySucceeded = { [weak self] convId, result, payload in
+            Task { @MainActor [weak self] in
+                await self?.handleQuickReplySucceeded(conversationId: convId, result: result, payload: payload)
+            }
+        }
+
         if !HrpBulletinContract.REMOTE_API_ENABLED {
             reloadBulletins()
         }
@@ -1031,9 +1086,25 @@ public final class MiniBiViewModel: ObservableObject {
 
     // MARK: - HRPartner Bulletin ("Thông báo" — Live /api/bulletins* + App Icon Badge Sync)
 
-    public func syncBulletinAppBadge() {
-        let targetBadge = (isAuthenticated && currentUser?.isPartner != true) ? unreadBulletinCount : 0
+    public var crmInboxEffectiveUnreadTotalCount: Int {
+        _ = crmInboxReadRevision
+        guard canOperateCrmInbox else { return 0 }
+        return crmInboxConversations.reduce(0) { $0 + effectiveCrmInboxUnreadCount(for: $1) }
+    }
+
+    public func syncAppIconBadge() {
+        let targetBadge: Int
+        if isAuthenticated, currentUser?.isPartner != true {
+            targetBadge = max(0, unreadBulletinCount) + max(0, crmInboxEffectiveUnreadTotalCount)
+        } else {
+            targetBadge = 0
+        }
         taskReminderManager.syncAppIconBadgeCount(targetBadge)
+        pushNotificationManager.syncBadgeCount(targetBadge)
+    }
+
+    public func syncBulletinAppBadge() {
+        syncAppIconBadge()
     }
 
     private func loadPersistedReadBulletinIds() -> Set<String> {
@@ -1428,6 +1499,7 @@ public final class MiniBiViewModel: ObservableObject {
         bulletinItems = HrpBulletinContract.REMOTE_API_ENABLED ? [] : HrpBulletinItem.defaultMockupItems
         bulletinUnreadTotal = HrpBulletinContract.REMOTE_API_ENABLED ? 0 : bulletinItems.filter { !$0.isRead }.count
         taskReminderManager.syncAppIconBadgeCount(0)
+        pushNotificationManager.syncBadgeCount(0)
     }
 
     // MARK: - Local Task Reminders ("Nhắc việc")
@@ -1556,6 +1628,8 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func selectEnvironmentVariant(_ variant: AppEnvironmentVariant) {
+        lastPushUnregisterTask = pushNotificationManager.prepareAndFireUnregisterBeforeCredentialReset(clearBadge: true)
+        taskReminderManager.syncAppIconBadgeCount(0)
         sessionGeneration &+= 1
         cancelAllSessionTasks()
         dashboardSecondaryTask?.cancel()
@@ -1748,6 +1822,8 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     private func clearLocalSessionForPartnerClosure(errorMessage: String?) {
+        pushNotificationManager.updateSessionContext(nil)
+        pushNotificationManager.clearPendingDeepLink()
         sessionGeneration &+= 1
         cancelAllSessionTasks()
         resetPartnerFinanceState()
@@ -2118,6 +2194,7 @@ public final class MiniBiViewModel: ObservableObject {
         crmLeadEmbeddedThreadError = nil
         crmInboxThreadFetchGeneration &+= 1
         crmInboxIdempotencyByIntent.removeAll()
+        crmInboxLastSyncedReadThroughByScopeConv.removeAll()
         crmInboxLocalReadStore.clearMemoryState()
         crmInboxReadRevision &+= 1
 
@@ -2235,6 +2312,8 @@ public final class MiniBiViewModel: ObservableObject {
         isWorkerIdentityLegacyFallback = directEntryService.isWorkerIdentityUnavailable
         isHomeSummaryUnavailable = homeService.homeSummaryUnavailableForHost
         isCrmUnavailable = crmService.crmUnavailableForHost
+        syncPushNotificationRegistration(requestPermission: false)
+        syncPushActiveConversationContext()
 
         // Load CRM access, Home summary, and unified notifications alongside initial destination bootstrap.
         let token = captureSessionToken()
@@ -2296,6 +2375,8 @@ public final class MiniBiViewModel: ObservableObject {
         let outgoingUserId = currentUser?.id
         sessionGeneration &+= 1
         cancelAllSessionTasks()
+        // Best-effort DELETE /api/push/devices BEFORE logout invalidates & clears Keychain cookies.
+        await pushNotificationManager.unregisterCurrentDevice(clearBadge: true)
         resetPartnerFinanceState()
         notificationService.stopSseStream()
         attendanceOutboxService.stopNetworkAutoFlush()
@@ -2408,6 +2489,9 @@ public final class MiniBiViewModel: ObservableObject {
         }
         await refreshTransferNotifications()
         await refreshCrmNotifications()
+        if crmAccessLoaded {
+            syncPushNotificationRegistration(requestPermission: false)
+        }
     }
 
     public func refreshTransferNotifications(includeResolved: Bool = false, limit: Int = 30) async {
@@ -10559,6 +10643,7 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     private func expireSessionAndReturnToLogin() {
+        lastPushUnregisterTask = pushNotificationManager.prepareAndFireUnregisterBeforeCredentialReset(clearBadge: true)
         sessionGeneration &+= 1
         cancelAllSessionTasks()
         resetPartnerFinanceState()
@@ -11137,6 +11222,8 @@ public final class MiniBiViewModel: ObservableObject {
                 if !access.canOperateLeads && (access.isPureBodViewer || access.hasDisputeResolverAccess || access.canManageCrm) {
                     self.crmSelectedSubTab = .manage
                 }
+                self.syncPushNotificationRegistration(requestPermission: true)
+                self.consumePendingPushDeepLinkIfNeeded()
             case .failure(_, let httpStatus, let errorCode, _):
                 guard !res.isCancelledRequest else { return }
                 if self.handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
@@ -11152,9 +11239,13 @@ public final class MiniBiViewModel: ObservableObject {
                     self.isCrmUnavailable = true
                     self.crmAccess = .denied
                     self.crmAccessLoaded = true
+                    self.syncPushNotificationRegistration(requestPermission: true)
+                    self.consumePendingPushDeepLinkIfNeeded()
                 } else if httpStatus == 403 {
                     self.crmAccess = .denied
                     self.crmAccessLoaded = true
+                    self.syncPushNotificationRegistration(requestPermission: true)
+                    self.consumePendingPushDeepLinkIfNeeded()
                 }
             }
         }
@@ -12382,6 +12473,15 @@ public final class MiniBiViewModel: ObservableObject {
                         self.crmInboxActiveThread = resolvedThread
                         self.crmInboxThreadError = nil
                         self.markCrmInboxThreadRead(resolvedThread, fallbackConversationId: resolvedConvId)
+                        self.pushNotificationManager.removeDeliveredNotifications(forConversationId: resolvedConvId)
+                        self.syncAppIconBadge()
+                        if let token = self.captureSessionToken() {
+                            await self.syncCrmInboxServerReadWatermarkBestEffort(
+                                conversationId: resolvedConvId,
+                                thread: resolvedThread,
+                                token: token
+                            )
+                        }
                     } else if let targetCycleId = CrmContract.normalizeUuid(resolvedThread.resolvedCareCycleId) ?? normalizedCycleId {
                         self.crmSelectedSubTab = .profiles
                         await self.loadCrmLeadDetail(careCycleId: targetCycleId)
@@ -12539,6 +12639,7 @@ public final class MiniBiViewModel: ObservableObject {
             crmInboxTotal = page.pagination.totalCount
             crmInboxHasMore = page.pagination.page < page.pagination.totalPages
             crmInboxError = nil
+            syncAppIconBadge()
         case .failure(let message, let httpStatus, let errorCode, _):
             guard !res.isCancelledRequest else { return }
             if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
@@ -12574,6 +12675,8 @@ public final class MiniBiViewModel: ObservableObject {
         crmInboxLastSendErrorCode = nil
         crmInboxProtectedOwnerBanner = nil
         markKnownCrmInboxConversationReadOnOpen(conversationId: cleanId)
+        pushNotificationManager.removeDeliveredNotifications(forConversationId: cleanId)
+        syncAppIconBadge()
         await loadCrmInboxThread(conversationId: cleanId, silent: false)
     }
 
@@ -12620,6 +12723,13 @@ public final class MiniBiViewModel: ObservableObject {
                let updatedSummary = thread.conversation {
                 crmInboxConversations[idx] = updatedSummary
             }
+            pushNotificationManager.removeDeliveredNotifications(forConversationId: cleanId)
+            syncAppIconBadge()
+            await syncCrmInboxServerReadWatermarkBestEffort(
+                conversationId: cleanId,
+                thread: thread,
+                token: token
+            )
         case .failure(let message, let httpStatus, let errorCode, _):
             guard !res.isCancelledRequest else { return }
             if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
@@ -12774,6 +12884,8 @@ public final class MiniBiViewModel: ObservableObject {
                     )
                 }
             }
+            pushNotificationManager.removeDeliveredNotifications(forConversationId: cleanId)
+            syncAppIconBadge()
             await loadCrmInboxThread(conversationId: cleanId, silent: true)
             await loadCrmInboxConversations(reset: true, silent: true)
             return true
@@ -13078,5 +13190,167 @@ public final class MiniBiViewModel: ObservableObject {
     public func stopCrmInboxThreadPolling() {
         crmInboxThreadPollingTask?.cancel()
         crmInboxThreadPollingTask = nil
+    }
+
+    // MARK: - Direct APNs Push, Server Read Sync & Notification Deep-Links
+
+    public func handleScenePhaseChanged(_ isActive: Bool) {
+        isAppSceneActive = isActive
+        syncPushActiveConversationContext()
+    }
+
+    private func syncPushActiveConversationContext() {
+        let activeConvId: String? = (isAuthenticated
+            && currentUser?.isPartner != true
+            && currentDestination == .crm
+            && crmSelectedSubTab == .inbox)
+            ? crmInboxSelectedConversationId
+            : nil
+        pushNotificationManager.setActiveForegroundState(
+            isAppActive: isAppSceneActive,
+            conversationId: activeConvId
+        )
+    }
+
+    private var isCurrentUserPushBodBlocked: Bool {
+        crmAccess.isPureBodViewer
+            || (crmAccess.roles.contains(.crmBodViewer)
+                && !crmAccess.canOperateLeads
+                && !crmAccess.canManageCrm
+                && !crmAccess.canAdminCrm
+                && !crmAccess.canResolveDisputes)
+    }
+
+    public func syncPushNotificationRegistration(requestPermission: Bool = false) {
+        guard isAuthenticated, let user = currentUser else {
+            pushNotificationManager.updateSessionContext(nil)
+            return
+        }
+        let context = PushDeviceSessionContext(
+            host: repository.httpClient.baseUrl,
+            appUserId: user.id,
+            isPartner: user.isPartner,
+            isBodViewer: isCurrentUserPushBodBlocked,
+            crmAccessLoaded: crmAccessLoaded
+        )
+        pushNotificationManager.updateSessionContext(context)
+        guard context.isEligibleForPushRegistration else { return }
+        if requestPermission {
+            pushNotificationManager.requestAuthorizationAndRegisterIfEligible()
+        }
+        Task { [weak self] in
+            _ = await self?.pushNotificationManager.registerDeviceIfEligible()
+        }
+    }
+
+    public func handleIncomingPushDeepLink(_ target: CrmPushDeepLinkTarget) {
+        if isAuthenticated && currentUser?.isPartner == true {
+            pushNotificationManager.clearPendingDeepLink()
+            return
+        }
+        guard isAuthenticated, crmAccessLoaded else {
+            // Cold-start: leave queued in PushNotificationManager until auth + loadCrmAccess complete.
+            return
+        }
+        pushNotificationManager.clearPendingDeepLink()
+        guard canOperateCrmInbox else { return }
+        openNativeCrmInbox(conversationId: target.conversationId, careCycleId: target.careCycleId)
+    }
+
+    public func consumePendingPushDeepLinkIfNeeded() {
+        guard isAuthenticated, crmAccessLoaded else { return }
+        guard let target = pushNotificationManager.consumePendingDeepLink() else { return }
+        guard canOperateCrmInbox else { return }
+        openNativeCrmInbox(conversationId: target.conversationId, careCycleId: target.careCycleId)
+    }
+
+    private func handleForegroundActiveConversationPush(_ payload: CrmPushPayload) async {
+        guard canOperateCrmInbox,
+              let convId = payload.conversationId,
+              crmInboxSelectedConversationId?.caseInsensitiveCompare(convId) == .orderedSame else {
+            return
+        }
+        await loadCrmInboxThread(conversationId: convId, silent: true)
+    }
+
+    private func handleForegroundBackgroundConversationPush(_ payload: CrmPushPayload) async {
+        guard canOperateCrmInbox else { return }
+        await loadCrmInboxConversations(reset: true, silent: true)
+    }
+
+    private func handleSilentPushSync(_ payload: CrmPushPayload) async {
+        guard canOperateCrmInbox else { return }
+        if let convId = payload.conversationId, let readIso = payload.sentAt, syncCrmInboxReadStoreScopeIfNeeded() {
+            let prev = crmInboxLocalReadStore.watermarkEpoch(for: convId)
+            let next = crmInboxLocalReadStore.markRead(conversationId: convId, serverTimestamps: [readIso])
+            if next != prev {
+                crmInboxReadRevision &+= 1
+            }
+        }
+        guard isAppSceneActive else { return }
+        if let activeId = crmInboxSelectedConversationId {
+            await loadCrmInboxThread(conversationId: activeId, silent: true)
+        }
+        await loadCrmInboxConversations(reset: true, silent: true)
+    }
+
+    private func handleQuickReplySucceeded(
+        conversationId: String,
+        result: CrmInboxSendMessageResult,
+        payload: CrmPushPayload?
+    ) async {
+        if syncCrmInboxReadStoreScopeIfNeeded() {
+            let prev = crmInboxLocalReadStore.watermarkEpoch(for: conversationId)
+            let next = crmInboxLocalReadStore.markRead(
+                conversationId: conversationId,
+                serverTimestamps: [result.message?.createdAt, payload?.sentAt]
+            )
+            if next != prev {
+                crmInboxReadRevision &+= 1
+            }
+        }
+        syncAppIconBadge()
+        guard canOperateCrmInbox else { return }
+        if crmInboxSelectedConversationId?.caseInsensitiveCompare(conversationId) == .orderedSame {
+            await loadCrmInboxThread(conversationId: conversationId, silent: true)
+        }
+        await loadCrmInboxConversations(reset: true, silent: true)
+    }
+
+    private func syncCrmInboxServerReadWatermarkBestEffort(
+        conversationId: String,
+        thread: CrmInboxThreadDetail,
+        token: SessionRequestToken
+    ) async {
+        guard canOperateCrmInbox,
+              !Task.isCancelled,
+              isSessionValid(token),
+              let cleanId = CrmContract.normalizeUuid(conversationId) else {
+            return
+        }
+
+        let readThroughIso: String
+        if let latestServerIso = CrmInboxContract.latestServerIsoTimestamp(for: thread) {
+            readThroughIso = latestServerIso
+        } else if (thread.conversation?.unreadCount ?? 0) > 0 {
+            readThroughIso = CrmInboxContract.formatIsoUtc(Date())
+        } else {
+            return
+        }
+
+        let scope = crmInboxLocalReadStore.currentScopeKey
+            ?? CrmInboxLocalReadStore.normalizeServerHost(repository.httpClient.baseUrl)
+        let dedupeKey = "\(scope)|\(cleanId.lowercased())"
+        let incomingEpoch = CrmInboxContract.parseIsoEpoch(readThroughIso) ?? 0
+        if let prevEpoch = crmInboxLastSyncedReadThroughByScopeConv[dedupeKey],
+           incomingEpoch <= prevEpoch + 1e-7 {
+            return
+        }
+        crmInboxLastSyncedReadThroughByScopeConv[dedupeKey] = incomingEpoch
+
+        _ = await crmInboxService.markConversationRead(
+            conversationId: cleanId,
+            readThroughAt: readThroughIso
+        )
     }
 }

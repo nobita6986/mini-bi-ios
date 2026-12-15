@@ -2,6 +2,7 @@ import XCTest
 import UIKit
 import CoreImage
 import PDFKit
+import UserNotifications
 @testable import HRPBI
 
 final class HRPBTests: XCTestCase {
@@ -17841,5 +17842,998 @@ final class HRPBTests: XCTestCase {
         await vm.loadCrmInboxConversations(reset: true)
         let otherAgentItem = try XCTUnwrap(vm.crmInboxConversations.first)
         XCTAssertEqual(vm.effectiveCrmInboxUnreadCount(for: otherAgentItem), 1, "Different user account MUST NOT inherit previous user's read state")
+    }
+
+    // MARK: - Direct APNs Push, App Icon Badge, Lock-Screen Quick Reply & Server Read Sync Tests
+
+    private final class MockPushNotificationBridge: PushSystemBridge, @unchecked Sendable {
+        struct PostedLocalNotification {
+            let identifier: String
+            let title: String
+            let body: String
+            let categoryIdentifier: String?
+            let threadIdentifier: String?
+            let userInfo: [AnyHashable: Any]
+        }
+
+        private let lock = NSLock()
+        weak var registeredDelegate: UNUserNotificationCenterDelegate?
+        var existingCategories: Set<UNNotificationCategory> = []
+        var registeredCategories: Set<UNNotificationCategory> = []
+        var requestAuthCallCount: Int = 0
+        var badgeHistory: [Int] = []
+        var removedConversationIds: [String] = []
+        var postedLocalNotifications: [PostedLocalNotification] = []
+
+        func setNotificationDelegate(_ delegate: UNUserNotificationCenterDelegate) {
+            lock.lock()
+            registeredDelegate = delegate
+            lock.unlock()
+        }
+
+        func registerMergedNotificationCategories(_ categories: Set<UNNotificationCategory>) {
+            lock.lock()
+            var merged = PushNotificationContract.mergedNotificationCategories(existing: existingCategories)
+            for item in categories {
+                merged.insert(item)
+            }
+            registeredCategories = merged
+            lock.unlock()
+        }
+
+        func requestAuthorizationAndRegisterForRemoteNotifications() {
+            lock.lock()
+            requestAuthCallCount += 1
+            lock.unlock()
+        }
+
+        func setAppIconBadgeCount(_ count: Int) {
+            lock.lock()
+            badgeHistory.append(max(0, count))
+            lock.unlock()
+        }
+
+        func removeDeliveredNotifications(forConversationId conversationId: String) {
+            lock.lock()
+            removedConversationIds.append(conversationId.lowercased())
+            lock.unlock()
+        }
+
+        func postLocalNotification(
+            identifier: String,
+            title: String,
+            body: String,
+            categoryIdentifier: String?,
+            threadIdentifier: String?,
+            userInfo: [AnyHashable: Any]
+        ) {
+            lock.lock()
+            postedLocalNotifications.append(
+                PostedLocalNotification(
+                    identifier: identifier,
+                    title: title,
+                    body: body,
+                    categoryIdentifier: categoryIdentifier,
+                    threadIdentifier: threadIdentifier,
+                    userInfo: userInfo
+                )
+            )
+            lock.unlock()
+        }
+    }
+
+    @MainActor
+    func testApnsPush_HexEncodingDeviceRegistrationDedupeRbacGuardsAndLogoutHostSwitch401Unregister() async throws {
+        // 1. Lowercase hex APNs device token encoding
+        XCTAssertEqual(PushNotificationContract.encodeDeviceTokenHex(Data()), "")
+        let rawTokenA = Data([0x00, 0x0A, 0xBC, 0xEF, 0x10, 0x9F, 0x42, 0x05])
+        let tokenHexA = PushNotificationContract.encodeDeviceTokenHex(rawTokenA)
+        XCTAssertEqual(tokenHexA, "000abcef109f4205")
+        let rawTokenB = Data([0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04])
+        let tokenHexB = PushNotificationContract.encodeDeviceTokenHex(rawTokenB)
+        XCTAssertEqual(tokenHexB, "deadbeef01020304")
+
+        let baseUrl = "https://push-reg-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let cookieUrl = try XCTUnwrap(URL(string: baseUrl))
+        var requestSequence: [String] = []
+        let seqLock = NSLock()
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let method = req.httpMethod ?? "GET"
+            let path = req.url?.path ?? ""
+            seqLock.lock()
+            requestSequence.append("\(method) \(path)")
+            seqLock.unlock()
+
+            if path == "/api/push/devices" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"registered":true}}"#)
+            }
+            if path == "/api/push/devices" && method == "DELETE" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"unregistered":true}}"#)
+            }
+            if path == "/api/auth/logout" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true}"#)
+            }
+            if path == "/api/crm/access" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"can_access":true,"roles":["CRM_AGENT"],"can_operate_leads":true,"can_manage_crm":false}}"#
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let sessionCookie = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: cookieUrl.host!,
+            .path: "/",
+            .name: "hrp_session",
+            .value: "tok_staff_01",
+            .secure: true
+        ]))
+        client.cookieStore.saveCookies([sessionCookie], for: cookieUrl)
+
+        let pushKeychain = KeychainStore(serviceName: "com.aistudio.minibi.push.test.\(UUID().uuidString)")
+        let suiteName = "com.aistudio.minibi.push.test.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+        let bridge = MockPushNotificationBridge()
+        let pushManager = PushNotificationManager(
+            httpClient: client,
+            keychain: pushKeychain,
+            userDefaults: testDefaults,
+            systemBridge: bridge,
+            apnsEnvironmentProvider: { "production" },
+            bundleIdProvider: { "com.aistudio.minibi.hrpbia" },
+            appVersionProvider: { "1.1.9.15122026" }
+        )
+
+        // Stable per-install device_id persisted across re-instantiation
+        let deviceId1 = pushManager.getOrCreateDeviceId()
+        XCTAssertFalse(deviceId1.isEmpty)
+        let rehydratedPushManager = PushNotificationManager(
+            httpClient: client,
+            keychain: pushKeychain,
+            userDefaults: testDefaults,
+            systemBridge: bridge
+        )
+        XCTAssertEqual(rehydratedPushManager.getOrCreateDeviceId(), deviceId1)
+
+        // 2. Partner & CRM_BOD_VIEWER MUST make 0 calls to /api/push/devices and never prompt permission
+        pushManager.didRegisterForRemoteNotifications(deviceToken: rawTokenA)
+        try await Task.sleep(nanoseconds: 30_000_000)
+
+        pushManager.updateSessionContext(PushDeviceSessionContext(
+            host: baseUrl,
+            appUserId: "partner-01",
+            isPartner: true,
+            isBodViewer: false,
+            crmAccessLoaded: true
+        ))
+        pushManager.requestAuthorizationAndRegisterIfEligible()
+        let partnerOk = await pushManager.registerDeviceIfEligible()
+        XCTAssertFalse(partnerOk)
+        XCTAssertEqual(bridge.requestAuthCallCount, 0)
+
+        pushManager.updateSessionContext(PushDeviceSessionContext(
+            host: baseUrl,
+            appUserId: "bod-01",
+            isPartner: false,
+            isBodViewer: true,
+            crmAccessLoaded: true
+        ))
+        pushManager.requestAuthorizationAndRegisterIfEligible()
+        let bodOk = await pushManager.registerDeviceIfEligible()
+        XCTAssertFalse(bodOk)
+        XCTAssertEqual(bridge.requestAuthCallCount, 0)
+
+        // Unloaded CRM access also waits before registering (prevents BOD viewer leak before loadCrmAccess completes)
+        pushManager.updateSessionContext(PushDeviceSessionContext(
+            host: baseUrl,
+            appUserId: "staff-01",
+            isPartner: false,
+            isBodViewer: false,
+            crmAccessLoaded: false
+        ))
+        let unloadedOk = await pushManager.registerDeviceIfEligible()
+        XCTAssertFalse(unloadedOk)
+        XCTAssertTrue(
+            Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/api/push/devices") }.isEmpty,
+            "Partner, CRM_BOD_VIEWER, and unloaded-access sessions MUST make 0 calls to /api/push/devices"
+        )
+
+        // 3. Eligible HRP staff registers device once -> exact payload + Origin + Cookie + 0 forbidden authority headers
+        let staffContext = PushDeviceSessionContext(
+            host: baseUrl,
+            appUserId: "staff-01",
+            isPartner: false,
+            isBodViewer: false,
+            crmAccessLoaded: true
+        )
+        pushManager.updateSessionContext(staffContext)
+        pushManager.requestAuthorizationAndRegisterIfEligible()
+        XCTAssertEqual(bridge.requestAuthCallCount, 1)
+
+        let firstRegOk = await pushManager.registerDeviceIfEligible()
+        XCTAssertTrue(firstRegOk)
+        let postReqsAfterFirst = Self.recordedRequests(forBaseUrl: baseUrl).filter {
+            $0.method == "POST" && $0.url.contains("/api/push/devices")
+        }
+        XCTAssertEqual(postReqsAfterFirst.count, 1)
+        let regReq = try XCTUnwrap(postReqsAfterFirst.first)
+        XCTAssertEqual(Self.headerValue(regReq.headers, name: "Origin"), baseUrl)
+        XCTAssertEqual(Self.headerValue(regReq.headers, name: "Cookie"), "hrp_session=tok_staff_01")
+        for forbidden in BackendHttpClient.forbiddenAuthorityHeaders {
+            XCTAssertNil(Self.headerValue(regReq.headers, name: forbidden), "Forbidden header \(forbidden) must not be sent")
+        }
+        let regBody = try XCTUnwrap(Self.parseJsonDictionary(regReq.bodyString))
+        XCTAssertEqual(regBody["platform"] as? String, "ios_apns")
+        XCTAssertEqual(regBody["device_id"] as? String, deviceId1)
+        XCTAssertEqual(regBody["push_token"] as? String, tokenHexA)
+        XCTAssertEqual(regBody["apns_environment"] as? String, "production")
+        XCTAssertEqual(regBody["app_bundle_id"] as? String, "com.aistudio.minibi.hrpbia")
+        XCTAssertEqual(regBody["app_version"] as? String, "1.1.9.15122026")
+
+        // 4. Deduplication by (host, appUserId, token): duplicate call fires 0 new POSTs; token rotation fires 1 new POST
+        let dedupedOk = await pushManager.registerDeviceIfEligible()
+        XCTAssertTrue(dedupedOk)
+        XCTAssertEqual(
+            Self.recordedRequests(forBaseUrl: baseUrl).filter { $0.method == "POST" && $0.url.contains("/api/push/devices") }.count,
+            1,
+            "Same (host, appUserId, token) MUST be deduplicated"
+        )
+
+        pushManager.didRegisterForRemoteNotifications(deviceToken: rawTokenB)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let postReqsAfterRotate = Self.recordedRequests(forBaseUrl: baseUrl).filter {
+            $0.method == "POST" && $0.url.contains("/api/push/devices")
+        }
+        XCTAssertEqual(postReqsAfterRotate.count, 2, "Rotated APNs token MUST re-register via POST /api/push/devices")
+        let rotatedReq = try XCTUnwrap(postReqsAfterRotate.last)
+        let rotatedBody = try XCTUnwrap(Self.parseJsonDictionary(rotatedReq.bodyString))
+        XCTAssertEqual(rotatedBody["push_token"] as? String, tokenHexB)
+
+        // 5. Logout calls DELETE /api/push/devices?platform=ios_apns&device_id=<id> BEFORE POST /api/auth/logout and resets badge = 0
+        let repo = MiniBiRepository(httpClient: client, keychain: pushKeychain)
+        let remMgr = TaskReminderManager(
+            userDefaults: testDefaults,
+            storageKey: "push.rem.\(UUID().uuidString)",
+            scheduleSystemNotifications: false,
+            playSystemAudioPreview: false
+        )
+        let vm = MiniBiViewModel(
+            repository: repo,
+            directEntryService: DirectEntryService(httpClient: client),
+            workReportsService: WorkReportsAndReportingService(httpClient: client),
+            taskReminderManager: remMgr,
+            draftStoreDefaults: testDefaults,
+            pushNotificationManager: pushManager
+        )
+        _ = client.setBaseUrl(baseUrl)
+        vm.currentUser = MiniBiUser(id: "staff-01", username: "tvv.01", fullName: "TVV 01")
+        vm.isAuthenticated = true
+        pushManager.syncBadgeCount(5)
+        XCTAssertEqual(pushManager.lastSyncedBadgeCount, 5)
+
+        seqLock.lock()
+        requestSequence.removeAll()
+        seqLock.unlock()
+        MockURLProtocol.resetRecordedUrls()
+
+        await vm.performLogout()
+
+        let deleteReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: { $0.method == "DELETE" && $0.url.contains("/api/push/devices") })
+        )
+        XCTAssertTrue(deleteReq.url.contains("platform=ios_apns"))
+        XCTAssertTrue(deleteReq.url.contains("device_id=\(deviceId1)"))
+        XCTAssertEqual(Self.headerValue(deleteReq.headers, name: "Origin"), baseUrl)
+        XCTAssertEqual(Self.headerValue(deleteReq.headers, name: "Cookie"), "hrp_session=tok_staff_01")
+        XCTAssertNil(Self.headerValue(deleteReq.headers, name: "Content-Type"), "Bodyless DELETE MUST omit Content-Type")
+        for forbidden in BackendHttpClient.forbiddenAuthorityHeaders {
+            XCTAssertNil(Self.headerValue(deleteReq.headers, name: forbidden))
+        }
+
+        seqLock.lock()
+        let snapshotSeq = requestSequence
+        seqLock.unlock()
+        let deleteIdx = try XCTUnwrap(snapshotSeq.firstIndex(of: "DELETE /api/push/devices"))
+        let logoutIdx = try XCTUnwrap(snapshotSeq.firstIndex(of: "POST /api/auth/logout"))
+        XCTAssertLessThan(deleteIdx, logoutIdx, "DELETE /api/push/devices MUST run BEFORE POST /api/auth/logout clears session")
+        XCTAssertEqual(pushManager.lastSyncedBadgeCount, 0)
+        XCTAssertEqual(remMgr.lastSyncedAppBadgeCount, 0)
+        XCTAssertEqual(bridge.badgeHistory.last, 0)
+
+        // 6. Host switch (selectEnvironmentVariant) fires DELETE with old host/cookie BEFORE clearing credentials and resets badge = 0
+        client.cookieStore.saveCookies([sessionCookie], for: cookieUrl)
+        pushManager.updateSessionContext(staffContext)
+        XCTAssertTrue(await pushManager.registerDeviceIfEligible())
+        pushManager.syncBadgeCount(4)
+        MockURLProtocol.resetRecordedUrls()
+
+        vm.selectEnvironmentVariant(.staging)
+        if let unregisterTask = vm.lastPushUnregisterTask {
+            _ = await unregisterTask.value
+        }
+        let hostSwitchDelete = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: { $0.method == "DELETE" && $0.url.contains("/api/push/devices") })
+        )
+        XCTAssertEqual(Self.headerValue(hostSwitchDelete.headers, name: "Origin"), baseUrl)
+        XCTAssertEqual(Self.headerValue(hostSwitchDelete.headers, name: "Cookie"), "hrp_session=tok_staff_01")
+        XCTAssertEqual(pushManager.lastSyncedBadgeCount, 0)
+        XCTAssertEqual(bridge.badgeHistory.last, 0)
+
+        // 7. HTTP 401 expiry triggers DELETE /api/push/devices before clearing cookies and resets badge = 0
+        _ = client.setBaseUrl(baseUrl)
+        client.cookieStore.saveCookies([sessionCookie], for: cookieUrl)
+        vm.currentUser = MiniBiUser(id: "staff-01", username: "tvv.01", fullName: "TVV 01")
+        vm.isAuthenticated = true
+        vm.crmAccessLoaded = true
+        vm.crmAccess = CrmAccessContext(canAccess: true, roles: [.crmAgent], canOperateLeads: true, canManageCrm: false)
+        pushManager.updateSessionContext(staffContext)
+        XCTAssertTrue(await pushManager.registerDeviceIfEligible())
+        pushManager.syncBadgeCount(3)
+
+        MockURLProtocol.resetRecordedUrls()
+        let prevHandler = MockURLProtocol.requestHandler
+        MockURLProtocol.requestHandler = { req in
+            if req.url?.path == "/api/crm/inbox/conversations" {
+                return Self.makeJsonResponse(req, statusCode: 401, json: #"{"ok":false,"error":{"code":"UNAUTHENTICATED"}}"#)
+            }
+            return try prevHandler!(req)
+        }
+        await vm.loadCrmInboxConversations(reset: true)
+        if let unregister401Task = vm.lastPushUnregisterTask {
+            _ = await unregister401Task.value
+        }
+        let delete401 = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: { $0.method == "DELETE" && $0.url.contains("/api/push/devices") })
+        )
+        XCTAssertEqual(Self.headerValue(delete401.headers, name: "Origin"), baseUrl)
+        XCTAssertEqual(Self.headerValue(delete401.headers, name: "Cookie"), "hrp_session=tok_staff_01")
+        XCTAssertFalse(vm.isAuthenticated)
+        XCTAssertEqual(pushManager.lastSyncedBadgeCount, 0)
+        XCTAssertEqual(bridge.badgeHistory.last, 0)
+    }
+
+    @MainActor
+    func testApnsPush_ServerReadSyncEndpointDedupeAndAppIconBadgeSync() async throws {
+        let baseUrl = "https://push-read-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let conv1 = "aaaa1111-1111-4111-8111-111111111101"
+        let conv2 = "aaaa2222-2222-4222-8222-222222222202"
+        var conv1MsgAt = "2026-12-15T04:00:00.250Z"
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let method = req.httpMethod ?? "GET"
+            let path = req.url?.path ?? ""
+
+            if path == "/api/crm/inbox/conversations" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "items": [
+                          {
+                            "conversation_id": "\(conv1)",
+                            "channel_kind": "ZALO_OA",
+                            "contact_full_name": "Nguyễn Thị Mai",
+                            "has_phone": true,
+                            "primary_phone": "0912345678",
+                            "queue_state": "ASSIGNED",
+                            "last_message_at": "\(conv1MsgAt)",
+                            "unread_count": 2
+                          },
+                          {
+                            "conversation_id": "\(conv2)",
+                            "channel_kind": "FACEBOOK_PAGE",
+                            "contact_full_name": "Trần Văn Hùng",
+                            "has_phone": false,
+                            "queue_state": "ASSIGNED",
+                            "last_message_at": "2026-12-15T03:50:00Z",
+                            "unread_count": 1
+                          }
+                        ],
+                        "pagination": { "page": 1, "page_size": 20, "total_count": 2, "total_pages": 1 },
+                        "bucket_counts": { "my_assigned": 2 }
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/crm/inbox/conversations/\(conv1)" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "conversation": {
+                          "conversation_id": "\(conv1)",
+                          "channel_kind": "ZALO_OA",
+                          "has_phone": true,
+                          "last_message_at": "\(conv1MsgAt)",
+                          "unread_count": 2
+                        },
+                        "contact": { "contact_id": "cccc1111-1111-4111-8111-111111111101", "full_name": "Nguyễn Thị Mai" },
+                        "cycle": { "care_cycle_id": "dddd1111-1111-4111-8111-111111111101", "queue_state": "ASSIGNED", "stage": "CONTACTING", "version": 1 },
+                        "window": { "free_window_open": true },
+                        "messages": [
+                          {
+                            "message_id": "m-1",
+                            "conversation_id": "\(conv1)",
+                            "sender_kind": "INBOUND_CUSTOMER",
+                            "content_type": "TEXT",
+                            "body_text": "Em muốn ứng tuyển",
+                            "created_at": "\(conv1MsgAt)"
+                          }
+                        ],
+                        "phone_masked": false
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/crm/inbox/conversations/\(conv1)/read" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"conversation_id":"\#(conv1)","read_through_at":"\#(conv1MsgAt)","unread_count":1}}"#
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let suiteName = "com.aistudio.minibi.push.read.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        let bridge = MockPushNotificationBridge()
+        let pushManager = PushNotificationManager(
+            httpClient: client,
+            keychain: KeychainStore(serviceName: "com.aistudio.minibi.push.read.\(UUID().uuidString)"),
+            userDefaults: testDefaults,
+            systemBridge: bridge
+        )
+        let remMgr = TaskReminderManager(
+            userDefaults: testDefaults,
+            storageKey: "push.read.rem.\(UUID().uuidString)",
+            scheduleSystemNotifications: false,
+            playSystemAudioPreview: false
+        )
+        let vm = MiniBiViewModel(
+            repository: MiniBiRepository(httpClient: client, keychain: KeychainStore(serviceName: "com.aistudio.minibi.push.read.repo.\(UUID().uuidString)")),
+            directEntryService: DirectEntryService(httpClient: client),
+            workReportsService: WorkReportsAndReportingService(httpClient: client),
+            taskReminderManager: remMgr,
+            draftStoreDefaults: testDefaults,
+            pushNotificationManager: pushManager
+        )
+        _ = client.setBaseUrl(baseUrl)
+        vm.currentUser = MiniBiUser(id: "agent-read-1", username: "tvv.read", fullName: "TVV Read")
+        vm.isAuthenticated = true
+        vm.crmAccessLoaded = true
+        vm.crmAccess = CrmAccessContext(canAccess: true, roles: [.crmAgent], canOperateLeads: true, canManageCrm: false)
+
+        // 1. Load conversations -> total effective unread = 2 + 1 = 3 -> badge synced to 3
+        await vm.loadCrmInboxConversations(reset: true)
+        XCTAssertEqual(vm.crmInboxEffectiveUnreadTotalCount, 3)
+        XCTAssertEqual(pushManager.lastSyncedBadgeCount, 3)
+        XCTAssertEqual(bridge.badgeHistory.last, 3)
+
+        // 2. Open conv1 -> PA 2B drops badge immediately to 1, clears delivered notifications, and posts POST .../read
+        await vm.selectCrmInboxConversation(conv1)
+        XCTAssertEqual(vm.crmInboxEffectiveUnreadTotalCount, 1)
+        XCTAssertEqual(pushManager.lastSyncedBadgeCount, 1)
+        XCTAssertEqual(bridge.badgeHistory.last, 1)
+        XCTAssertTrue(bridge.removedConversationIds.contains(conv1))
+
+        let readReqs1 = Self.recordedRequests(forBaseUrl: baseUrl).filter {
+            $0.method == "POST" && $0.url.hasSuffix("/api/crm/inbox/conversations/\(conv1)/read")
+        }
+        XCTAssertEqual(readReqs1.count, 1)
+        let readReq1 = try XCTUnwrap(readReqs1.first)
+        XCTAssertEqual(Self.headerValue(readReq1.headers, name: "Origin"), baseUrl)
+        for forbidden in BackendHttpClient.forbiddenAuthorityHeaders {
+            XCTAssertNil(Self.headerValue(readReq1.headers, name: forbidden))
+        }
+        let readBody1 = try XCTUnwrap(Self.parseJsonDictionary(readReq1.bodyString))
+        XCTAssertEqual(readBody1["read_through_at"] as? String, "2026-12-15T04:00:00.250Z")
+
+        // 3. Silent poll with unchanged timestamp does NOT spam duplicate POST .../read
+        await vm.loadCrmInboxThread(conversationId: conv1, silent: true)
+        let readReqsAfterSamePoll = Self.recordedRequests(forBaseUrl: baseUrl).filter {
+            $0.method == "POST" && $0.url.hasSuffix("/api/crm/inbox/conversations/\(conv1)/read")
+        }
+        XCTAssertEqual(readReqsAfterSamePoll.count, 1)
+
+        // 4. Newer message arrives -> silent thread reload advances watermark & posts updated read_through_at
+        conv1MsgAt = "2026-12-15T04:05:10.000Z"
+        await vm.loadCrmInboxThread(conversationId: conv1, silent: true)
+        let readReqsAfterNewMsg = Self.recordedRequests(forBaseUrl: baseUrl).filter {
+            $0.method == "POST" && $0.url.hasSuffix("/api/crm/inbox/conversations/\(conv1)/read")
+        }
+        XCTAssertEqual(readReqsAfterNewMsg.count, 2)
+        let readReq2 = try XCTUnwrap(readReqsAfterNewMsg.last)
+        let readBody2 = try XCTUnwrap(Self.parseJsonDictionary(readReq2.bodyString))
+        XCTAssertEqual(readBody2["read_through_at"] as? String, "2026-12-15T04:05:10.000Z")
+    }
+
+    @MainActor
+    func testApnsPush_PayloadParsingCategoriesPreservingTaskRemindersForegroundSuppressionAndSilentSync() async throws {
+        let convId = "bbbb1111-1111-4111-8111-111111111101"
+        let cycleId = "bbbb2222-2222-4222-8222-222222222202"
+
+        // 1. Parse crm_inbox_message (can_quick_reply = true)
+        let msgUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": [
+                    "title": "Lê Minh Anh · Zalo OA",
+                    "subtitle": "Dự án KCN VSIP",
+                    "body": "Em muốn đăng ký đi làm tuần sau"
+                ],
+                "badge": 4,
+                "sound": "default",
+                "thread-id": convId,
+                "category": "CRM_INBOX_REPLY"
+            ],
+            "event_type": "crm_inbox_message",
+            "conversation_id": convId,
+            "care_cycle_id": cycleId,
+            "channel_kind": "ZALO_OA",
+            "sender_name": "Lê Minh Anh",
+            "sent_at": "2026-12-15T05:12:00Z",
+            "unread_count": 4,
+            "can_quick_reply": true,
+            "server_host": "bi.hrpartner.vn",
+            "future_extra_key": "ignored_forward_compat"
+        ]
+        let parsedMsg = try XCTUnwrap(CrmPushPayload.parse(userInfo: msgUserInfo))
+        XCTAssertEqual(parsedMsg.eventType, .crmInboxMessage)
+        XCTAssertEqual(parsedMsg.conversationId, convId)
+        XCTAssertEqual(parsedMsg.careCycleId, cycleId)
+        XCTAssertEqual(parsedMsg.channelKind, "ZALO_OA")
+        XCTAssertEqual(parsedMsg.senderName, "Lê Minh Anh")
+        XCTAssertEqual(parsedMsg.sentAt, "2026-12-15T05:12:00Z")
+        XCTAssertEqual(parsedMsg.unreadCount, 4)
+        XCTAssertTrue(parsedMsg.canQuickReply)
+        XCTAssertEqual(parsedMsg.serverHost, "bi.hrpartner.vn")
+        XCTAssertEqual(parsedMsg.category, "CRM_INBOX_REPLY")
+        XCTAssertEqual(parsedMsg.alertTitle, "Lê Minh Anh · Zalo OA")
+        XCTAssertEqual(parsedMsg.alertBody, "Em muốn đăng ký đi làm tuần sau")
+
+        // 2. Parse crm_inbox_assigned (can_quick_reply = false, CRM_INBOX_VIEW)
+        let assignedUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "Hội thoại mới được giao", "body": "Khách hàng cần tư vấn"],
+                "badge": 5,
+                "thread-id": convId,
+                "category": "CRM_INBOX_VIEW"
+            ],
+            "event_type": "crm_inbox_assigned",
+            "conversation_id": convId,
+            "can_quick_reply": false
+        ]
+        let parsedAssigned = try XCTUnwrap(CrmPushPayload.parse(userInfo: assignedUserInfo))
+        XCTAssertEqual(parsedAssigned.eventType, .crmInboxAssigned)
+        XCTAssertFalse(parsedAssigned.canQuickReply)
+        XCTAssertEqual(parsedAssigned.unreadCount, 5)
+
+        // 3. Parse silent push crm_inbox_sync
+        let syncUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "badge": 2,
+                "content-available": 1
+            ],
+            "event_type": "crm_inbox_sync",
+            "conversation_id": convId,
+            "unread_count": 2
+        ]
+        let parsedSync = try XCTUnwrap(CrmPushPayload.parse(userInfo: syncUserInfo))
+        XCTAssertEqual(parsedSync.eventType, .crmInboxSync)
+        XCTAssertEqual(parsedSync.conversationId, convId)
+        XCTAssertEqual(parsedSync.unreadCount, 2)
+        XCTAssertTrue(parsedSync.isContentAvailable)
+
+        // Non-CRM task reminder & bulletin payloads MUST return nil so TaskReminderManager / Bulletin flows stay intact
+        XCTAssertNil(CrmPushPayload.parse(userInfo: ["reminder_id": "rem-1", "sound_id": "alarm"]))
+        XCTAssertNil(CrmPushPayload.parse(userInfo: ["bulletin_id": "bul-1", "type": "HR_BULLETIN"]))
+
+        // 4. Category registration merges CRM_INBOX_REPLY + CRM_INBOX_VIEW WITHOUT overwriting existing TaskReminder categories
+        let existingReminderCat = UNNotificationCategory(
+            identifier: "TASK_REMINDER_PRESERVED",
+            actions: [],
+            intentIdentifiers: [],
+            options: []
+        )
+        let bridge = MockPushNotificationBridge()
+        bridge.existingCategories = [existingReminderCat]
+
+        let suiteName = "com.aistudio.minibi.push.cat.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+        let pushManager = PushNotificationManager(
+            httpClient: makeMockHttpClient(),
+            keychain: KeychainStore(serviceName: "com.aistudio.minibi.push.cat.\(UUID().uuidString)"),
+            userDefaults: testDefaults,
+            systemBridge: bridge
+        )
+        pushManager.configure()
+        XCTAssertTrue(bridge.registeredDelegate === pushManager)
+        XCTAssertTrue(bridge.registeredCategories.contains(where: { $0.identifier == "TASK_REMINDER_PRESERVED" }))
+
+        let replyCat = try XCTUnwrap(bridge.registeredCategories.first(where: { $0.identifier == "CRM_INBOX_REPLY" }))
+        let textAction = try XCTUnwrap(replyCat.actions.first(where: { $0.identifier == "CRM_REPLY_ACTION" }) as? UNTextInputNotificationAction)
+        XCTAssertEqual(textAction.title, "Trả lời")
+        XCTAssertEqual(textAction.options, [])
+        XCTAssertEqual(textAction.textInputButtonTitle, "Gửi")
+        XCTAssertEqual(textAction.textInputPlaceholder, "Nhập tin nhắn trả lời...")
+        let replyOpenAction = try XCTUnwrap(replyCat.actions.first(where: { $0.identifier == "CRM_OPEN_ACTION" }))
+        XCTAssertEqual(replyOpenAction.title, "Mở hội thoại")
+        XCTAssertEqual(replyOpenAction.options, [.foreground])
+
+        let viewCat = try XCTUnwrap(bridge.registeredCategories.first(where: { $0.identifier == "CRM_INBOX_VIEW" }))
+        XCTAssertEqual(viewCat.actions.map(\.identifier), ["CRM_OPEN_ACTION"])
+
+        // 5. Foreground suppression when viewing the SAME conversation; banner shown for DIFFERENT conversation
+        var activePushTriggered = false
+        pushManager.onForegroundActiveConversationPush = { payload in
+            if payload.conversationId == convId {
+                activePushTriggered = true
+            }
+        }
+        pushManager.setActiveForegroundState(isAppActive: true, conversationId: convId)
+        let sameConvOptions = pushManager.resolveWillPresentOptions(userInfo: msgUserInfo)
+        XCTAssertEqual(sameConvOptions, [], "Push for currently open foreground conversation MUST NOT overlap banner")
+        try await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertTrue(activePushTriggered)
+
+        pushManager.setActiveForegroundState(isAppActive: true, conversationId: "99999999-1111-4111-8111-111111111199")
+        let otherConvOptions = pushManager.resolveWillPresentOptions(userInfo: msgUserInfo)
+        XCTAssertEqual(otherConvOptions, [.banner, .list, .sound, .badge])
+
+        // Task reminder & bulletin forwarding through unified delegate still works 100%
+        let reminderOptions = pushManager.resolveWillPresentOptions(userInfo: ["reminder_id": "rem-123"])
+        XCTAssertEqual(reminderOptions, [.banner, .list, .sound, .badge])
+
+        var openedBulletinId: String?
+        let prevBulletinHandler = TaskReminderNotificationDelegate.shared.onOpenBulletinNotification
+        defer { TaskReminderNotificationDelegate.shared.onOpenBulletinNotification = prevBulletinHandler }
+        TaskReminderNotificationDelegate.shared.onOpenBulletinNotification = { id in
+            openedBulletinId = id
+        }
+        _ = await pushManager.handleNotificationResponse(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            userInfo: ["bulletin_id": "bul-999", "type": "HR_BULLETIN"]
+        )
+        try await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertEqual(openedBulletinId, "bul-999", "Unified delegate MUST preserve HRPartner Bulletin deep-link forwarding")
+
+        // 6. Silent push crm_inbox_sync updates badge, removes delivered notifications, emits refresh, returns .newData
+        var silentSyncReceivedConv: String?
+        pushManager.onSilentSyncReceived = { payload in
+            silentSyncReceivedConv = payload.conversationId
+        }
+        let fetchResult = await pushManager.handleRemoteNotification(userInfo: syncUserInfo)
+        XCTAssertEqual(fetchResult, .newData)
+        XCTAssertEqual(pushManager.lastSyncedBadgeCount, 2)
+        XCTAssertEqual(bridge.badgeHistory.last, 2)
+        XCTAssertTrue(bridge.removedConversationIds.contains(convId))
+        XCTAssertEqual(silentSyncReceivedConv, convId)
+    }
+
+    @MainActor
+    func testApnsPush_LockScreenQuickReplySuccessHeaderOnlyIdempotencyAndErrorFallback() async throws {
+        let baseUrl = "https://push-qr-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let cookieUrl = try XCTUnwrap(URL(string: baseUrl))
+        let convId = "cccc1111-1111-4111-8111-111111111101"
+        var shouldFailSend = false
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let method = req.httpMethod ?? "GET"
+            let path = req.url?.path ?? ""
+            if path == "/api/crm/inbox/conversations/\(convId)/messages" && method == "POST" {
+                if shouldFailSend {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 400,
+                        json: #"{"ok":false,"error":{"code":"CRM_WINDOW_EXPIRED","message":"Đã hết cửa sổ chat"}}"#
+                    )
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "message_id": "msg-qr-201",
+                        "conversation_id": "\(convId)",
+                        "sender_kind": "OUTBOUND_AGENT",
+                        "content_type": "TEXT",
+                        "delivery_status": "SENT",
+                        "created_at": "2026-12-15T06:00:05.000Z"
+                      }
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let sessionCookie = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: cookieUrl.host!,
+            .path: "/",
+            .name: "hrp_session",
+            .value: "tok_qr_01",
+            .secure: true
+        ]))
+        client.cookieStore.saveCookies([sessionCookie], for: cookieUrl)
+
+        let suiteName = "com.aistudio.minibi.push.qr.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+        let bridge = MockPushNotificationBridge()
+        let pushManager = PushNotificationManager(
+            httpClient: client,
+            keychain: KeychainStore(serviceName: "com.aistudio.minibi.push.qr.\(UUID().uuidString)"),
+            userDefaults: testDefaults,
+            systemBridge: bridge
+        )
+        pushManager.updateSessionContext(PushDeviceSessionContext(
+            host: baseUrl,
+            appUserId: "agent-qr-01",
+            isPartner: false,
+            isBodViewer: false,
+            crmAccessLoaded: true
+        ))
+        pushManager.syncBadgeCount(3)
+
+        let pushUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "Khách hàng Zalo", "body": "Cho em hỏi lương ca đêm ạ"],
+                "badge": 3,
+                "thread-id": convId,
+                "category": "CRM_INBOX_REPLY"
+            ],
+            "event_type": "crm_inbox_message",
+            "conversation_id": convId,
+            "sender_name": "Nguyễn Văn Bình",
+            "sent_at": "2026-12-15T06:00:00.000Z",
+            "unread_count": 3,
+            "can_quick_reply": true
+        ]
+
+        // 1. Whitespace-only quick reply is rejected with 0 HTTP calls
+        let emptyOk = await pushManager.handleNotificationResponse(
+            actionIdentifier: PushNotificationContract.actionCrmReply,
+            userInfo: pushUserInfo,
+            userText: "   \n\t  "
+        )
+        XCTAssertFalse(emptyOk)
+        XCTAssertTrue(Self.recordedUrls(forBaseUrl: baseUrl).isEmpty)
+
+        // 2. Valid Lock-Screen Quick Reply sends POST .../messages with fresh Idempotency-Key header (0 idempotency_key in body, 0 forbidden headers)
+        let okReply = await pushManager.handleNotificationResponse(
+            actionIdentifier: PushNotificationContract.actionCrmReply,
+            userInfo: pushUserInfo,
+            userText: "  Chào Bình, ca đêm lương 10-12tr nhé!  "
+        )
+        XCTAssertTrue(okReply)
+        let sendReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: { $0.method == "POST" && $0.url.hasSuffix("/messages") })
+        )
+        let idemHeader = try XCTUnwrap(Self.headerValue(sendReq.headers, name: "Idempotency-Key"))
+        XCTAssertTrue(idemHeader.hasPrefix("crm_"))
+        XCTAssertEqual(Self.headerValue(sendReq.headers, name: "Origin"), baseUrl)
+        XCTAssertEqual(Self.headerValue(sendReq.headers, name: "Cookie"), "hrp_session=tok_qr_01")
+        for forbidden in BackendHttpClient.forbiddenAuthorityHeaders {
+            XCTAssertNil(Self.headerValue(sendReq.headers, name: forbidden))
+        }
+        let sendBody = try XCTUnwrap(Self.parseJsonDictionary(sendReq.bodyString))
+        XCTAssertEqual(Set(sendBody.keys), ["body_text", "content_type"])
+        XCTAssertEqual(sendBody["body_text"] as? String, "Chào Bình, ca đêm lương 10-12tr nhé!")
+        XCTAssertEqual(sendBody["content_type"] as? String, "TEXT")
+        XCTAssertNil(sendBody["idempotency_key"], "Idempotency-Key MUST NEVER appear inside JSON body")
+
+        // Delivered notifications cleared, CrmInboxLocalReadStore watermark persisted, badge decremented
+        XCTAssertTrue(bridge.removedConversationIds.contains(convId))
+        XCTAssertEqual(pushManager.lastSyncedBadgeCount, 2)
+        XCTAssertEqual(bridge.badgeHistory.last, 2)
+
+        let verifiedReadStore = CrmInboxLocalReadStore(
+            serverHost: baseUrl,
+            actorUserId: "agent-qr-01",
+            userDefaults: testDefaults
+        )
+        let expectedEpoch = try XCTUnwrap(CrmInboxContract.parseIsoEpoch("2026-12-15T06:00:05.000Z"))
+        let storedEpoch = try XCTUnwrap(verifiedReadStore.watermarkEpoch(for: convId))
+        XCTAssertEqual(storedEpoch, expectedEpoch, accuracy: 0.001)
+
+        // 3. Failed quick reply posts clean local error notification tapping back to the conversation
+        shouldFailSend = true
+        let failReply = await pushManager.handleNotificationResponse(
+            actionIdentifier: PushNotificationContract.actionCrmReply,
+            userInfo: pushUserInfo,
+            userText: "Tin nhắn bị hết cửa sổ"
+        )
+        XCTAssertFalse(failReply)
+        let errNotif = try XCTUnwrap(bridge.postedLocalNotifications.last)
+        XCTAssertEqual(errNotif.body, "Không gửi được tin nhắn — chạm để mở hội thoại")
+        XCTAssertEqual(errNotif.categoryIdentifier, "CRM_INBOX_VIEW")
+        XCTAssertEqual(errNotif.threadIdentifier, convId)
+        XCTAssertEqual(errNotif.userInfo["conversation_id"] as? String, convId)
+    }
+
+    @MainActor
+    func testApnsPush_DeepLinkColdStartQueueWarmStartAndBodGuard() async throws {
+        let baseUrl = "https://push-dl-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let convCold = "dddd1111-1111-4111-8111-111111111101"
+        let convWarm = "dddd2222-2222-4222-8222-222222222202"
+        var accessRole = "CRM_AGENT"
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/crm/access" {
+                if accessRole == "CRM_BOD_VIEWER" {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: #"{"ok":true,"data":{"can_access":true,"roles":["CRM_BOD_VIEWER"],"can_operate_leads":false,"can_manage_crm":false,"can_view_bod_analytics":true}}"#
+                    )
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"can_access":true,"roles":["CRM_AGENT"],"can_operate_leads":true,"can_manage_crm":false}}"#
+                )
+            }
+            if path == "/api/crm/inbox/conversations" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"items":[],"pagination":{"page":1,"page_size":20,"total_count":0,"total_pages":1},"bucket_counts":{"my_assigned":1}}}"#
+                )
+            }
+            if path == "/api/crm/inbox/conversations/\(convCold)" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "conversation": { "conversation_id": "\(convCold)", "channel_kind": "ZALO_OA", "last_message_at": "2026-12-15T07:00:00Z" },
+                        "messages": [],
+                        "window": { "free_window_open": true },
+                        "phone_masked": false
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/crm/inbox/conversations/\(convWarm)" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "conversation": { "conversation_id": "\(convWarm)", "channel_kind": "FACEBOOK_PAGE", "last_message_at": "2026-12-15T07:05:00Z" },
+                        "messages": [],
+                        "window": { "free_window_open": true },
+                        "phone_masked": false
+                      }
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let suiteName = "com.aistudio.minibi.push.dl.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+        let bridge = MockPushNotificationBridge()
+        let pushManager = PushNotificationManager(
+            httpClient: client,
+            keychain: KeychainStore(serviceName: "com.aistudio.minibi.push.dl.\(UUID().uuidString)"),
+            userDefaults: testDefaults,
+            systemBridge: bridge
+        )
+
+        // 1. Cold-start tap arrives BEFORE MiniBiViewModel is even created / authenticated -> queued in pendingDeepLink
+        let coldTapHandled = await pushManager.handleNotificationResponse(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            userInfo: [
+                "event_type": "crm_inbox_message",
+                "conversation_id": convCold
+            ]
+        )
+        XCTAssertTrue(coldTapHandled)
+        XCTAssertEqual(pushManager.pendingDeepLink?.conversationId, convCold)
+
+        let remMgr = TaskReminderManager(
+            userDefaults: testDefaults,
+            storageKey: "push.dl.rem.\(UUID().uuidString)",
+            scheduleSystemNotifications: false,
+            playSystemAudioPreview: false
+        )
+        let vm = MiniBiViewModel(
+            repository: MiniBiRepository(httpClient: client, keychain: KeychainStore(serviceName: "com.aistudio.minibi.push.dl.repo.\(UUID().uuidString)")),
+            directEntryService: DirectEntryService(httpClient: client),
+            workReportsService: WorkReportsAndReportingService(httpClient: client),
+            taskReminderManager: remMgr,
+            draftStoreDefaults: testDefaults,
+            pushNotificationManager: pushManager
+        )
+        _ = client.setBaseUrl(baseUrl)
+        XCTAssertEqual(vm.currentDestination, .attendance, "Before auth completes, cold-start deep-link stays queued")
+
+        // User finishes auth + loadCrmAccess() -> automatically navigates to CRM -> Hộp thư -> convCold
+        vm.currentUser = MiniBiUser(id: "agent-dl-1", username: "tvv.dl", fullName: "TVV DeepLink")
+        vm.isAuthenticated = true
+        await vm.loadCrmAccess()
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertNil(pushManager.pendingDeepLink, "Consumed cold-start deep-link MUST be cleared")
+        XCTAssertEqual(bridge.requestAuthCallCount, 1, "Authenticated HRP staff MUST trigger push authorization + registerForRemoteNotifications")
+        XCTAssertEqual(vm.currentDestination, .crm)
+        XCTAssertEqual(vm.crmSelectedSubTab, .inbox)
+        XCTAssertEqual(vm.crmInboxSelectedConversationId, convCold)
+        XCTAssertEqual(vm.crmInboxActiveThread?.conversation?.conversationId, convCold)
+
+        // 2. Warm-start CRM_OPEN_ACTION immediately switches to convWarm
+        let warmTapHandled = await pushManager.handleNotificationResponse(
+            actionIdentifier: PushNotificationContract.actionCrmOpen,
+            userInfo: [
+                "event_type": "crm_inbox_assigned",
+                "conversation_id": convWarm
+            ]
+        )
+        XCTAssertTrue(warmTapHandled)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(vm.currentDestination, .crm)
+        XCTAssertEqual(vm.crmSelectedSubTab, .inbox)
+        XCTAssertEqual(vm.crmInboxSelectedConversationId, convWarm)
+        XCTAssertEqual(vm.crmInboxActiveThread?.conversation?.conversationId, convWarm)
+
+        // 3. Cold-start tap for CRM_BOD_VIEWER is discarded with 0 calls to /api/crm/inbox/**
+        await vm.performLogout()
+        accessRole = "CRM_BOD_VIEWER"
+        MockURLProtocol.resetRecordedUrls()
+        _ = await pushManager.handleNotificationResponse(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            userInfo: [
+                "event_type": "crm_inbox_message",
+                "conversation_id": convCold
+            ]
+        )
+        vm.currentUser = MiniBiUser(id: "bod-dl-1", username: "bod.dl", fullName: "BOD Viewer")
+        vm.isAuthenticated = true
+        await vm.loadCrmAccess()
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertNil(pushManager.pendingDeepLink)
+        XCTAssertEqual(bridge.requestAuthCallCount, 1, "CRM_BOD_VIEWER MUST NOT trigger push authorization or registration")
+        XCTAssertNil(vm.crmInboxSelectedConversationId)
+        XCTAssertTrue(
+            Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/api/crm/inbox") }.isEmpty,
+            "CRM_BOD_VIEWER MUST make 0 calls to /api/crm/inbox/** even after tapping a stale notification"
+        )
     }
 }

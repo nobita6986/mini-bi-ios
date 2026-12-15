@@ -1023,6 +1023,22 @@ public struct CrmInboxZnsInviteResult: Equatable, Hashable, Sendable {
     }
 }
 
+public struct CrmInboxMarkReadResult: Equatable, Hashable, Sendable {
+    public let conversationId: String
+    public let readThroughAt: String?
+    public let unreadCount: Int?
+
+    public init(
+        conversationId: String,
+        readThroughAt: String? = nil,
+        unreadCount: Int? = nil
+    ) {
+        self.conversationId = conversationId
+        self.readThroughAt = readThroughAt
+        self.unreadCount = unreadCount
+    }
+}
+
 // MARK: - 4. Deterministic Inbox Contract (`CrmInboxContract`)
 
 public enum CrmInboxContract {
@@ -1088,6 +1104,56 @@ public enum CrmInboxContract {
     public static func parseIsoDate(_ raw: String?) -> Date? {
         guard let epoch = parseIsoEpoch(raw) else { return nil }
         return Date(timeIntervalSince1970: epoch)
+    }
+
+    public static func formatIsoUtc(_ date: Date = Date()) -> String {
+        isoDateLock.lock()
+        defer { isoDateLock.unlock() }
+        return isoFracFormatter.string(from: date)
+    }
+
+    /// Returns the original ISO-8601 string with the largest UTC epoch among valid server timestamps.
+    public static func latestServerIsoTimestamp(from rawTimestamps: [String?]) -> String? {
+        var bestEpoch: TimeInterval?
+        var bestRaw: String?
+        for candidate in rawTimestamps {
+            guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  let epoch = parseIsoEpoch(trimmed) else {
+                continue
+            }
+            if let cur = bestEpoch {
+                if epoch > cur {
+                    bestEpoch = epoch
+                    bestRaw = trimmed
+                }
+            } else {
+                bestEpoch = epoch
+                bestRaw = trimmed
+            }
+        }
+        return bestRaw
+    }
+
+    public static func latestServerIsoTimestamp(for thread: CrmInboxThreadDetail) -> String? {
+        var candidates: [String?] = []
+        if let conv = thread.conversation {
+            candidates.append(conv.lastMessageAt)
+            candidates.append(conv.lastInboundAt)
+            candidates.append(conv.lastOutboundAt)
+        }
+        for msg in thread.messages {
+            candidates.append(msg.createdAt)
+        }
+        return latestServerIsoTimestamp(from: candidates)
+    }
+
+    public static func buildMarkReadPayload(readThroughAt: String) -> Result<[String: Any], CrmValidationFailure> {
+        let trimmed = readThroughAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, parseIsoEpoch(trimmed) != nil else {
+            return .failure(CrmValidationFailure(code: "CRM_VALIDATION_ERROR", message: "Mốc thời gian đã đọc không hợp lệ."))
+        }
+        return .success(["read_through_at": trimmed])
     }
 
     /// Generates an Inbox `Idempotency-Key` header value with canonical `crm_<uuid>` prefix.
@@ -2448,6 +2514,46 @@ public final class CrmInboxService: @unchecked Sendable {
                     checked.root ?? [:],
                     fallbackCareCycleId: cleanCycleId,
                     statusCode: response.statusCode
+                ),
+                statusCode: response.statusCode
+            )
+        }
+    }
+
+    /// `POST /api/crm/inbox/conversations/{conversationId}/read` (`{"read_through_at":"<ISO-8601>"}`).
+    public func markConversationRead(
+        conversationId: String,
+        readThroughAt: String
+    ) async -> MiniBiApiResult<CrmInboxMarkReadResult> {
+        guard let cleanId = CrmContract.normalizeUuid(conversationId) else {
+            return .failure(
+                message: BackendHttpClient.codeMessagesVi["CONVERSATION_NOT_FOUND"] ?? "Không tìm thấy hội thoại.",
+                httpStatus: 400,
+                errorCode: "CRM_VALIDATION_ERROR"
+            )
+        }
+        switch CrmInboxContract.buildMarkReadPayload(readThroughAt: readThroughAt) {
+        case .failure(let err):
+            return .failure(message: err.message, httpStatus: 400, errorCode: err.code)
+        case .success(let body):
+            let cleanIso = (body["read_through_at"] as? String) ?? readThroughAt
+            let response = await httpClient.request(
+                method: "POST",
+                path: "/api/crm/inbox/conversations/\(cleanId)/read",
+                jsonBody: body
+            )
+            let checked: (root: [String: Any]?, failure: MiniBiApiResult<CrmInboxMarkReadResult>?) = checkOkEnvelope(response)
+            if let failure = checked.failure { return failure }
+            let root = checked.root ?? [:]
+            let data = CrmInboxContract.unwrapData(root)
+            let unread = data.optNullableInt("total_unread_count", "unread_count")
+                ?? root.optNullableInt("total_unread_count", "unread_count")
+            let syncedIso = data.optNullableString("read_through_at") ?? cleanIso
+            return .success(
+                CrmInboxMarkReadResult(
+                    conversationId: data.optString("conversation_id", defaultValue: cleanId),
+                    readThroughAt: syncedIso,
+                    unreadCount: unread
                 ),
                 statusCode: response.statusCode
             )

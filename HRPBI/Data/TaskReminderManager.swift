@@ -97,6 +97,7 @@ public final class TaskReminderManager: ObservableObject {
     public static let defaultTitle = "Nhắc việc"
     public static let maxTitleLength = 120
     public static let notificationIdentifierPrefix = "hrp_task_reminder_"
+    public static var notificationCategories: Set<UNNotificationCategory> { [] }
 
     private let userDefaults: UserDefaults
     private let storageKey: String
@@ -445,7 +446,7 @@ public final class TaskReminderManager: ObservableObject {
         guard scheduleSystemNotifications else { return }
 
         let center = UNUserNotificationCenter.current()
-        if #available(iOS 16.0, *) {
+        if #available(iOS 17.0, *) {
             center.setBadgeCount(safeCount, withCompletionHandler: nil)
         } else {
             DispatchQueue.main.async {
@@ -517,12 +518,7 @@ public final class TaskReminderNotificationDelegate: NSObject, UNUserNotificatio
         UNUserNotificationCenter.current().delegate = self
     }
 
-    public func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-        let userInfo = notification.request.content.userInfo
+    public func handleWillPresent(userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
         if let reminderId = userInfo["reminder_id"] as? String {
             let soundId = userInfo["sound_id"] as? String
             Task { @MainActor in
@@ -532,15 +528,10 @@ public final class TaskReminderNotificationDelegate: NSObject, UNUserNotificatio
                 }
             }
         }
-        completionHandler([.banner, .list, .sound, .badge])
+        return [.banner, .list, .sound, .badge]
     }
 
-    public func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
-        let userInfo = response.notification.request.content.userInfo
+    public func handleDidReceive(userInfo: [AnyHashable: Any]) {
         if let reminderId = userInfo["reminder_id"] as? String {
             Task { @MainActor in
                 _ = TaskReminderManager.shared.onNotificationTriggered(id: reminderId)
@@ -551,6 +542,22 @@ public final class TaskReminderNotificationDelegate: NSObject, UNUserNotificatio
                 self.onOpenBulletinNotification?(bulletinId)
             }
         }
+    }
+
+    public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler(handleWillPresent(userInfo: notification.request.content.userInfo))
+    }
+
+    public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        handleDidReceive(userInfo: response.notification.request.content.userInfo)
         completionHandler()
     }
 }
