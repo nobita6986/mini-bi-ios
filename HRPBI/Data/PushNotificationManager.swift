@@ -44,7 +44,7 @@ public enum PushNotificationContract {
         let replyAction = UNTextInputNotificationAction(
             identifier: actionCrmReply,
             title: quickReplyTitleVi,
-            options: [],
+            options: [.authenticationRequired],
             textInputButtonTitle: quickReplyButtonTitleVi,
             textInputPlaceholder: quickReplyPlaceholderVi
         )
@@ -331,8 +331,8 @@ public protocol PushSystemBridge: AnyObject, Sendable {
     func setNotificationDelegate(_ delegate: UNUserNotificationCenterDelegate)
     func registerMergedNotificationCategories(_ categories: Set<UNNotificationCategory>)
     func requestAuthorizationAndRegisterForRemoteNotifications()
-    func setAppIconBadgeCount(_ count: Int)
-    func removeDeliveredNotifications(forConversationId conversationId: String)
+    func setAppIconBadgeCount(_ count: Int) async
+    func removeDeliveredNotifications(forConversationId conversationId: String) async
     func postLocalNotification(
         identifier: String,
         title: String,
@@ -340,7 +340,7 @@ public protocol PushSystemBridge: AnyObject, Sendable {
         categoryIdentifier: String?,
         threadIdentifier: String?,
         userInfo: [AnyHashable: Any]
-    )
+    ) async
 }
 
 public final class SystemPushNotificationBridge: PushSystemBridge, @unchecked Sendable {
@@ -372,36 +372,35 @@ public final class SystemPushNotificationBridge: PushSystemBridge, @unchecked Se
         }
     }
 
-    public func setAppIconBadgeCount(_ count: Int) {
+    public func setAppIconBadgeCount(_ count: Int) async {
         let safeCount = max(0, count)
         if #available(iOS 17.0, *) {
-            UNUserNotificationCenter.current().setBadgeCount(safeCount, withCompletionHandler: nil)
+            try? await UNUserNotificationCenter.current().setBadgeCount(safeCount)
         } else {
-            DispatchQueue.main.async {
+            await MainActor.run {
                 UIApplication.shared.applicationIconBadgeNumber = safeCount
             }
         }
     }
 
-    public func removeDeliveredNotifications(forConversationId conversationId: String) {
+    public func removeDeliveredNotifications(forConversationId conversationId: String) async {
         let cleanId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanId.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
-        center.getDeliveredNotifications { delivered in
-            let matchedIds = delivered.compactMap { notif -> String? in
-                let content = notif.request.content
-                let threadId = content.threadIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let infoConv = (content.userInfo["conversation_id"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-                if threadId == cleanId || infoConv == cleanId {
-                    return notif.request.identifier
-                }
-                return nil
+        let delivered = await center.deliveredNotifications()
+        let matchedIds = delivered.compactMap { notif -> String? in
+            let content = notif.request.content
+            let threadId = content.threadIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let infoConv = (content.userInfo["conversation_id"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if threadId == cleanId || infoConv == cleanId {
+                return notif.request.identifier
             }
-            if !matchedIds.isEmpty {
-                center.removeDeliveredNotifications(withIdentifiers: matchedIds)
-            }
+            return nil
+        }
+        if !matchedIds.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: matchedIds)
         }
     }
 
@@ -412,7 +411,7 @@ public final class SystemPushNotificationBridge: PushSystemBridge, @unchecked Se
         categoryIdentifier: String?,
         threadIdentifier: String?,
         userInfo: [AnyHashable: Any]
-    ) {
+    ) async {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -426,7 +425,7 @@ public final class SystemPushNotificationBridge: PushSystemBridge, @unchecked Se
         content.userInfo = userInfo
 
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        try? await UNUserNotificationCenter.current().add(request)
     }
 }
 
@@ -435,8 +434,8 @@ public final class NoopPushNotificationBridge: PushSystemBridge, @unchecked Send
     public func setNotificationDelegate(_ delegate: UNUserNotificationCenterDelegate) {}
     public func registerMergedNotificationCategories(_ categories: Set<UNNotificationCategory>) {}
     public func requestAuthorizationAndRegisterForRemoteNotifications() {}
-    public func setAppIconBadgeCount(_ count: Int) {}
-    public func removeDeliveredNotifications(forConversationId conversationId: String) {}
+    public func setAppIconBadgeCount(_ count: Int) async {}
+    public func removeDeliveredNotifications(forConversationId conversationId: String) async {}
     public func postLocalNotification(
         identifier: String,
         title: String,
@@ -444,7 +443,7 @@ public final class NoopPushNotificationBridge: PushSystemBridge, @unchecked Send
         categoryIdentifier: String?,
         threadIdentifier: String?,
         userInfo: [AnyHashable: Any]
-    ) {}
+    ) async {}
 }
 
 // MARK: - 4. PushNotificationManager (Direct APNs, Unified Delegate, Lock-Screen Quick Reply & Badge Sync)
@@ -475,16 +474,38 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
     private var activeForegroundConversationIdInternal: String?
     private var pendingDeepLinkInternal: CrmPushDeepLinkTarget?
 
+    private var onOpenCrmConversationInternal: ((CrmPushDeepLinkTarget) -> Void)?
+    private var onForegroundActiveConversationPushInternal: ((CrmPushPayload) -> Void)?
+    private var onForegroundBackgroundConversationPushInternal: ((CrmPushPayload) -> Void)?
+    private var onSilentSyncReceivedInternal: ((CrmPushPayload) -> Void)?
+    private var onQuickReplySucceededInternal: ((String, CrmInboxSendMessageResult, CrmPushPayload?) async -> Bool)?
+
     /// Invoked on `@MainActor` when user taps a CRM notification banner or `CRM_OPEN_ACTION`.
-    public var onOpenCrmConversation: ((CrmPushDeepLinkTarget) -> Void)?
+    public var onOpenCrmConversation: ((CrmPushDeepLinkTarget) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return onOpenCrmConversationInternal }
+        set { lock.lock(); onOpenCrmConversationInternal = newValue; lock.unlock() }
+    }
     /// Invoked on `@MainActor` when a CRM push arrives while the user is actively viewing that same conversation in foreground.
-    public var onForegroundActiveConversationPush: ((CrmPushPayload) -> Void)?
+    public var onForegroundActiveConversationPush: ((CrmPushPayload) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return onForegroundActiveConversationPushInternal }
+        set { lock.lock(); onForegroundActiveConversationPushInternal = newValue; lock.unlock() }
+    }
     /// Invoked on `@MainActor` when a CRM push arrives in foreground for a conversation not currently open.
-    public var onForegroundBackgroundConversationPush: ((CrmPushPayload) -> Void)?
+    public var onForegroundBackgroundConversationPush: ((CrmPushPayload) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return onForegroundBackgroundConversationPushInternal }
+        set { lock.lock(); onForegroundBackgroundConversationPushInternal = newValue; lock.unlock() }
+    }
     /// Invoked on `@MainActor` when a silent `crm_inbox_sync` push arrives.
-    public var onSilentSyncReceived: ((CrmPushPayload) -> Void)?
-    /// Invoked on `@MainActor` after Lock-Screen Quick Reply succeeds.
-    public var onQuickReplySucceeded: ((String, CrmInboxSendMessageResult, CrmPushPayload?) -> Void)?
+    public var onSilentSyncReceived: ((CrmPushPayload) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return onSilentSyncReceivedInternal }
+        set { lock.lock(); onSilentSyncReceivedInternal = newValue; lock.unlock() }
+    }
+    /// Invoked after Lock-Screen Quick Reply succeeds. Returns `true` ONLY when an active authenticated ViewModel
+    /// handled badge/reload; returns `false` (e.g. cold-launch before bootstrap) so `PushNotificationManager` updates badge safely.
+    public var onQuickReplySucceeded: ((String, CrmInboxSendMessageResult, CrmPushPayload?) async -> Bool)? {
+        get { lock.lock(); defer { lock.unlock() }; return onQuickReplySucceededInternal }
+        set { lock.lock(); onQuickReplySucceededInternal = newValue; lock.unlock() }
+    }
 
     public init(
         httpClient: BackendHttpClient = .shared,
@@ -610,8 +631,10 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         sessionContextInternal = context
         lock.unlock()
 
-        if let context, !context.isPartner, !context.appUserId.isEmpty {
+        if let context, !context.isPartner, !context.isBodViewer, !context.appUserId.isEmpty {
             userDefaults.set(context.appUserId, forKey: PushNotificationContract.lastActorUserIdDefaultsKey)
+        } else if let context, context.isPartner || context.isBodViewer {
+            userDefaults.removeObject(forKey: PushNotificationContract.lastActorUserIdDefaultsKey)
         }
     }
 
@@ -697,12 +720,31 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         }
     }
 
-    /// Best-effort `DELETE /api/push/devices?platform=ios_apns&device_id=<id>` called BEFORE logout clears Keychain cookies.
-    @discardableResult
-    public func unregisterCurrentDevice(clearBadge: Bool = true, force: Bool = false) async -> Bool {
-        let shouldCallApi: Bool
+    /// Strictly permits `DELETE /api/push/devices` ONLY when the active session belongs to a non-Partner,
+    /// non-`CRM_BOD_VIEWER` HRP user whose `(host, appUserId)` matches the registered key prefix.
+    private func canCallDeleteApiLocked(force: Bool) -> Bool {
+        guard let context = sessionContextInternal,
+              !context.isPartner,
+              !context.isBodViewer,
+              !context.host.isEmpty,
+              !context.appUserId.isEmpty else {
+            return false
+        }
+        if force { return true }
+        let expectedPrefix = "\(context.host)|\(context.appUserId.lowercased())|"
+        if let lastKey = lastRegisteredKeyInternal, lastKey.hasPrefix(expectedPrefix) {
+            return true
+        }
+        if let inFlightKey = inFlightRegistrationKeyInternal, inFlightKey.hasPrefix(expectedPrefix) {
+            return true
+        }
+        return false
+    }
+
+    /// Clears local push registration & actor state without issuing any HTTP request
+    /// (used on Partner closure and `bootstrapSession()` HTTP 401).
+    public func clearLocalPushState(clearBadge: Bool = true) {
         lock.lock()
-        shouldCallApi = force || lastRegisteredKeyInternal != nil || inFlightRegistrationKeyInternal != nil
         sessionContextInternal = nil
         lastRegisteredKeyInternal = nil
         inFlightRegistrationKeyInternal = nil
@@ -715,6 +757,44 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
 
         if clearBadge {
             syncBadgeCount(0)
+        }
+    }
+
+    public func clearLocalPushStateAsync(clearBadge: Bool = true) async {
+        lock.lock()
+        sessionContextInternal = nil
+        lastRegisteredKeyInternal = nil
+        inFlightRegistrationKeyInternal = nil
+        pendingDeepLinkInternal = nil
+        activeForegroundConversationIdInternal = nil
+        lock.unlock()
+
+        userDefaults.removeObject(forKey: PushNotificationContract.lastRegisteredKeyDefaultsKey)
+        userDefaults.removeObject(forKey: PushNotificationContract.lastActorUserIdDefaultsKey)
+
+        if clearBadge {
+            await syncBadgeCountAsync(0)
+        }
+    }
+
+    /// Best-effort `DELETE /api/push/devices?platform=ios_apns&device_id=<id>` called BEFORE logout clears Keychain cookies.
+    @discardableResult
+    public func unregisterCurrentDevice(clearBadge: Bool = true, force: Bool = false) async -> Bool {
+        let shouldCallApi: Bool
+        lock.lock()
+        shouldCallApi = canCallDeleteApiLocked(force: force)
+        sessionContextInternal = nil
+        lastRegisteredKeyInternal = nil
+        inFlightRegistrationKeyInternal = nil
+        pendingDeepLinkInternal = nil
+        activeForegroundConversationIdInternal = nil
+        lock.unlock()
+
+        userDefaults.removeObject(forKey: PushNotificationContract.lastRegisteredKeyDefaultsKey)
+        userDefaults.removeObject(forKey: PushNotificationContract.lastActorUserIdDefaultsKey)
+
+        if clearBadge {
+            await syncBadgeCountAsync(0)
         }
 
         guard shouldCallApi else { return false }
@@ -737,52 +817,79 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
     ) -> Task<Bool, Never>? {
         let shouldCallApi: Bool
         lock.lock()
-        shouldCallApi = force || lastRegisteredKeyInternal != nil || inFlightRegistrationKeyInternal != nil
+        shouldCallApi = canCallDeleteApiLocked(force: force)
         sessionContextInternal = nil
         lastRegisteredKeyInternal = nil
         inFlightRegistrationKeyInternal = nil
         pendingDeepLinkInternal = nil
         activeForegroundConversationIdInternal = nil
+        if clearBadge {
+            lastSyncedBadgeCountInternal = 0
+        }
         lock.unlock()
 
         userDefaults.removeObject(forKey: PushNotificationContract.lastRegisteredKeyDefaultsKey)
         userDefaults.removeObject(forKey: PushNotificationContract.lastActorUserIdDefaultsKey)
 
-        if clearBadge {
-            syncBadgeCount(0)
+        var preparedReq: URLRequest? = nil
+        if shouldCallApi {
+            let deviceId = getOrCreateDeviceId()
+            preparedReq = httpClient.makeRequest(
+                method: "DELETE",
+                path: PushNotificationContract.devicesEndpointPath,
+                queryItems: PushNotificationContract.buildUnregisterDeviceQueryItems(deviceId: deviceId)
+            )
         }
 
-        guard shouldCallApi else { return nil }
-        let deviceId = getOrCreateDeviceId()
-        guard let preparedReq = httpClient.makeRequest(
-            method: "DELETE",
-            path: PushNotificationContract.devicesEndpointPath,
-            queryItems: PushNotificationContract.buildUnregisterDeviceQueryItems(deviceId: deviceId)
-        ) else {
-            return nil
-        }
+        guard clearBadge || preparedReq != nil else { return nil }
         let client = httpClient
+        let bridge = systemBridge
         return Task {
-            let response = await client.sendPreparedRequest(preparedReq, saveCookies: false)
+            if clearBadge {
+                await bridge.setAppIconBadgeCount(0)
+            }
+            guard let req = preparedReq else { return false }
+            let response = await client.sendPreparedRequest(req, saveCookies: false)
             return response.isSuccess
         }
     }
 
     // MARK: - Badge & Delivered Notification Helpers
 
+    public func syncBadgeCountAsync(_ count: Int) async {
+        let safeCount = max(0, count)
+        lock.lock()
+        lastSyncedBadgeCountInternal = safeCount
+        lock.unlock()
+        await systemBridge.setAppIconBadgeCount(safeCount)
+    }
+
     public func syncBadgeCount(_ count: Int) {
         let safeCount = max(0, count)
         lock.lock()
         lastSyncedBadgeCountInternal = safeCount
         lock.unlock()
-        systemBridge.setAppIconBadgeCount(safeCount)
+        let bridge = systemBridge
+        Task {
+            await bridge.setAppIconBadgeCount(safeCount)
+        }
+    }
+
+    public func removeDeliveredNotificationsAsync(forConversationId conversationId: String) async {
+        let cleanId = CrmContract.normalizeUuid(conversationId)
+            ?? conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+        await systemBridge.removeDeliveredNotifications(forConversationId: cleanId)
     }
 
     public func removeDeliveredNotifications(forConversationId conversationId: String) {
         let cleanId = CrmContract.normalizeUuid(conversationId)
             ?? conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else { return }
-        systemBridge.removeDeliveredNotifications(forConversationId: cleanId)
+        let bridge = systemBridge
+        Task {
+            await bridge.removeDeliveredNotifications(forConversationId: cleanId)
+        }
     }
 
     public func setActiveForegroundState(isAppActive: Bool, conversationId: String?) {
@@ -798,7 +905,7 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
     public func enqueueOrDispatchDeepLink(_ target: CrmPushDeepLinkTarget) {
         lock.lock()
         pendingDeepLinkInternal = target
-        let handler = onOpenCrmConversation
+        let handler = onOpenCrmConversationInternal
         lock.unlock()
 
         if let handler {
@@ -846,20 +953,20 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         lock.lock()
         let activeInForeground = isAppActiveInternal
         let activeConv = activeForegroundConversationIdInternal
+        let activeCallback = onForegroundActiveConversationPushInternal
+        let backgroundCallback = onForegroundBackgroundConversationPushInternal
         lock.unlock()
 
         if activeInForeground,
            let incomingConv = payload.conversationId,
            let activeConv,
            incomingConv.caseInsensitiveCompare(activeConv) == .orderedSame {
-            let activeCallback = onForegroundActiveConversationPush
             DispatchQueue.main.async {
                 activeCallback?(payload)
             }
             return []
         }
 
-        let backgroundCallback = onForegroundBackgroundConversationPush
         DispatchQueue.main.async {
             backgroundCallback?(payload)
         }
@@ -895,7 +1002,7 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         if actionIdentifier == UNNotificationDefaultActionIdentifier
             || actionIdentifier == PushNotificationContract.actionCrmOpen {
             if let convId = payload.conversationId, !convId.isEmpty {
-                removeDeliveredNotifications(forConversationId: convId)
+                await removeDeliveredNotificationsAsync(forConversationId: convId)
                 enqueueOrDispatchDeepLink(
                     CrmPushDeepLinkTarget(conversationId: convId, careCycleId: payload.careCycleId)
                 )
@@ -908,6 +1015,24 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
     }
 
     private func handleQuickReplyAction(payload: CrmPushPayload, rawUserText: String) async -> Bool {
+        let blockedByRole: Bool
+        lock.lock()
+        blockedByRole = (sessionContextInternal?.isPartner == true)
+            || (sessionContextInternal?.isBodViewer == true)
+        lock.unlock()
+        if blockedByRole {
+            return false
+        }
+
+        if let payloadHostRaw = payload.serverHost?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !payloadHostRaw.isEmpty {
+            let normalizedPayloadHost = CrmInboxLocalReadStore.normalizeServerHost(payloadHostRaw)
+            let currentHost = CrmInboxLocalReadStore.normalizeServerHost(httpClient.baseUrl)
+            if !normalizedPayloadHost.isEmpty && !currentHost.isEmpty && normalizedPayloadHost != currentHost {
+                return false
+            }
+        }
+
         guard let rawConvId = payload.conversationId,
               let cleanConvId = CrmContract.normalizeUuid(rawConvId) else {
             return false
@@ -927,7 +1052,7 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
 
         switch sendResult {
         case .success(let sent, _):
-            removeDeliveredNotifications(forConversationId: cleanConvId)
+            await removeDeliveredNotificationsAsync(forConversationId: cleanConvId)
             updateLocalReadStoreAfterQuickReply(
                 conversationId: cleanConvId,
                 sentResult: sent,
@@ -935,23 +1060,27 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
             )
 
             let currentBadge: Int
+            let callback: ((String, CrmInboxSendMessageResult, CrmPushPayload?) async -> Bool)?
             lock.lock()
             currentBadge = lastSyncedBadgeCountInternal
-            let callback = onQuickReplySucceeded
+            callback = onQuickReplySucceededInternal
             lock.unlock()
 
+            let handledByViewModel: Bool
             if let callback {
-                await MainActor.run {
-                    callback(cleanConvId, sent, payload)
-                }
+                handledByViewModel = await callback(cleanConvId, sent, payload)
             } else {
+                handledByViewModel = false
+            }
+
+            if !handledByViewModel {
                 let referenceBadge = payload.unreadCount ?? currentBadge
-                syncBadgeCount(max(0, referenceBadge - 1))
+                await syncBadgeCountAsync(max(0, referenceBadge - 1))
             }
             return true
 
         case .failure:
-            postQuickReplyFailureNotification(conversationId: cleanConvId, payload: payload)
+            await postQuickReplyFailureNotification(conversationId: cleanConvId, payload: payload)
             return false
         }
     }
@@ -984,7 +1113,7 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         )
     }
 
-    private func postQuickReplyFailureNotification(conversationId: String, payload: CrmPushPayload) {
+    private func postQuickReplyFailureNotification(conversationId: String, payload: CrmPushPayload) async {
         let title: String
         if let sender = payload.senderName?.trimmingCharacters(in: .whitespacesAndNewlines), !sender.isEmpty {
             title = sender
@@ -1003,7 +1132,7 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
             userInfo["channel_kind"] = channelKind
         }
 
-        systemBridge.postLocalNotification(
+        await systemBridge.postLocalNotification(
             identifier: "\(PushNotificationContract.quickReplyErrorNotificationPrefix)\(conversationId)",
             title: title,
             body: PushNotificationContract.quickReplyErrorBodyVi,
@@ -1021,10 +1150,10 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
 
         if payload.eventType == .crmInboxSync {
             if let unread = payload.unreadCount {
-                syncBadgeCount(unread)
+                await syncBadgeCountAsync(unread)
             }
             if let convId = payload.conversationId, !convId.isEmpty {
-                removeDeliveredNotifications(forConversationId: convId)
+                await removeDeliveredNotificationsAsync(forConversationId: convId)
                 if let readIso = payload.sentAt {
                     let activeUserId: String?
                     lock.lock()
@@ -1052,10 +1181,26 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         }
 
         if let unread = payload.unreadCount {
-            syncBadgeCount(unread)
+            await syncBadgeCountAsync(unread)
         }
-        let bgCallback = onForegroundBackgroundConversationPush
-        if let bgCallback {
+
+        lock.lock()
+        let activeInForeground = isAppActiveInternal
+        let activeConv = activeForegroundConversationIdInternal
+        let activeCallback = onForegroundActiveConversationPushInternal
+        let bgCallback = onForegroundBackgroundConversationPushInternal
+        lock.unlock()
+
+        if activeInForeground,
+           let incomingConv = payload.conversationId,
+           let activeConv,
+           incomingConv.caseInsensitiveCompare(activeConv) == .orderedSame {
+            if let activeCallback {
+                await MainActor.run {
+                    activeCallback(payload)
+                }
+            }
+        } else if let bgCallback {
             await MainActor.run {
                 bgCallback(payload)
             }

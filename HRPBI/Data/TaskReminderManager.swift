@@ -440,21 +440,15 @@ public final class TaskReminderManager: ObservableObject {
         center.removeDeliveredNotifications(withIdentifiers: [requestId])
     }
 
+    /// Tracks unread HRPartner Bulletin count and cleans up delivered/pending bulletin notifications when `0`.
+    /// Note: OS App Icon Badge is exclusively driven by `PushNotificationManager` (single source of truth for CRM APNs badge).
     public func syncAppIconBadgeCount(_ unreadCount: Int) {
         let safeCount = max(0, unreadCount)
         lastSyncedAppBadgeCount = safeCount
         guard scheduleSystemNotifications else { return }
 
-        let center = UNUserNotificationCenter.current()
-        if #available(iOS 17.0, *) {
-            center.setBadgeCount(safeCount, withCompletionHandler: nil)
-        } else {
-            DispatchQueue.main.async {
-                UIApplication.shared.applicationIconBadgeNumber = safeCount
-            }
-        }
-
         if safeCount == 0 {
+            let center = UNUserNotificationCenter.current()
             center.getDeliveredNotifications { delivered in
                 let bulletinIds = delivered
                     .map(\.request.identifier)
@@ -480,7 +474,7 @@ public final class TaskReminderManager: ObservableObject {
         delaySeconds: TimeInterval = 1.0
     ) {
         guard scheduleSystemNotifications else { return }
-        let safeBadge = max(1, unreadCount)
+        _ = unreadCount
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             guard granted else { return }
@@ -492,7 +486,6 @@ public final class TaskReminderManager: ObservableObject {
             content.subtitle = bulletin.title
             content.body = bulletin.summary
             content.sound = .default
-            content.badge = NSNumber(value: safeBadge)
             content.userInfo = [
                 "bulletin_id": bulletin.id,
                 "type": "HR_BULLETIN"
