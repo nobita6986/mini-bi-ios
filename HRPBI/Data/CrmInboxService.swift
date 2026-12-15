@@ -151,6 +151,7 @@ public enum CrmInboxWindowStatusTone: String, Equatable, Hashable, Sendable {
 public struct CrmInboxWindowStatus: Equatable, Hashable, Sendable {
     public let kind: CrmInboxWindowStatusKind
     public let title: String
+    public let compactTitle: String
     public let secondaryText: String?
     public let canSendMessage: Bool
     public let recommendZnsInvite: Bool
@@ -159,6 +160,7 @@ public struct CrmInboxWindowStatus: Equatable, Hashable, Sendable {
     public init(
         kind: CrmInboxWindowStatusKind,
         title: String,
+        compactTitle: String? = nil,
         secondaryText: String? = nil,
         canSendMessage: Bool,
         recommendZnsInvite: Bool,
@@ -166,6 +168,7 @@ public struct CrmInboxWindowStatus: Equatable, Hashable, Sendable {
     ) {
         self.kind = kind
         self.title = title
+        self.compactTitle = compactTitle ?? title
         self.secondaryText = secondaryText
         self.canSendMessage = canSendMessage
         self.recommendZnsInvite = recommendZnsInvite
@@ -183,6 +186,7 @@ public enum CrmInboxLabels {
     public static let tabMyAssigned = "Hội thoại của tôi"
 
     public static let slaBreachedBadge = "Quá hạn 10 phút"
+    public static let slaBreachedCompactBadge = "Quá hạn >10p"
     public static let claimNextButton = "Nhận tiếp theo"
     public static let sec03HelperText = "Nhận hoặc giao phụ trách hội thoại để bắt đầu gửi tin nhắn"
     public static let sec03ClaimNowButton = "Nhận tư vấn ngay"
@@ -193,6 +197,7 @@ public enum CrmInboxLabels {
     public static let znsBadgeLabel = "Lời mời ZNS"
     public static let sendZnsInviteCta = "Gửi lời mời ZNS"
     public static let openProfile360Cta = "Mở hồ sơ 360°"
+    public static let openProfile360CompactChip = "Hồ sơ 360°"
     public static let openChatThreadCta = "Mở khung chat"
     public static let attachPhoneManualCta = "Gắn SĐT"
     public static let attachPhoneBannerCta = "+ Gắn SĐT"
@@ -231,6 +236,7 @@ public enum CrmInboxLabels {
             tabCapturedOrConverted,
             tabMyAssigned,
             slaBreachedBadge,
+            slaBreachedCompactBadge,
             claimNextButton,
             sec03HelperText,
             sec03ClaimNowButton,
@@ -240,6 +246,7 @@ public enum CrmInboxLabels {
             znsBadgeLabel,
             sendZnsInviteCta,
             openProfile360Cta,
+            openProfile360CompactChip,
             openChatThreadCta,
             attachPhoneManualCta,
             attachPhoneBannerCta,
@@ -1035,13 +1042,52 @@ public enum CrmInboxContract {
         return f
     }()
 
-    public static func parseIsoDate(_ raw: String?) -> Date? {
+    private static let isoFracRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}(?::?\d{2})?)$"#,
+        options: [.caseInsensitive]
+    )
+
+    public static func parseIsoEpoch(_ raw: String?) -> TimeInterval? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
+        if let regex = isoFracRegex {
+            let ns = trimmed as NSString
+            if let match = regex.firstMatch(in: trimmed, options: [], range: NSRange(location: 0, length: ns.length)) {
+                let datePart = ns.substring(with: match.range(at: 1))
+                let timePart = ns.substring(with: match.range(at: 2))
+                var tzPart = ns.substring(with: match.range(at: 4)).uppercased()
+                if tzPart != "Z" && tzPart.count == 3 {
+                    tzPart += ":00"
+                }
+                let wholeIso = "\(datePart)T\(timePart)\(tzPart)"
+                isoDateLock.lock()
+                let baseDate = isoPlainFormatter.date(from: wholeIso)
+                isoDateLock.unlock()
+                if let baseDate {
+                    var epoch = baseDate.timeIntervalSince1970
+                    let fracRange = match.range(at: 3)
+                    if fracRange.location != NSNotFound, fracRange.length > 0 {
+                        let fracStr = ns.substring(with: fracRange)
+                        if let fracVal = Double("0.\(fracStr)") {
+                            epoch += fracVal
+                        }
+                    }
+                    return epoch
+                }
+            }
+        }
         isoDateLock.lock()
         defer { isoDateLock.unlock() }
-        return isoFracFormatter.date(from: trimmed) ?? isoPlainFormatter.date(from: trimmed)
+        if let d = isoFracFormatter.date(from: trimmed) ?? isoPlainFormatter.date(from: trimmed) {
+            return d.timeIntervalSince1970
+        }
+        return nil
+    }
+
+    public static func parseIsoDate(_ raw: String?) -> Date? {
+        guard let epoch = parseIsoEpoch(raw) else { return nil }
+        return Date(timeIntervalSince1970: epoch)
     }
 
     /// Generates an Inbox `Idempotency-Key` header value with canonical `crm_<uuid>` prefix.
@@ -1092,6 +1138,7 @@ public enum CrmInboxContract {
             return CrmInboxWindowStatus(
                 kind: .noConversation,
                 title: CrmInboxLabels.windowNoConversationTitle,
+                compactTitle: "Chưa có hội thoại OA / Fanpage",
                 secondaryText: nil,
                 canSendMessage: false,
                 recommendZnsInvite: true,
@@ -1104,6 +1151,7 @@ public enum CrmInboxContract {
             return CrmInboxWindowStatus(
                 kind: .windowExpired,
                 title: CrmInboxLabels.windowExpiredTitle,
+                compactTitle: "Hết phiên chat tự do",
                 secondaryText: nil,
                 canSendMessage: false,
                 recommendZnsInvite: true,
@@ -1111,31 +1159,36 @@ public enum CrmInboxContract {
             )
         }
 
-        let freeBannerTitle = formatFreeWindowBannerTitle(
-            expiresAtRaw: thread.freeWindowExpiresAt ?? conv.freeWindowExpiresAt,
-            now: now
-        )
-        let apiBannerTitle = formatApiWindowBannerTitle(
-            expiresAtRaw: thread.apiWindowExpiresAt ?? conv.apiWindowExpiresAt,
-            now: now
-        )
+        let freeExpiresRaw = thread.freeWindowExpiresAt ?? conv.freeWindowExpiresAt
+        let apiExpiresRaw = thread.apiWindowExpiresAt ?? conv.apiWindowExpiresAt
+        let freeBannerTitle = formatFreeWindowBannerTitle(expiresAtRaw: freeExpiresRaw, now: now)
+        let freeCompactTitle = formatFreeWindowCompactTitle(expiresAtRaw: freeExpiresRaw, now: now)
+        let apiBannerTitle = formatApiWindowBannerTitle(expiresAtRaw: apiExpiresRaw, now: now)
+        let apiCompactTitle = formatApiWindowCompactTitle(expiresAtRaw: apiExpiresRaw, now: now)
 
         // 3. Human takeover active (Bot paused)
         if thread.humanActive {
-            let title: String = {
+            let (title, compact): (String, String) = {
                 if let untilDate = parseIsoDate(thread.humanActiveUntil ?? conv.humanActiveUntil) {
                     let diff = untilDate.timeIntervalSince(now)
                     if diff > 0 {
                         let mins = max(1, Int(ceil(diff / 60.0)))
-                        return "Đang nhường nhân viên tư vấn (Bot tạm dừng · còn \(mins)p)"
+                        return (
+                            "Đang nhường nhân viên tư vấn (Bot tạm dừng · còn \(mins)p)",
+                            "Nhường TVV · còn \(mins)p"
+                        )
                     }
                 }
-                return "Đang nhường nhân viên tư vấn (Bot tạm dừng)"
+                return (
+                    "Đang nhường nhân viên tư vấn (Bot tạm dừng)",
+                    "Nhường TVV · Bot tạm dừng"
+                )
             }()
             let secondary = thread.freeWindowOpen ? freeBannerTitle : apiBannerTitle
             return CrmInboxWindowStatus(
                 kind: .humanActive,
                 title: title,
+                compactTitle: compact,
                 secondaryText: secondary,
                 canSendMessage: true,
                 recommendZnsInvite: false,
@@ -1148,6 +1201,7 @@ public enum CrmInboxContract {
             return CrmInboxWindowStatus(
                 kind: .freeWindowOpen,
                 title: freeBannerTitle,
+                compactTitle: freeCompactTitle,
                 secondaryText: nil,
                 canSendMessage: true,
                 recommendZnsInvite: false,
@@ -1159,11 +1213,47 @@ public enum CrmInboxContract {
         return CrmInboxWindowStatus(
             kind: .apiWindowOpen,
             title: apiBannerTitle,
+            compactTitle: apiCompactTitle,
             secondaryText: CrmInboxLabels.windowApiSecondaryText,
             canSendMessage: true,
             recommendZnsInvite: false,
             tone: .info
         )
+    }
+
+    private static func formatFreeWindowCompactTitle(
+        expiresAtRaw: String?,
+        now: Date
+    ) -> String {
+        guard let until = parseIsoDate(expiresAtRaw) else {
+            return "Miễn phí"
+        }
+        let diff = until.timeIntervalSince(now)
+        if diff <= 0 {
+            return "Miễn phí · sắp hết"
+        }
+        if diff >= 3600 {
+            let hours = max(1, Int(diff / 3600.0))
+            return "Miễn phí · còn \(hours)g"
+        }
+        let mins = max(1, Int(ceil(diff / 60.0)))
+        return "Miễn phí · còn \(mins)p"
+    }
+
+    private static func formatApiWindowCompactTitle(
+        expiresAtRaw: String?,
+        now: Date
+    ) -> String {
+        guard let until = parseIsoDate(expiresAtRaw) else {
+            return "CSKH 7 ngày"
+        }
+        if until.timeIntervalSince(now) <= 0 {
+            return "Trong CSKH 7 ngày"
+        }
+        if let remaining = formatApiWindowRemaining(expiresAtRaw: expiresAtRaw, now: now) {
+            return "CSKH 7 ngày · còn \(remaining)"
+        }
+        return "CSKH 7 ngày"
     }
 
     private static func formatFreeWindowRemaining(
@@ -2278,5 +2368,248 @@ public final class CrmInboxService: @unchecked Sendable {
                 statusCode: response.statusCode
             )
         }
+    }
+}
+
+// MARK: - 6. PA 2B: Clock-Skew-Proof Local Read Watermark Store (`CrmInboxLocalReadStore`)
+
+/// Persists per-conversation read watermarks locally in `UserDefaults` scoped strictly by `(serverHost, actorUserId)`.
+/// Invariant: ONLY server ISO8601 timestamps (`lastMessageAt` / `lastInboundAt` / `lastOutboundAt` / `message.createdAt`)
+/// are ever used as watermarks — NEVER device `Date()`, preventing device clock-skew bugs.
+public final class CrmInboxLocalReadStore {
+    public static let keyPrefix = "hrp.crm.inbox.read_watermarks.v1"
+    private static let maxStoredConversations = 500
+    private static let epochComparisonEpsilon: TimeInterval = 1e-7
+
+    private let lock = NSLock()
+    private let userDefaults: UserDefaults
+    private var activeScopeKey: String?
+    private var memoryWatermarks: [String: TimeInterval] = [:]
+
+    public init(
+        serverHost: String = "",
+        actorUserId: String = "",
+        userDefaults: UserDefaults = .standard
+    ) {
+        self.userDefaults = userDefaults
+        if !serverHost.isEmpty && !actorUserId.isEmpty {
+            bindScope(serverHost: serverHost, actorUserId: actorUserId)
+        }
+    }
+
+    public static func normalizeServerHost(_ rawBaseUrlOrHost: String) -> String {
+        let trimmed = rawBaseUrlOrHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let comps = URLComponents(string: trimmed),
+           let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !host.isEmpty {
+            if let port = comps.port, port != 80 && port != 443 {
+                return "\(host):\(port)"
+            }
+            return host
+        }
+        return trimmed
+            .lowercased()
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+            .split(separator: "/")
+            .first
+            .map(String.init) ?? ""
+    }
+
+    public static func storageKey(serverHost: String, actorUserId: String) -> String? {
+        let cleanHost = normalizeServerHost(serverHost)
+        let cleanUser = actorUserId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanHost.isEmpty, !cleanUser.isEmpty else { return nil }
+        return "\(keyPrefix)|\(cleanHost)|\(cleanUser)"
+    }
+
+    public static func normalizeConversationKey(_ conversationId: String?) -> String? {
+        guard let clean = conversationId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !clean.isEmpty else {
+            return nil
+        }
+        return clean
+    }
+
+    /// Parses server ISO8601 timestamps (with or without fractional seconds) into UTC epoch seconds.
+    /// Never falls back to `Date()`.
+    public static func latestServerTimestampEpoch(from rawTimestamps: [String?]) -> TimeInterval? {
+        var latest: TimeInterval?
+        for raw in rawTimestamps {
+            guard let epoch = CrmInboxContract.parseIsoEpoch(raw) else { continue }
+            if let cur = latest {
+                if epoch > cur { latest = epoch }
+            } else {
+                latest = epoch
+            }
+        }
+        return latest
+    }
+
+    public static func latestServerTimestampEpoch(for summary: CrmInboxConversationSummary) -> TimeInterval? {
+        latestServerTimestampEpoch(from: [
+            summary.lastMessageAt,
+            summary.lastInboundAt,
+            summary.lastOutboundAt
+        ])
+    }
+
+    public static func latestServerTimestampEpoch(for thread: CrmInboxThreadDetail) -> TimeInterval? {
+        var candidates: [String?] = []
+        if let conv = thread.conversation {
+            candidates.append(conv.lastMessageAt)
+            candidates.append(conv.lastInboundAt)
+            candidates.append(conv.lastOutboundAt)
+        }
+        for msg in thread.messages {
+            candidates.append(msg.createdAt)
+        }
+        return latestServerTimestampEpoch(from: candidates)
+    }
+
+    /// Binds the active `(serverHost, actorUserId)` scope, reloading persisted watermarks when the scope changes.
+    public func bindScope(serverHost: String, actorUserId: String) {
+        let nextKey = Self.storageKey(serverHost: serverHost, actorUserId: actorUserId)
+        lock.lock()
+        defer { lock.unlock() }
+        guard nextKey != activeScopeKey else { return }
+        activeScopeKey = nextKey
+        memoryWatermarks.removeAll()
+        if let nextKey {
+            memoryWatermarks = Self.readDictionary(from: userDefaults, key: nextKey)
+        }
+    }
+
+    /// Clears in-memory state on logout / account switch while leaving per-account `UserDefaults` namespaces isolated.
+    public func clearMemoryState() {
+        lock.lock()
+        activeScopeKey = nil
+        memoryWatermarks.removeAll()
+        lock.unlock()
+    }
+
+    public var currentScopeKey: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeScopeKey
+    }
+
+    public var inMemoryEntryCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return memoryWatermarks.count
+    }
+
+    public func watermarkEpoch(for conversationId: String?) -> TimeInterval? {
+        guard let convKey = Self.normalizeConversationKey(conversationId) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeScopeKey != nil else { return nil }
+        return memoryWatermarks[convKey]
+    }
+
+    /// Monotonically advances the read watermark for `conversationId` using ONLY server timestamps.
+    @discardableResult
+    public func markRead(
+        conversationId: String?,
+        serverTimestamps: [String?]
+    ) -> TimeInterval? {
+        guard let convKey = Self.normalizeConversationKey(conversationId),
+              let incomingEpoch = Self.latestServerTimestampEpoch(from: serverTimestamps) else {
+            return watermarkEpoch(for: conversationId)
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let scopeKey = activeScopeKey else { return nil }
+
+        if let existing = memoryWatermarks[convKey], existing >= incomingEpoch {
+            return existing
+        }
+        memoryWatermarks[convKey] = incomingEpoch
+        if memoryWatermarks.count > Self.maxStoredConversations {
+            let trimmedPairs = memoryWatermarks
+                .sorted { $0.value > $1.value }
+                .prefix(Self.maxStoredConversations)
+            memoryWatermarks = Dictionary(uniqueKeysWithValues: trimmedPairs.map { ($0.key, $0.value) })
+        }
+        userDefaults.set(memoryWatermarks, forKey: scopeKey)
+        return incomingEpoch
+    }
+
+    @discardableResult
+    public func markConversationRead(_ summary: CrmInboxConversationSummary) -> TimeInterval? {
+        markRead(
+            conversationId: summary.conversationId,
+            serverTimestamps: [
+                summary.lastMessageAt,
+                summary.lastInboundAt,
+                summary.lastOutboundAt
+            ]
+        )
+    }
+
+    @discardableResult
+    public func markThreadRead(
+        _ thread: CrmInboxThreadDetail,
+        fallbackConversationId: String? = nil
+    ) -> TimeInterval? {
+        let convId = thread.conversation?.conversationId ?? fallbackConversationId
+        var timestamps: [String?] = []
+        if let conv = thread.conversation {
+            timestamps.append(conv.lastMessageAt)
+            timestamps.append(conv.lastInboundAt)
+            timestamps.append(conv.lastOutboundAt)
+        }
+        for msg in thread.messages {
+            timestamps.append(msg.createdAt)
+        }
+        return markRead(conversationId: convId, serverTimestamps: timestamps)
+    }
+
+    /// Computes effective unread count:
+    /// - `item.unreadCount <= 0` -> `0`
+    /// - `watermark != nil && latestServerMsgTime != nil && latestServerMsgTime <= watermark` -> `0`
+    /// - newer message (`latestServerMsgTime > watermark`) -> `item.unreadCount`
+    public func effectiveUnreadCount(for item: CrmInboxConversationSummary) -> Int {
+        guard item.unreadCount > 0 else { return 0 }
+        if let watermark = watermarkEpoch(for: item.conversationId),
+           let latestServerMsgTime = Self.latestServerTimestampEpoch(for: item),
+           latestServerMsgTime <= watermark + Self.epochComparisonEpsilon {
+            return 0
+        }
+        return item.unreadCount
+    }
+
+    public func effectiveUnreadCount(
+        conversationId: String,
+        serverUnreadCount: Int,
+        serverTimestamps: [String?]
+    ) -> Int {
+        guard serverUnreadCount > 0 else { return 0 }
+        if let watermark = watermarkEpoch(for: conversationId),
+           let latestServerMsgTime = Self.latestServerTimestampEpoch(from: serverTimestamps),
+           latestServerMsgTime <= watermark + Self.epochComparisonEpsilon {
+            return 0
+        }
+        return serverUnreadCount
+    }
+
+    private static func readDictionary(from defaults: UserDefaults, key: String) -> [String: TimeInterval] {
+        guard let raw = defaults.dictionary(forKey: key) else { return [:] }
+        var out: [String: TimeInterval] = [:]
+        for (k, v) in raw {
+            let cleanKey = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !cleanKey.isEmpty else { continue }
+            if let num = v as? NSNumber {
+                let d = num.doubleValue
+                if d.isFinite && d > 0 {
+                    out[cleanKey] = d
+                }
+            } else if let d = v as? Double, d.isFinite && d > 0 {
+                out[cleanKey] = d
+            }
+        }
+        return out
     }
 }

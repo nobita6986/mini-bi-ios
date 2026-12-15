@@ -17474,4 +17474,309 @@ final class HRPBTests: XCTestCase {
         vm.stopCrmInboxListPolling()
         XCTAssertFalse(vm.isCrmInboxListPollingActive)
     }
+
+    func testCrmInbox_CompactWindowBannerLabelsAndLocalReadStoreClockSkewIsolation() throws {
+        // 1. Compact single-line window status titles (`compactTitle`) + compact SLA / 360° / Web-OA labels
+        XCTAssertEqual(CrmInboxLabels.slaBreachedCompactBadge, "Quá hạn >10p")
+        XCTAssertEqual(CrmInboxLabels.openProfile360CompactChip, "Hồ sơ 360°")
+        XCTAssertEqual(CrmLabels.newInboundTouchWebOaBadgeLabel, "Web/OA mới tương tác")
+
+        let now = try XCTUnwrap(CrmInboxContract.parseIsoDate("2026-12-15T01:00:00Z"))
+        let baseConv = CrmInboxConversationSummary(
+            conversationId: "11111111-2222-4333-8444-555555555599",
+            channelKind: .zaloOa
+        )
+
+        let compactNoConv = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(conversation: nil),
+            now: now
+        )
+        XCTAssertEqual(compactNoConv.compactTitle, "Chưa có hội thoại OA / Fanpage")
+
+        let compactExpired = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(conversation: baseConv, freeWindowOpen: false, apiWindowOpen: false),
+            now: now
+        )
+        XCTAssertEqual(compactExpired.compactTitle, "Hết phiên chat tự do")
+
+        let compactFree42h = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(
+                conversation: baseConv,
+                freeWindowOpen: true,
+                freeWindowExpiresAt: "2026-12-16T19:20:00Z",
+                apiWindowOpen: true
+            ),
+            now: now
+        )
+        XCTAssertEqual(compactFree42h.compactTitle, "Miễn phí · còn 42g")
+
+        let compactFree35m = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(
+                conversation: baseConv,
+                freeWindowOpen: true,
+                freeWindowExpiresAt: "2026-12-15T01:35:00Z",
+                apiWindowOpen: true
+            ),
+            now: now
+        )
+        XCTAssertEqual(compactFree35m.compactTitle, "Miễn phí · còn 35p")
+
+        let compactFreeNil = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(conversation: baseConv, freeWindowOpen: true, freeWindowExpiresAt: nil),
+            now: now
+        )
+        XCTAssertEqual(compactFreeNil.compactTitle, "Miễn phí")
+
+        let compactHuman = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(
+                conversation: baseConv,
+                freeWindowOpen: true,
+                humanActive: true,
+                humanActiveUntil: "2026-12-15T01:25:00Z"
+            ),
+            now: now
+        )
+        XCTAssertEqual(compactHuman.compactTitle, "Nhường TVV · còn 25p")
+
+        let compactApi5d = CrmInboxContract.resolveInboxWindowStatus(
+            thread: CrmInboxThreadDetail(
+                conversation: baseConv,
+                freeWindowOpen: false,
+                apiWindowOpen: true,
+                apiWindowExpiresAt: "2026-12-20T01:00:00Z"
+            ),
+            now: now
+        )
+        XCTAssertEqual(compactApi5d.compactTitle, "CSKH 7 ngày · còn 5 ngày")
+
+        // 2. PA 2B `CrmInboxLocalReadStore`: ISO8601 with/without fractional seconds, clock-skew safety, and host/account isolation
+        let suiteName = "hrpb.tests.inbox.read.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let convId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeee01"
+        let storeProdUserA = CrmInboxLocalReadStore(
+            serverHost: "https://bi.hrpartner.vn",
+            actorUserId: "user-A",
+            userDefaults: defaults
+        )
+
+        // Initial unread item (no fractional seconds on ISO8601 timestamp, SLA breached == true)
+        let unreadSummaryV1 = CrmInboxConversationSummary(
+            conversationId: convId,
+            channelKind: .zaloOa,
+            lastInboundAt: "2026-12-15T01:20:30Z",
+            lastMessageAt: "2026-12-15T01:20:30Z",
+            slaBreached: true,
+            unreadCount: 1
+        )
+        XCTAssertEqual(storeProdUserA.effectiveUnreadCount(for: unreadSummaryV1), 1)
+
+        // Mark read using server timestamp -> effectiveUnreadCount becomes 0 immediately while slaBreached stays true
+        let wm1 = try XCTUnwrap(storeProdUserA.markConversationRead(unreadSummaryV1))
+        XCTAssertEqual(storeProdUserA.effectiveUnreadCount(for: unreadSummaryV1), 0)
+        XCTAssertTrue(unreadSummaryV1.slaBreached, "SLA breach flag MUST NEVER be suppressed by local read watermark")
+
+        // Equivalent instant expressed with +07:00 timezone and .000 fractional seconds -> still <= watermark -> 0
+        let sameInstantOffsetSummary = CrmInboxConversationSummary(
+            conversationId: convId,
+            channelKind: .zaloOa,
+            lastMessageAt: "2026-12-15T08:20:30.000+07:00",
+            unreadCount: 1
+        )
+        XCTAssertEqual(storeProdUserA.effectiveUnreadCount(for: sameInstantOffsetSummary), 0)
+
+        // Customer sends a newer message with sub-second fractional timestamp (+450ms: 01:20:30.450Z > 01:20:30Z) -> badge reappears!
+        let newerSubSecondSummary = CrmInboxConversationSummary(
+            conversationId: convId,
+            channelKind: .zaloOa,
+            lastInboundAt: "2026-12-15T01:20:30.450Z",
+            lastMessageAt: "2026-12-15T01:20:30.450Z",
+            unreadCount: 2
+        )
+        XCTAssertEqual(
+            storeProdUserA.effectiveUnreadCount(for: newerSubSecondSummary),
+            2,
+            "Sub-second newer server message MUST cause unread badge to reappear"
+        )
+
+        // Clock-skew guard: even if server clock is ahead of device clock (e.g. year 2099), watermark uses ONLY server timestamp, never Date()
+        let futureThread = CrmInboxThreadDetail(
+            conversation: newerSubSecondSummary,
+            messages: [
+                CrmInboxMessageItem(
+                    messageId: "m-future",
+                    conversationId: convId,
+                    senderKind: .inboundCustomer,
+                    bodyText: "Tin nhắn mới",
+                    createdAt: "2099-05-01T12:00:00.123456Z"
+                )
+            ]
+        )
+        let wmFuture = try XCTUnwrap(storeProdUserA.markThreadRead(futureThread))
+        XCTAssertGreaterThan(wmFuture, wm1)
+        let summaryAtFuture = CrmInboxConversationSummary(
+            conversationId: convId,
+            channelKind: .zaloOa,
+            lastMessageAt: "2099-05-01T12:00:00.123456Z",
+            unreadCount: 1
+        )
+        XCTAssertEqual(storeProdUserA.effectiveUnreadCount(for: summaryAtFuture), 0)
+
+        // Older timestamp never moves watermark backwards (monotonic invariant)
+        let wmAfterOlder = try XCTUnwrap(storeProdUserA.markConversationRead(unreadSummaryV1))
+        XCTAssertEqual(wmAfterOlder, wmFuture)
+
+        // Persistence across fresh store instance for same (serverHost, actorUserId)
+        let reloadedStoreUserA = CrmInboxLocalReadStore(
+            serverHost: "bi.hrpartner.vn",
+            actorUserId: "USER-A",
+            userDefaults: defaults
+        )
+        XCTAssertEqual(reloadedStoreUserA.effectiveUnreadCount(for: summaryAtFuture), 0)
+
+        // Strict isolation across different actorUserId AND different serverHost
+        let storeProdUserB = CrmInboxLocalReadStore(
+            serverHost: "https://bi.hrpartner.vn",
+            actorUserId: "user-B",
+            userDefaults: defaults
+        )
+        XCTAssertEqual(storeProdUserB.effectiveUnreadCount(for: unreadSummaryV1), 1, "User B MUST NOT inherit User A's read watermarks")
+
+        let storeUatUserA = CrmInboxLocalReadStore(
+            serverHost: "https://bi.x-ai.click",
+            actorUserId: "user-A",
+            userDefaults: defaults
+        )
+        XCTAssertEqual(storeUatUserA.effectiveUnreadCount(for: unreadSummaryV1), 1, "Different server host MUST NOT share read watermarks")
+
+        // Logout / account-switch memory clear
+        storeProdUserA.clearMemoryState()
+        XCTAssertNil(storeProdUserA.currentScopeKey)
+        XCTAssertEqual(storeProdUserA.inMemoryEntryCount, 0)
+    }
+
+    @MainActor
+    func testCrmInbox_ViewModelUnreadWatermarkLifecyclePollAdvanceAndLogoutIsolation() async throws {
+        let baseUrl = "https://inbox-pa2b-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let convId = "dededede-1111-4222-8333-eeeeeeee0001"
+        var serverLatestMsgAt = "2026-12-15T01:30:00Z"
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/crm/inbox/conversations" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "items": [
+                          {
+                            "conversation_id": "\(convId)",
+                            "channel_kind": "ZALO_OA",
+                            "contact_full_name": "Phạm Thị Thu",
+                            "last_message_preview": "Cho em hỏi ca làm việc ạ",
+                            "last_inbound_at": "\(serverLatestMsgAt)",
+                            "last_message_at": "\(serverLatestMsgAt)",
+                            "sla_breached": true,
+                            "unread_count": 1
+                          }
+                        ],
+                        "pagination": { "page": 1, "page_size": 20, "total_count": 1, "total_pages": 1 },
+                        "bucket_counts": { "my_assigned": 1 }
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/crm/inbox/conversations/\(convId)" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "conversation": {
+                          "conversation_id": "\(convId)",
+                          "channel_kind": "ZALO_OA",
+                          "contact_full_name": "Phạm Thị Thu",
+                          "last_inbound_at": "\(serverLatestMsgAt)",
+                          "last_message_at": "\(serverLatestMsgAt)",
+                          "sla_breached": true,
+                          "unread_count": 1
+                        },
+                        "messages": [
+                          {
+                            "message_id": "m-1",
+                            "conversation_id": "\(convId)",
+                            "sender_kind": "INBOUND_CUSTOMER",
+                            "content_type": "TEXT",
+                            "body_text": "Cho em hỏi ca làm việc ạ",
+                            "created_at": "\(serverLatestMsgAt)"
+                          }
+                        ],
+                        "free_window_open": true,
+                        "window_free_until": "2026-12-16T19:30:00Z",
+                        "phone_masked": false
+                      }
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "inbox.pa2b", baseUrl: baseUrl)
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(id: "agent-01", username: "tvv.01", fullName: "TVV 01")
+        vm.isAuthenticated = true
+        vm.crmAccessLoaded = true
+        vm.crmAccess = CrmAccessContext(canAccess: true, roles: [.crmAgent], canOperateLeads: true, canManageCrm: false)
+
+        // 1. Before opening thread: unread badge is 1
+        await vm.loadCrmInboxConversations(reset: true)
+        let initialItem = try XCTUnwrap(vm.crmInboxConversations.first)
+        XCTAssertEqual(vm.effectiveCrmInboxUnreadCount(for: initialItem), 1)
+        XCTAssertEqual(vm.crmInboxEffectiveUnreadThreadCount, 1)
+
+        // 2. Open thread -> watermark recorded immediately -> unread count drops to 0 even when list refreshes with server unread_count == 1
+        await vm.selectCrmInboxConversation(convId)
+        await vm.loadCrmInboxConversations(reset: true)
+        let afterReadItem = try XCTUnwrap(vm.crmInboxConversations.first)
+        XCTAssertEqual(afterReadItem.unreadCount, 1, "Raw server DTO still reports unread_count == 1")
+        XCTAssertEqual(vm.effectiveCrmInboxUnreadCount(for: afterReadItem), 0, "PA 2B local watermark MUST clear unread badge to 0")
+        XCTAssertEqual(vm.crmInboxEffectiveUnreadThreadCount, 0)
+        XCTAssertTrue(afterReadItem.slaBreached, "SLA breach indicator MUST remain intact after reading")
+
+        // 3. Customer sends a newer message while user is back on the list -> unread badge reappears automatically!
+        vm.closeCrmInboxThread()
+        serverLatestMsgAt = "2026-12-15T01:35:12.780Z"
+        await vm.loadCrmInboxConversations(reset: true)
+        let newerItem = try XCTUnwrap(vm.crmInboxConversations.first)
+        XCTAssertEqual(vm.effectiveCrmInboxUnreadCount(for: newerItem), 1, "Newer server message MUST re-surface unread badge")
+        XCTAssertEqual(vm.crmInboxEffectiveUnreadThreadCount, 1)
+
+        // 4. Re-opening / polling active thread advances watermark to `01:35:12.780Z` -> clears badge again
+        await vm.selectCrmInboxConversation(convId)
+        XCTAssertEqual(vm.effectiveCrmInboxUnreadCount(for: newerItem), 0)
+        XCTAssertEqual(vm.crmInboxEffectiveUnreadThreadCount, 0)
+
+        // 5. Logout clears in-memory read store state, and switching to `agent-02` does NOT inherit `agent-01`'s read watermark
+        await vm.performLogout()
+        XCTAssertNil(vm.crmInboxLocalReadStore.currentScopeKey)
+        XCTAssertEqual(vm.crmInboxLocalReadStore.inMemoryEntryCount, 0)
+
+        vm.currentUser = MiniBiUser(id: "agent-02", username: "tvv.02", fullName: "TVV 02")
+        vm.isAuthenticated = true
+        vm.crmAccessLoaded = true
+        vm.crmAccess = CrmAccessContext(canAccess: true, roles: [.crmAgent], canOperateLeads: true, canManageCrm: false)
+        await vm.loadCrmInboxConversations(reset: true)
+        let otherAgentItem = try XCTUnwrap(vm.crmInboxConversations.first)
+        XCTAssertEqual(vm.effectiveCrmInboxUnreadCount(for: otherAgentItem), 1, "Different user account MUST NOT inherit previous user's read state")
+    }
 }

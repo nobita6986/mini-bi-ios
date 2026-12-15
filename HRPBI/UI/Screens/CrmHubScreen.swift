@@ -266,7 +266,7 @@ public struct CrmHubScreen: View {
                                 let unassigned = viewModel.crmInboxBucketCounts.needsAssignment
                                 return unassigned > 0 ? unassigned : nil
                             }
-                            let unreadThreads = viewModel.crmInboxConversations.filter { $0.unreadCount > 0 }.count
+                            let unreadThreads = viewModel.crmInboxEffectiveUnreadThreadCount
                             return unreadThreads > 0 ? unreadThreads : nil
                         }
                         if tab == .manage {
@@ -1226,7 +1226,7 @@ private struct CrmBodExecutiveSummaryView: View {
     }
 }
 
-// MARK: - Lead Card (Visual Calm — 2 Inline Tonal Footer Actions, Zero Heavy Stacked Buttons)
+// MARK: - Lead Card (Visual Calm — Compact Inline Action Pills, Zero Full-Width Footer)
 
 private struct CrmLeadCardView: View {
     let lead: CrmCareCycleItem
@@ -1276,10 +1276,51 @@ private struct CrmLeadCardView: View {
         return parts
     }
 
+    private var resolvedProjectText: String? {
+        if let project = (lead.targetProjectName ?? lead.offboardingLastProjectName)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !project.isEmpty {
+            return project
+        }
+        return nil
+    }
+
+    private var resolvedDueText: String? {
+        if let nextDue = lead.nextActionDueAt?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !nextDue.isEmpty {
+            return "Hẹn: \(HrpDateFormatting.isoToDisplayDateTime(nextDue))"
+        }
+        return nil
+    }
+
+    private var hasProjectOrDue: Bool {
+        resolvedProjectText != nil || resolvedDueText != nil
+    }
+
+    private var secondaryAlertBadge: (label: String, text: Color, bg: Color)? {
+        if lead.hasOpenDispute {
+            return ("Khiếu nại", SemanticColors.dangerText, SemanticColors.dangerBg)
+        }
+        if lead.hasMismatch {
+            return ("Sai lệch tiếp nhận", SemanticColors.warningText, SemanticColors.warningBg)
+        }
+        if lead.doNotContact {
+            return (CrmLabels.dncBadgeLabel, SemanticColors.dangerText, SemanticColors.dangerBg)
+        }
+        if lead.hasStopCareProposal {
+            return ("Đề xuất ngừng", SemanticColors.warningText, SemanticColors.warningBg)
+        }
+        return nil
+    }
+
+    private var hasStatusBadges: Bool {
+        lead.hasNewInboundTouch || secondaryAlertBadge != nil
+    }
+
     var body: some View {
         let stageStyle = CrmVisualStyle.stageBadge(lead.stage)
-        VStack(alignment: .leading, spacing: 0) {
-            // Tappable body -> Lead 360 Detail
+        VStack(alignment: .leading, spacing: 6) {
+            // Upper tappable body -> Lead 360 Detail
             Button(action: onTapCard) {
                 VStack(alignment: .leading, spacing: 6) {
                     // Line 1: Full name + 1 soft stage pill
@@ -1316,144 +1357,73 @@ private struct CrmLeadCardView: View {
                         Spacer(minLength: 0)
                     }
 
-                    // Line 3: 1-line project name + subtle mismatch/dispute/status pill
-                    HStack(spacing: 6) {
-                        if let project = (lead.targetProjectName ?? lead.offboardingLastProjectName)?
-                            .trimmingCharacters(in: .whitespacesAndNewlines),
-                           !project.isEmpty {
-                            Image(systemName: "building.2")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(SemanticColors.textMuted)
-                            Text(project)
-                                .font(.caption)
-                                .foregroundColor(SemanticColors.textSecondary)
-                                .lineLimit(1)
-                        } else if let nextDue = lead.nextActionDueAt, !nextDue.isEmpty {
-                            Image(systemName: "clock")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(SemanticColors.textMuted)
-                            Text("Hẹn: \(HrpDateFormatting.isoToDisplayDateTime(nextDue))")
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundColor(SemanticColors.textSecondary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        if lead.hasOpenDispute {
-                            CrmSoftPill(
-                                label: "Khiếu nại",
-                                textColor: SemanticColors.dangerText,
-                                bgColor: SemanticColors.dangerBg
-                            )
-                        } else if lead.hasMismatch {
-                            CrmSoftPill(
-                                label: "Sai lệch tiếp nhận",
-                                textColor: SemanticColors.warningText,
-                                bgColor: SemanticColors.warningBg
-                            )
-                        } else if lead.doNotContact {
-                            CrmSoftPill(
-                                label: CrmLabels.dncBadgeLabel,
-                                textColor: SemanticColors.dangerText,
-                                bgColor: SemanticColors.dangerBg
-                            )
-                        } else if lead.hasStopCareProposal {
-                            CrmSoftPill(
-                                label: "Đề xuất ngừng",
-                                textColor: SemanticColors.warningText,
-                                bgColor: SemanticColors.warningBg
-                            )
+                    // When status badges occupy the bottom row, show project / due date above them
+                    if hasStatusBadges && hasProjectOrDue {
+                        HStack(spacing: 6) {
+                            projectOrDueLabel
+                            Spacer(minLength: 4)
+                            if lead.hasNewInboundTouch, let alert = secondaryAlertBadge {
+                                CrmSoftPill(
+                                    label: alert.label,
+                                    textColor: alert.text,
+                                    bgColor: alert.bg
+                                )
+                            }
                         }
                     }
 
                     if !lead.tags.isEmpty {
-                        HStack(spacing: 5) {
-                            ForEach(lead.tags.prefix(3)) { tag in
-                                let tagColors = CrmVisualStyle.tagColors(tag.colorKey)
-                                Text(tag.label)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundColor(tagColors.text)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(tagColors.bg))
-                                    .lineLimit(1)
-                            }
-                            if lead.tags.count > 3 {
-                                Text("+\(lead.tags.count - 3)")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .monospacedDigit()
-                                    .foregroundColor(SemanticColors.textMuted)
-                            }
-                        }
+                        tagsRow
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            // 0.5pt hairline divider
-            Rectangle()
-                .fill(SemanticColors.cardHairline)
-                .frame(height: 0.5)
+            // Bottom inline row: status badges (e.g. "Web/OA mới tương tác") OR project/due on the left,
+            // and compact wrap-content [Gọi] + [Ghi nhanh] pills aligned right on the exact same horizontal row.
+            HStack(alignment: .center, spacing: 6) {
+                Button(action: onTapCard) {
+                    HStack(alignment: .center, spacing: 6) {
+                        if hasStatusBadges {
+                            if lead.hasNewInboundTouch {
+                                CrmSoftPill(
+                                    label: CrmLabels.newInboundTouchWebOaBadgeLabel,
+                                    textColor: Color(hex: 0x047857),
+                                    bgColor: Color(hex: 0xECFDF5)
+                                )
+                                .accessibilityIdentifier("crm_lead_inbound_badge_\(lead.careCycleId)")
 
-            // Footer: 2 calm inline tonal buttons (36pt visual height in 44pt touch target)
-            HStack(spacing: 8) {
-                if let phone = callablePhone {
-                    Button {
-                        HapticsManager.lightImpact()
-                        onTapCall(phone)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "phone.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("Gọi")
-                                .font(.caption.weight(.semibold))
+                                if !hasProjectOrDue, let alert = secondaryAlertBadge {
+                                    CrmSoftPill(
+                                        label: alert.label,
+                                        textColor: alert.text,
+                                        bgColor: alert.bg
+                                    )
+                                }
+                            } else if let alert = secondaryAlertBadge {
+                                CrmSoftPill(
+                                    label: alert.label,
+                                    textColor: alert.text,
+                                    bgColor: alert.bg
+                                )
+                            }
+                        } else if hasProjectOrDue {
+                            projectOrDueLabel
                         }
-                        .foregroundColor(Color(hex: 0x047857))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color(hex: 0xECFDF5))
-                        )
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        Spacer(minLength: 4)
                     }
-                    .buttonStyle(HrpPressableButtonStyle(scaleAmount: 0.97))
-                    .accessibilityIdentifier("crm_lead_call_\(lead.careCycleId)")
-                }
-
-                Button {
-                    HapticsManager.selection()
-                    onTapQuickLog()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("Ghi nhanh")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundColor(SemanticColors.chipIdleText)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 36)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(SemanticColors.chipIdleBg)
-                    )
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 28)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(HrpPressableButtonStyle(scaleAmount: 0.97))
-                .accessibilityIdentifier("crm_lead_quicklog_\(lead.careCycleId)")
+                .buttonStyle(.plain)
+
+                compactActionPills
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 2)
         }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
         .hrpCardSurface(
             cornerRadius: HrpDesignTokens.radiusCard,
             fill: .white,
@@ -1461,6 +1431,98 @@ private struct CrmLeadCardView: View {
             lineWidth: 0.5,
             showShadow: false
         )
+    }
+
+    @ViewBuilder
+    private var projectOrDueLabel: some View {
+        if let project = resolvedProjectText {
+            Image(systemName: "building.2")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(SemanticColors.textMuted)
+            Text(project)
+                .font(.caption)
+                .foregroundColor(SemanticColors.textSecondary)
+                .lineLimit(1)
+        } else if let dueText = resolvedDueText {
+            Image(systemName: "clock")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(SemanticColors.textMuted)
+            Text(dueText)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundColor(SemanticColors.textSecondary)
+                .lineLimit(1)
+        }
+    }
+
+    private var tagsRow: some View {
+        HStack(spacing: 5) {
+            ForEach(lead.tags.prefix(3)) { tag in
+                let tagColors = CrmVisualStyle.tagColors(tag.colorKey)
+                Text(tag.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(tagColors.text)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(tagColors.bg))
+                    .lineLimit(1)
+            }
+            if lead.tags.count > 3 {
+                Text("+\(lead.tags.count - 3)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundColor(SemanticColors.textMuted)
+            }
+        }
+    }
+
+    private var compactActionPills: some View {
+        HStack(spacing: 6) {
+            if let phone = callablePhone {
+                Button {
+                    HapticsManager.lightImpact()
+                    onTapCall(phone)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "phone.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Gọi")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundColor(Color(hex: 0x047857))
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .background(Capsule().fill(Color(hex: 0xECFDF5)))
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(HrpPressableButtonStyle(scaleAmount: 0.96))
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier("crm_lead_call_\(lead.careCycleId)")
+            }
+
+            Button {
+                HapticsManager.selection()
+                onTapQuickLog()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Ghi nhanh")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundColor(SemanticColors.chipIdleText)
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(Capsule().fill(SemanticColors.chipIdleBg))
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(HrpPressableButtonStyle(scaleAmount: 0.96))
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("crm_lead_quicklog_\(lead.careCycleId)")
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 

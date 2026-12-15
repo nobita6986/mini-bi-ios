@@ -698,6 +698,7 @@ public enum CrmLabels {
     public static let dncBadgeLabel = "Chặn liên hệ"
     public static let reappliedAfterDncLabel = "Ứng viên đăng ký lại sau khi chặn liên hệ"
     public static let newInboundTouchLabel = "Có tương tác mới"
+    public static let newInboundTouchWebOaBadgeLabel = "Web/OA mới tương tác"
     public static let stopCareProposedBadgeLabel = "Chờ duyệt ngừng chăm sóc"
     public static let stopCareArchivedBadgeLabel = "Đã ngừng chăm sóc"
     public static let adsLockedBadgeLabel = "Khóa chỉnh sửa nguồn quảng cáo"

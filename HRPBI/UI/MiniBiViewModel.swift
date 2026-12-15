@@ -316,6 +316,8 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var crmLeadEmbeddedThreadCycleId: String? = nil
     @Published public var crmLeadEmbeddedThreadLoading: Bool = false
     @Published public var crmLeadEmbeddedThreadError: String? = nil
+    @Published public private(set) var crmInboxReadRevision: Int = 0
+    public let crmInboxLocalReadStore: CrmInboxLocalReadStore
 
     public var crmInboxListPollIntervalNanoseconds: UInt64 = 6_000_000_000
     public var crmInboxThreadPollIntervalNanoseconds: UInt64 = 4_500_000_000
@@ -961,6 +963,7 @@ public final class MiniBiViewModel: ObservableObject {
         self.crmService = crmService ?? CrmService(httpClient: repository.httpClient)
         self.crmInboxService = crmInboxService ?? CrmInboxService(httpClient: repository.httpClient)
         self.draftStoreDefaults = draftStoreDefaults
+        self.crmInboxLocalReadStore = CrmInboxLocalReadStore(userDefaults: draftStoreDefaults)
         if let storedViewModeRaw = draftStoreDefaults.string(forKey: Self.crmViewModeDefaultsKey),
            let storedViewMode = CrmLeadsViewMode(rawValue: storedViewModeRaw) {
             self.crmViewMode = storedViewMode
@@ -2115,6 +2118,8 @@ public final class MiniBiViewModel: ObservableObject {
         crmLeadEmbeddedThreadError = nil
         crmInboxThreadFetchGeneration &+= 1
         crmInboxIdempotencyByIntent.removeAll()
+        crmInboxLocalReadStore.clearMemoryState()
+        crmInboxReadRevision &+= 1
 
         activeTemporaryLoanDecisionContext = nil
         temporaryLoanDecisionSubmitting = false
@@ -12338,6 +12343,7 @@ public final class MiniBiViewModel: ObservableObject {
             crmInboxThreadMutationError = nil
             crmInboxLastSendErrorCode = nil
             crmInboxProtectedOwnerBanner = nil
+            markKnownCrmInboxConversationReadOnOpen(conversationId: normalizedConvId)
         }
         navigateTo(.crm)
 
@@ -12375,6 +12381,7 @@ public final class MiniBiViewModel: ObservableObject {
                         self.crmInboxSelectedConversationId = resolvedConvId
                         self.crmInboxActiveThread = resolvedThread
                         self.crmInboxThreadError = nil
+                        self.markCrmInboxThreadRead(resolvedThread, fallbackConversationId: resolvedConvId)
                     } else if let targetCycleId = CrmContract.normalizeUuid(resolvedThread.resolvedCareCycleId) ?? normalizedCycleId {
                         self.crmSelectedSubTab = .profiles
                         await self.loadCrmLeadDetail(careCycleId: targetCycleId)
@@ -12418,10 +12425,86 @@ public final class MiniBiViewModel: ObservableObject {
         #endif
     }
 
+    // MARK: PA 2B — Local Read Watermark & Effective Unread Helpers
+
+    @discardableResult
+    private func syncCrmInboxReadStoreScopeIfNeeded() -> Bool {
+        guard isAuthenticated,
+              currentUser?.isPartner != true,
+              let userId = currentUser?.id.trimmingCharacters(in: .whitespacesAndNewlines),
+              !userId.isEmpty else {
+            crmInboxLocalReadStore.clearMemoryState()
+            return false
+        }
+        let host = repository.httpClient.baseUrl
+        crmInboxLocalReadStore.bindScope(serverHost: host, actorUserId: userId)
+        return crmInboxLocalReadStore.currentScopeKey != nil
+    }
+
+    public func effectiveCrmInboxUnreadCount(for item: CrmInboxConversationSummary) -> Int {
+        _ = crmInboxReadRevision
+        guard syncCrmInboxReadStoreScopeIfNeeded() else {
+            return max(0, item.unreadCount)
+        }
+        return crmInboxLocalReadStore.effectiveUnreadCount(for: item)
+    }
+
+    public func effectiveCrmInboxUnreadCount(
+        conversationId: String,
+        serverUnreadCount: Int,
+        serverTimestamps: [String?]
+    ) -> Int {
+        _ = crmInboxReadRevision
+        guard syncCrmInboxReadStoreScopeIfNeeded() else {
+            return max(0, serverUnreadCount)
+        }
+        return crmInboxLocalReadStore.effectiveUnreadCount(
+            conversationId: conversationId,
+            serverUnreadCount: serverUnreadCount,
+            serverTimestamps: serverTimestamps
+        )
+    }
+
+    public var crmInboxEffectiveUnreadThreadCount: Int {
+        _ = crmInboxReadRevision
+        return crmInboxConversations.filter { effectiveCrmInboxUnreadCount(for: $0) > 0 }.count
+    }
+
+    private func markKnownCrmInboxConversationReadOnOpen(conversationId: String) {
+        guard syncCrmInboxReadStoreScopeIfNeeded() else { return }
+        var candidates: [String?] = []
+        if let summary = crmInboxConversations.first(where: {
+            $0.conversationId.caseInsensitiveCompare(conversationId) == .orderedSame
+        }) {
+            candidates.append(contentsOf: [summary.lastMessageAt, summary.lastInboundAt, summary.lastOutboundAt])
+        }
+        if let homeItem = homeSummary?.cardCrmOperate?.inboxItems.first(where: {
+            $0.conversationId.caseInsensitiveCompare(conversationId) == .orderedSame
+        }) {
+            candidates.append(contentsOf: [homeItem.lastMessageAt, homeItem.waitingAgentReplySince])
+        }
+        let prev = crmInboxLocalReadStore.watermarkEpoch(for: conversationId)
+        let next = crmInboxLocalReadStore.markRead(conversationId: conversationId, serverTimestamps: candidates)
+        if next != prev {
+            crmInboxReadRevision &+= 1
+        }
+    }
+
+    private func markCrmInboxThreadRead(_ thread: CrmInboxThreadDetail, fallbackConversationId: String) {
+        guard syncCrmInboxReadStoreScopeIfNeeded() else { return }
+        let convId = thread.conversation?.conversationId ?? fallbackConversationId
+        let prev = crmInboxLocalReadStore.watermarkEpoch(for: convId)
+        let next = crmInboxLocalReadStore.markThreadRead(thread, fallbackConversationId: fallbackConversationId)
+        if next != prev {
+            crmInboxReadRevision &+= 1
+        }
+    }
+
     public func loadCrmInboxConversations(reset: Bool = true, silent: Bool = false) async {
         guard canOperateCrmInbox, let token = captureSessionToken() else {
             return
         }
+        _ = syncCrmInboxReadStoreScopeIfNeeded()
         reconcileCrmInboxQueryForCurrentRole()
         var effectiveQuery = crmInboxQuery
         effectiveQuery.page = reset ? 1 : max(1, crmInboxQuery.page + 1)
@@ -12490,6 +12573,7 @@ public final class MiniBiViewModel: ObservableObject {
         crmInboxThreadMutationError = nil
         crmInboxLastSendErrorCode = nil
         crmInboxProtectedOwnerBanner = nil
+        markKnownCrmInboxConversationReadOnOpen(conversationId: cleanId)
         await loadCrmInboxThread(conversationId: cleanId, silent: false)
     }
 
@@ -12531,7 +12615,7 @@ public final class MiniBiViewModel: ObservableObject {
         case .success(let thread, _):
             crmInboxActiveThread = thread
             crmInboxThreadError = nil
-            // Keep unread badge cleared in local list summary once opened
+            markCrmInboxThreadRead(thread, fallbackConversationId: cleanId)
             if let idx = crmInboxConversations.firstIndex(where: { $0.conversationId.caseInsensitiveCompare(cleanId) == .orderedSame }),
                let updatedSummary = thread.conversation {
                 crmInboxConversations[idx] = updatedSummary
@@ -12654,30 +12738,41 @@ public final class MiniBiViewModel: ObservableObject {
             clearCrmInboxIdempotencyKey(intent: intent)
             crmInboxThreadMutationError = nil
             crmInboxLastSendErrorCode = nil
-            if let sentMsg = result.message,
-               let active = crmInboxActiveThread,
-               active.conversation?.conversationId.caseInsensitiveCompare(cleanId) == .orderedSame {
+            if let sentMsg = result.message {
+                if syncCrmInboxReadStoreScopeIfNeeded() {
+                    let prev = crmInboxLocalReadStore.watermarkEpoch(for: cleanId)
+                    let next = crmInboxLocalReadStore.markRead(
+                        conversationId: cleanId,
+                        serverTimestamps: [sentMsg.createdAt]
+                    )
+                    if next != prev {
+                        crmInboxReadRevision &+= 1
+                    }
+                }
+                if let active = crmInboxActiveThread,
+                   active.conversation?.conversationId.caseInsensitiveCompare(cleanId) == .orderedSame {
                 var nextMessages = active.messages
                 if let existingIdx = nextMessages.firstIndex(where: { $0.messageId == sentMsg.messageId }) {
                     nextMessages[existingIdx] = sentMsg
                 } else {
                     nextMessages.append(sentMsg)
                 }
-                crmInboxActiveThread = CrmInboxThreadDetail(
-                    conversation: active.conversation,
-                    messages: nextMessages,
-                    contact: active.contact,
-                    linkedWorkerProfile: active.linkedWorkerProfile,
-                    cycle: active.cycle,
-                    freeWindowOpen: active.freeWindowOpen,
-                    freeWindowExpiresAt: active.freeWindowExpiresAt,
-                    apiWindowOpen: active.apiWindowOpen,
-                    apiWindowExpiresAt: active.apiWindowExpiresAt,
-                    humanActive: true,
-                    humanActiveUntil: active.humanActiveUntil,
-                    slaBreached: false,
-                    phoneMasked: active.phoneMasked
-                )
+                    crmInboxActiveThread = CrmInboxThreadDetail(
+                        conversation: active.conversation,
+                        messages: nextMessages,
+                        contact: active.contact,
+                        linkedWorkerProfile: active.linkedWorkerProfile,
+                        cycle: active.cycle,
+                        freeWindowOpen: active.freeWindowOpen,
+                        freeWindowExpiresAt: active.freeWindowExpiresAt,
+                        apiWindowOpen: active.apiWindowOpen,
+                        apiWindowExpiresAt: active.apiWindowExpiresAt,
+                        humanActive: true,
+                        humanActiveUntil: active.humanActiveUntil,
+                        slaBreached: false,
+                        phoneMasked: active.phoneMasked
+                    )
+                }
             }
             await loadCrmInboxThread(conversationId: cleanId, silent: true)
             await loadCrmInboxConversations(reset: true, silent: true)

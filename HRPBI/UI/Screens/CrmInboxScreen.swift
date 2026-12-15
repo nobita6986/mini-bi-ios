@@ -272,6 +272,7 @@ public struct CrmInboxTabView: View {
                     ForEach(viewModel.crmInboxConversations) { item in
                         CrmInboxConversationCardView(
                             item: item,
+                            effectiveUnreadCount: viewModel.effectiveCrmInboxUnreadCount(for: item),
                             canManageCrm: isManagerOrAdmin,
                             theme: theme
                         ) {
@@ -372,9 +373,14 @@ public struct CrmInboxTabView: View {
 
 private struct CrmInboxConversationCardView: View {
     let item: CrmInboxConversationSummary
+    let effectiveUnreadCount: Int
     let canManageCrm: Bool
     let theme: MiniBiThemePalette
     let onTap: () -> Void
+
+    private var hasUnread: Bool {
+        effectiveUnreadCount > 0
+    }
 
     var body: some View {
         Button(action: onTap) {
@@ -399,7 +405,7 @@ private struct CrmInboxConversationCardView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(item.displayTitle)
-                            .font(.subheadline.weight(item.unreadCount > 0 ? .bold : .semibold))
+                            .font(.subheadline.weight(hasUnread ? .bold : .semibold))
                             .foregroundColor(SemanticColors.textPrimary)
                             .lineLimit(1)
 
@@ -408,18 +414,32 @@ private struct CrmInboxConversationCardView: View {
                         if let lastAt = item.lastMessageAt, !lastAt.isEmpty {
                             Text(HrpDateFormatting.isoToDisplayDateTime(lastAt))
                                 .font(.caption2.monospacedDigit())
-                                .foregroundColor(item.unreadCount > 0 ? theme.primary : SemanticColors.textMuted)
+                                .foregroundColor(hasUnread ? theme.primary : SemanticColors.textMuted)
                                 .lineLimit(1)
                         }
                     }
 
-                    Text(item.lastMessagePreview?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                         ? item.lastMessagePreview!
-                         : "Chưa có nội dung tin nhắn")
-                        .font(.caption.weight(item.unreadCount > 0 ? .semibold : .regular))
-                        .foregroundColor(item.unreadCount > 0 ? SemanticColors.textPrimary : SemanticColors.textSecondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(item.lastMessagePreview?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                             ? item.lastMessagePreview!
+                             : "Chưa có nội dung tin nhắn")
+                            .font(.caption.weight(hasUnread ? .semibold : .regular))
+                            .foregroundColor(hasUnread ? SemanticColors.textPrimary : SemanticColors.textSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if hasUnread {
+                            Text("\(effectiveUnreadCount)")
+                                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 5)
+                                .frame(minWidth: 18, minHeight: 18)
+                                .background(Capsule().fill(theme.primary))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .accessibilityIdentifier("crm_inbox_unread_badge_\(item.conversationId)")
+                        }
+                    }
 
                     HrpFlowLayout(spacing: 6, rowSpacing: 5) {
                         CrmInboxPill(
@@ -433,14 +453,6 @@ private struct CrmInboxConversationCardView: View {
                                 label: CrmInboxLabels.slaBreachedBadge,
                                 textColor: SemanticColors.dangerText,
                                 bgColor: SemanticColors.dangerBg
-                            )
-                        }
-
-                        if item.unreadCount > 0 {
-                            CrmInboxPill(
-                                label: "\(item.unreadCount) mới",
-                                textColor: SemanticColors.chipSelectedText,
-                                bgColor: SemanticColors.chipSelectedBg
                             )
                         }
 
@@ -960,24 +972,42 @@ public struct CrmInboxThreadSheet: View {
     private func windowStatusBanner(thread: CrmInboxThreadDetail) -> some View {
         let status = CrmInboxContract.resolveInboxWindowStatus(thread: thread)
         let colors = windowStatusColors(status.tone)
+        let hasZnsCta = status.recommendZnsInvite && thread.canSendZnsInvite
+        let hasAttachPhoneCta = !hasZnsCta && thread.shouldOfferAttachPhoneBeforeZns(canManageCrm: isManagerOrAdmin)
+        let row2Text: String? = {
+            if let s = status.secondaryText, !s.isEmpty {
+                return s
+            }
+            if status.kind == .windowExpired && (hasZnsCta || hasAttachPhoneCta) {
+                return "Gửi lời mời ZNS để mở lại hội thoại"
+            }
+            return nil
+        }()
+        let showsSecondRow = (row2Text != nil) || hasZnsCta || hasAttachPhoneCta
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 4) {
+            // Row 1: Single slim 1-line strip (status icon + compact window label + red SLA pill + white 360° pill)
+            HStack(alignment: .center, spacing: 6) {
                 Image(systemName: windowStatusIcon(status.kind))
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(colors.text)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(status.title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(colors.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let secondary = status.secondaryText, !secondary.isEmpty {
-                        Text(secondary)
-                            .font(.caption2)
-                            .foregroundColor(colors.text.opacity(0.88))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                Text(status.compactTitle)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(colors.text)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("crm_inbox_window_status_title")
+
+                if thread.slaBreached {
+                    Text(CrmInboxLabels.slaBreachedCompactBadge)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(SemanticColors.dangerText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(SemanticColors.dangerBg))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityIdentifier("crm_inbox_window_sla_badge")
                 }
 
                 Spacer(minLength: 4)
@@ -987,55 +1017,73 @@ public struct CrmInboxThreadSheet: View {
                         HapticsManager.selection()
                         onRequestOpenLeadDetail?(cycleId)
                     } label: {
-                        Text(CrmInboxLabels.openProfile360Cta)
+                        Text(CrmInboxLabels.openProfile360CompactChip)
                             .font(.caption2.weight(.semibold))
                             .foregroundColor(SemanticColors.chipIdleText)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.92))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.95))
                             .clipShape(Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(HrpPressableButtonStyle())
                     .accessibilityIdentifier("crm_inbox_open_360_chip")
                 }
+            }
 
-                if status.recommendZnsInvite && thread.canSendZnsInvite {
-                    Button {
-                        HapticsManager.lightImpact()
-                        viewModel.crmInboxThreadMutationError = nil
-                        isZnsInviteSheetPresented = true
-                    } label: {
-                        Text(CrmInboxLabels.sendZnsInviteCta)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(theme.primary)
-                            .clipShape(Capsule())
+            // Row 2: Shown ONLY when secondaryText (expired / handover / CSKH) or ZNS / Attach-Phone CTA is active
+            if showsSecondRow {
+                HStack(alignment: .center, spacing: 8) {
+                    if let row2Text {
+                        Text(row2Text)
+                            .font(.caption2)
+                            .foregroundColor(colors.text.opacity(0.88))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .buttonStyle(HrpPressableButtonStyle())
-                    .accessibilityIdentifier("crm_inbox_banner_zns_cta")
-                } else if thread.shouldOfferAttachPhoneBeforeZns(canManageCrm: isManagerOrAdmin) {
-                    Button {
-                        HapticsManager.lightImpact()
-                        viewModel.crmInboxThreadMutationError = nil
-                        isAttachPhoneSheetPresented = true
-                    } label: {
-                        Text(CrmInboxLabels.attachPhoneBannerCta)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(theme.primary)
-                            .clipShape(Capsule())
+
+                    Spacer(minLength: 4)
+
+                    if hasZnsCta {
+                        Button {
+                            HapticsManager.lightImpact()
+                            viewModel.crmInboxThreadMutationError = nil
+                            isZnsInviteSheetPresented = true
+                        } label: {
+                            Text(CrmInboxLabels.sendZnsInviteCta)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(theme.primary)
+                                .clipShape(Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(HrpPressableButtonStyle())
+                        .accessibilityIdentifier("crm_inbox_banner_zns_cta")
+                    } else if hasAttachPhoneCta {
+                        Button {
+                            HapticsManager.lightImpact()
+                            viewModel.crmInboxThreadMutationError = nil
+                            isAttachPhoneSheetPresented = true
+                        } label: {
+                            Text(CrmInboxLabels.attachPhoneBannerCta)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(theme.primary)
+                                .clipShape(Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(HrpPressableButtonStyle())
+                        .accessibilityIdentifier("crm_inbox_banner_attach_phone_cta")
                     }
-                    .buttonStyle(HrpPressableButtonStyle())
-                    .accessibilityIdentifier("crm_inbox_banner_attach_phone_cta")
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
         .background(colors.bg)
         .overlay(alignment: .bottom) {
             Rectangle().fill(SemanticColors.cardHairline).frame(height: 0.5)
