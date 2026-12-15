@@ -1714,7 +1714,7 @@ public enum CrmInboxContract {
             apiWindowExpiresAt: dict.optNullableString("window_api_until", "api_window_expires_at", "cs_window_expires_at", "seven_day_window_expires_at"),
             lastInboundAt: dict.optNullableString("last_inbound_at", "last_customer_message_at"),
             lastOutboundAt: dict.optNullableString("last_outbound_at"),
-            lastMessageAt: dict.optNullableString("last_message_at", "updated_at"),
+            lastMessageAt: dict.optNullableString("last_message_at"),
             lastMessagePreview: dict.optNullableString("last_message_preview", "last_message_text"),
             lastMessageSenderKind: dict.optNullableString("last_message_sender_kind"),
             waitingAgentReplySince: dict.optNullableString("waiting_agent_reply_since"),
@@ -1881,8 +1881,8 @@ public enum CrmInboxContract {
             }
             return nil
         }()
-        let conversation = parseConversationSummary(convDict)
-        let fallbackConvId = conversation?.conversationId ?? ""
+        let baseConversation = parseConversationSummary(convDict)
+        let fallbackConvId = baseConversation?.conversationId ?? ""
 
         let messages = data.optObjectArray("messages", "items").compactMap {
             parseMessageItem($0, fallbackConversationId: fallbackConvId)
@@ -1890,26 +1890,110 @@ public enum CrmInboxContract {
         let contact = parseThreadContact(data["contact"] as? [String: Any])
         let linkedWorker = CrmContract.parseLinkedWorkerProfile(data["linked_worker_profile"] as? [String: Any])
         let cycle = parseThreadCycle((data["cycle"] as? [String: Any]) ?? (data["care_cycle"] as? [String: Any]))
+        let windowDict = data["window"] as? [String: Any]
 
-        let freeWindowOpen = data.optBool("free_window_open", defaultValue: conversation?.freeWindowOpen ?? false)
+        let windowHandoverMode = windowDict?
+            .optNullableString("effective_handover_mode", "handover_mode")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let windowDefaultFree = windowDict?.optBool("free_window_open", defaultValue: baseConversation?.freeWindowOpen ?? false)
+            ?? (baseConversation?.freeWindowOpen ?? false)
+        let freeWindowOpen = data.optBool("free_window_open", defaultValue: windowDefaultFree)
         let freeWindowExpiresAt = data.optNullableString("window_free_until", "free_window_expires_at", "free_reply_window_expires_at")
-            ?? conversation?.freeWindowExpiresAt
-        let apiWindowOpen = data.optBool("api_window_open", "cs_window_open", defaultValue: conversation?.apiWindowOpen ?? false)
-        let apiWindowExpiresAt = data.optNullableString("window_api_until", "api_window_expires_at", "cs_window_expires_at", "seven_day_window_expires_at")
-            ?? conversation?.apiWindowExpiresAt
-        let humanActive = data.optBool("human_active", defaultValue: conversation?.humanActive ?? false)
-        let humanActiveUntil = data.optNullableString("human_active_until", "bot_paused_until")
-            ?? conversation?.humanActiveUntil
-        let slaBreached = data.optBool("sla_breached", defaultValue: conversation?.slaBreached ?? false)
+            ?? windowDict?.optNullableString("window_free_until", "free_window_expires_at", "free_reply_window_expires_at")
+            ?? baseConversation?.freeWindowExpiresAt
 
-        let rawPrimary = contact?.primaryPhone ?? conversation?.primaryPhone
+        let windowDefaultApi = windowDict?.optBool("api_window_open", "cs_window_open", defaultValue: baseConversation?.apiWindowOpen ?? false)
+            ?? (baseConversation?.apiWindowOpen ?? false)
+        let apiWindowOpen = data.optBool("api_window_open", "cs_window_open", defaultValue: windowDefaultApi)
+        let apiWindowExpiresAt = data.optNullableString("window_api_until", "api_window_expires_at", "cs_window_expires_at", "seven_day_window_expires_at")
+            ?? windowDict?.optNullableString("window_api_until", "api_window_expires_at", "cs_window_expires_at", "seven_day_window_expires_at")
+            ?? baseConversation?.apiWindowExpiresAt
+
+        let windowDefaultHuman: Bool = {
+            if let wDict = windowDict, wDict["human_active"] != nil && !(wDict["human_active"] is NSNull) {
+                return wDict.optBool("human_active")
+            }
+            if let mode = windowHandoverMode {
+                return mode == "HUMAN_TALKING" || mode == "HUMAN_ACTIVE" || mode == "HUMAN"
+            }
+            return baseConversation?.humanActive ?? false
+        }()
+        let humanActive = data.optBool("human_active", defaultValue: windowDefaultHuman)
+        let humanActiveUntil = data.optNullableString("human_active_until", "bot_paused_until")
+            ?? windowDict?.optNullableString("human_active_until", "bot_paused_until")
+            ?? baseConversation?.humanActiveUntil
+
+        let windowDefaultSla = windowDict?.optBool("sla_breached", defaultValue: baseConversation?.slaBreached ?? false)
+            ?? (baseConversation?.slaBreached ?? false)
+        let slaBreached = data.optBool("sla_breached", defaultValue: windowDefaultSla)
+
+        let rawPrimary = contact?.primaryPhone ?? baseConversation?.primaryPhone
         let phoneMasked = data.optBool(
             "phone_masked",
-            defaultValue: conversation?.phoneMasked ?? (rawPrimary?.contains("*") == true)
+            defaultValue: baseConversation?.phoneMasked ?? (rawPrimary?.contains("*") == true)
         )
 
+        // Enrich `conversation` summary with sibling root `data` fields (`sla_breached`, `phone_masked`, `contact`, `cycle`, `window`)
+        // matching live Backend `875d57c2` (`crm-inbox-contract.ts:301-389`), while preserving `baseConv.hasPhone` for `canAttachPhone`.
+        let enrichedConversation: CrmInboxConversationSummary? = baseConversation.map { baseConv in
+            let cleanBaseName = baseConv.contactFullName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanContactName = contact?.fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedContactFullName: String? = {
+                if let n = cleanBaseName, !n.isEmpty { return baseConv.contactFullName }
+                if let n = cleanContactName, !n.isEmpty { return contact?.fullName }
+                return nil
+            }()
+            let resolvedBotActive: Bool = {
+                if humanActive { return false }
+                if let mode = windowHandoverMode, (mode == "BOT_ACTIVE" || mode == "BOT_TALKING" || mode == "BOT") {
+                    return true
+                }
+                return baseConv.botActive
+            }()
+            return CrmInboxConversationSummary(
+                conversationId: baseConv.conversationId,
+                channelAccountId: baseConv.channelAccountId,
+                channelAccountName: baseConv.channelAccountName,
+                channelKind: baseConv.channelKind,
+                externalThreadId: baseConv.externalThreadId,
+                externalDisplayName: baseConv.externalDisplayName,
+                externalAvatarUrl: baseConv.externalAvatarUrl,
+                contactId: baseConv.contactId ?? contact?.contactId ?? cycle?.contactId,
+                contactFullName: resolvedContactFullName,
+                primaryPhone: baseConv.primaryPhone ?? (baseConv.hasPhone ? contact?.primaryPhone : nil),
+                phoneMasked: phoneMasked,
+                hasPhone: baseConv.hasPhone,
+                careCycleId: baseConv.careCycleId ?? cycle?.careCycleId,
+                queueState: baseConv.queueState ?? cycle?.queueState,
+                stage: baseConv.stage ?? cycle?.stage,
+                assignedAppUserId: baseConv.assignedAppUserId ?? cycle?.assignedAppUserId,
+                assignedDisplayName: baseConv.assignedDisplayName ?? cycle?.assignedDisplayName,
+                targetProjectId: baseConv.targetProjectId ?? cycle?.targetProjectId,
+                targetProjectName: baseConv.targetProjectName ?? cycle?.targetProjectName,
+                botActive: resolvedBotActive,
+                humanActive: humanActive,
+                humanActiveUntil: humanActiveUntil,
+                freeWindowOpen: freeWindowOpen,
+                freeWindowExpiresAt: freeWindowExpiresAt,
+                apiWindowOpen: apiWindowOpen,
+                apiWindowExpiresAt: apiWindowExpiresAt,
+                lastInboundAt: baseConv.lastInboundAt,
+                lastOutboundAt: baseConv.lastOutboundAt,
+                lastMessageAt: baseConv.lastMessageAt,
+                lastMessagePreview: baseConv.lastMessagePreview,
+                lastMessageSenderKind: baseConv.lastMessageSenderKind,
+                waitingAgentReplySince: baseConv.waitingAgentReplySince,
+                slaBreached: slaBreached,
+                unreadCount: baseConv.unreadCount,
+                needsHumanHandoff: baseConv.needsHumanHandoff,
+                tags: baseConv.tags.isEmpty ? (cycle?.tags ?? []) : baseConv.tags,
+                version: baseConv.version
+            )
+        }
+
         return CrmInboxThreadDetail(
-            conversation: conversation,
+            conversation: enrichedConversation,
             messages: messages,
             contact: contact,
             linkedWorkerProfile: linkedWorker,

@@ -17654,6 +17654,40 @@ final class HRPBTests: XCTestCase {
         storeProdUserA.clearMemoryState()
         XCTAssertNil(storeProdUserA.currentScopeKey)
         XCTAssertEqual(storeProdUserA.inMemoryEntryCount, 0)
+
+        // 3. `updated_at` metadata MUST NOT pollute `lastMessageAt`, and `parseThreadDetail` MUST preserve `hasPhone == false` for `canAttachPhone`
+        let updatedOnlySummary = try XCTUnwrap(CrmInboxContract.parseConversationSummary([
+            "conversation_id": convId,
+            "channel_kind": "ZALO_OA",
+            "updated_at": "2099-12-31T00:00:00Z"
+        ]))
+        XCTAssertNil(updatedOnlySummary.lastMessageAt, "Metadata updated_at MUST NOT be treated as lastMessageAt")
+
+        let unattachedThreadParsed = CrmInboxContract.parseThreadDetail([
+            "ok": true,
+            "data": [
+                "conversation": [
+                    "conversation_id": convId,
+                    "channel_kind": "ZALO_OA",
+                    "has_phone": false
+                ],
+                "contact": [
+                    "contact_id": "11111111-2222-4333-8444-555555555512",
+                    "full_name": "Khách Chưa Gắn",
+                    "primary_phone": "0912345678"
+                ],
+                "cycle": [
+                    "care_cycle_id": "11111111-2222-4333-8444-555555555513",
+                    "queue_state": "ASSIGNED"
+                ],
+                "sla_breached": true,
+                "phone_masked": false
+            ]
+        ])
+        XCTAssertEqual(unattachedThreadParsed.conversation?.hasPhone, false)
+        XCTAssertNil(unattachedThreadParsed.conversation?.primaryPhone)
+        XCTAssertTrue(unattachedThreadParsed.canAttachPhone(canManageCrm: false))
+        XCTAssertEqual(unattachedThreadParsed.conversation?.slaBreached, true)
     }
 
     @MainActor
@@ -17678,6 +17712,10 @@ final class HRPBTests: XCTestCase {
                             "conversation_id": "\(convId)",
                             "channel_kind": "ZALO_OA",
                             "contact_full_name": "Phạm Thị Thu",
+                            "has_phone": true,
+                            "primary_phone": "0912345678",
+                            "queue_state": "ASSIGNED",
+                            "assigned_display_name": "TVV 01",
                             "last_message_preview": "Cho em hỏi ca làm việc ạ",
                             "last_inbound_at": "\(serverLatestMsgAt)",
                             "last_message_at": "\(serverLatestMsgAt)",
@@ -17703,11 +17741,29 @@ final class HRPBTests: XCTestCase {
                         "conversation": {
                           "conversation_id": "\(convId)",
                           "channel_kind": "ZALO_OA",
-                          "contact_full_name": "Phạm Thị Thu",
+                          "has_phone": true,
+                          "last_message_preview": "Cho em hỏi ca làm việc ạ",
                           "last_inbound_at": "\(serverLatestMsgAt)",
                           "last_message_at": "\(serverLatestMsgAt)",
-                          "sla_breached": true,
                           "unread_count": 1
+                        },
+                        "contact": {
+                          "contact_id": "dededede-1111-4222-8333-eeeeeeee0002",
+                          "full_name": "Phạm Thị Thu",
+                          "primary_phone": "0912345678",
+                          "do_not_contact": false
+                        },
+                        "cycle": {
+                          "care_cycle_id": "dededede-1111-4222-8333-eeeeeeee0003",
+                          "queue_state": "ASSIGNED",
+                          "stage": "CONTACTING",
+                          "assigned_display_name": "TVV 01",
+                          "version": 1
+                        },
+                        "window": {
+                          "free_window_open": true,
+                          "window_free_until": "2026-12-16T19:30:00Z",
+                          "effective_handover_mode": "HUMAN_TALKING"
                         },
                         "messages": [
                           {
@@ -17719,8 +17775,7 @@ final class HRPBTests: XCTestCase {
                             "created_at": "\(serverLatestMsgAt)"
                           }
                         ],
-                        "free_window_open": true,
-                        "window_free_until": "2026-12-16T19:30:00Z",
+                        "sla_breached": true,
                         "phone_masked": false
                       }
                     }
@@ -17744,8 +17799,16 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.effectiveCrmInboxUnreadCount(for: initialItem), 1)
         XCTAssertEqual(vm.crmInboxEffectiveUnreadThreadCount, 1)
 
-        // 2. Open thread -> watermark recorded immediately -> unread count drops to 0 even when list refreshes with server unread_count == 1
+        // 2. Open thread -> watermark recorded immediately AND root `data` fields (`sla_breached`, `contact`, `cycle`) remain intact BEFORE list reload!
         await vm.selectCrmInboxConversation(convId)
+        let immediateAfterOpenItem = try XCTUnwrap(vm.crmInboxConversations.first)
+        XCTAssertTrue(immediateAfterOpenItem.slaBreached, "Root data.sla_breached MUST NOT reset to false after selectCrmInboxConversation")
+        XCTAssertEqual(immediateAfterOpenItem.contactFullName, "Phạm Thị Thu")
+        XCTAssertEqual(immediateAfterOpenItem.queueState, .assigned)
+        XCTAssertEqual(immediateAfterOpenItem.assignedDisplayName, "TVV 01")
+        XCTAssertEqual(immediateAfterOpenItem.primaryPhone, "0912345678")
+        XCTAssertEqual(vm.effectiveCrmInboxUnreadCount(for: immediateAfterOpenItem), 0)
+
         await vm.loadCrmInboxConversations(reset: true)
         let afterReadItem = try XCTUnwrap(vm.crmInboxConversations.first)
         XCTAssertEqual(afterReadItem.unreadCount, 1, "Raw server DTO still reports unread_count == 1")

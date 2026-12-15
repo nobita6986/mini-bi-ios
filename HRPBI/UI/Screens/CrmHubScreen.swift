@@ -1357,10 +1357,12 @@ private struct CrmLeadCardView: View {
                         Spacer(minLength: 0)
                     }
 
-                    // When status badges occupy the bottom row, show project / due date above them
-                    if hasStatusBadges && hasProjectOrDue {
+                    // When status badges occupy the bottom row, show project / due date (and any secondary alert alongside Web/OA) above them
+                    if (hasStatusBadges && hasProjectOrDue) || (lead.hasNewInboundTouch && secondaryAlertBadge != nil) {
                         HStack(spacing: 6) {
-                            projectOrDueLabel
+                            if hasProjectOrDue {
+                                projectOrDueLabel
+                            }
                             Spacer(minLength: 4)
                             if lead.hasNewInboundTouch, let alert = secondaryAlertBadge {
                                 CrmSoftPill(
@@ -1368,6 +1370,7 @@ private struct CrmLeadCardView: View {
                                     textColor: alert.text,
                                     bgColor: alert.bg
                                 )
+                                .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                     }
@@ -1380,7 +1383,7 @@ private struct CrmLeadCardView: View {
             }
             .buttonStyle(.plain)
 
-            // Bottom inline row: status badges (e.g. "Web/OA mới tương tác") OR project/due on the left,
+            // Bottom inline row: at most 1 status pill (e.g. "Web/OA mới tương tác") OR project/due on the left,
             // and compact wrap-content [Gọi] + [Ghi nhanh] pills aligned right on the exact same horizontal row.
             HStack(alignment: .center, spacing: 6) {
                 Button(action: onTapCard) {
@@ -1392,21 +1395,15 @@ private struct CrmLeadCardView: View {
                                     textColor: Color(hex: 0x047857),
                                     bgColor: Color(hex: 0xECFDF5)
                                 )
+                                .fixedSize(horizontal: true, vertical: false)
                                 .accessibilityIdentifier("crm_lead_inbound_badge_\(lead.careCycleId)")
-
-                                if !hasProjectOrDue, let alert = secondaryAlertBadge {
-                                    CrmSoftPill(
-                                        label: alert.label,
-                                        textColor: alert.text,
-                                        bgColor: alert.bg
-                                    )
-                                }
                             } else if let alert = secondaryAlertBadge {
                                 CrmSoftPill(
                                     label: alert.label,
                                     textColor: alert.text,
                                     bgColor: alert.bg
                                 )
+                                .fixedSize(horizontal: true, vertical: false)
                             }
                         } else if hasProjectOrDue {
                             projectOrDueLabel
