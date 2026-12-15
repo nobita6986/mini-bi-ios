@@ -19103,4 +19103,40 @@ final class HRPBTests: XCTestCase {
             "CRM_BOD_VIEWER MUST make 0 calls to /api/crm/inbox/** even after tapping a stale notification"
         )
     }
+
+    func testCrmAssignmentOrigin_PriorityOffboardingVendorPmParsingAndLabel() throws {
+        XCTAssertEqual(CrmAssignmentOrigin.fromRaw("PRIORITY_OFFBOARDING_VENDOR_PM"), .priorityOffboardingVendorPm)
+        XCTAssertEqual(CrmAssignmentOrigin.fromRaw("  priority_offboarding_vendor_pm \n"), .priorityOffboardingVendorPm)
+
+        let expectedLabel = "Ưu tiên QLDA (NLĐ Vendor nghỉ)"
+        XCTAssertEqual(CrmLabels.assignmentOriginLabel(.priorityOffboardingVendorPm), expectedLabel)
+        XCTAssertEqual(CrmLabels.assignmentOriginLabel(raw: "PRIORITY_OFFBOARDING_VENDOR_PM"), expectedLabel)
+        XCTAssertNotEqual(CrmLabels.assignmentOriginLabel(raw: "PRIORITY_OFFBOARDING_VENDOR_PM"), "Phân công chăm sóc")
+        XCTAssertEqual(CrmAssignmentOrigin.priorityOffboardingVendorPm.labelVi, expectedLabel)
+        XCTAssertEqual(HrpForbiddenCopyList.violations(in: CrmAssignmentOrigin.priorityOffboardingVendorPm.labelVi), [])
+
+        let item = try XCTUnwrap(CrmContract.parseCareCycleItem([
+            "care_cycle_id": "cc-vendor-pm-1",
+            "contact_id": "ct-vendor-pm-1",
+            "full_name": "Nguyễn Văn Vendor",
+            "assignment_origin": "PRIORITY_OFFBOARDING_VENDOR_PM"
+        ]))
+        XCTAssertEqual(item.assignmentOrigin, .priorityOffboardingVendorPm)
+
+        let detail = try XCTUnwrap(CrmContract.parseLeadDetail([
+            "ok": true,
+            "data": [
+                "cycle": [
+                    "care_cycle_id": "cc-vendor-pm-1",
+                    "contact_id": "ct-vendor-pm-1",
+                    "assignment_origin": "PRIORITY_OFFBOARDING_VENDOR_PM"
+                ],
+                "contact": [
+                    "contact_id": "ct-vendor-pm-1",
+                    "full_name": "Nguyễn Văn Vendor"
+                ]
+            ]
+        ]))
+        XCTAssertEqual(detail.cycle.assignmentOrigin, .priorityOffboardingVendorPm)
+    }
 }
