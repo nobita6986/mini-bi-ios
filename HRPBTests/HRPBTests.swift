@@ -18150,7 +18150,8 @@ final class HRPBTests: XCTestCase {
         // 6. Host switch (selectEnvironmentVariant) fires DELETE with old host/cookie BEFORE clearing credentials and resets badge = 0
         client.cookieStore.saveCookies([sessionCookie], for: cookieUrl)
         pushManager.updateSessionContext(staffContext)
-        XCTAssertTrue(await pushManager.registerDeviceIfEligible())
+        let hostSwitchRegOk = await pushManager.registerDeviceIfEligible()
+        XCTAssertTrue(hostSwitchRegOk)
         pushManager.syncBadgeCount(4)
         MockURLProtocol.resetRecordedUrls()
 
@@ -18174,7 +18175,8 @@ final class HRPBTests: XCTestCase {
         vm.crmAccessLoaded = true
         vm.crmAccess = CrmAccessContext(canAccess: true, roles: [.crmAgent], canOperateLeads: true, canManageCrm: false)
         pushManager.updateSessionContext(staffContext)
-        XCTAssertTrue(await pushManager.registerDeviceIfEligible())
+        let expiryRegOk = await pushManager.registerDeviceIfEligible()
+        XCTAssertTrue(expiryRegOk)
         pushManager.syncBadgeCount(3)
 
         MockURLProtocol.resetRecordedUrls()
