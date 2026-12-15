@@ -18286,15 +18286,33 @@ final class HRPBTests: XCTestCase {
         _ = client.setBaseUrl(baseUrl)
         MockURLProtocol.resetRecordedUrls()
         MockURLProtocol.requestHandler = { req in
-            if req.url?.path == "/api/auth/me" {
+            if req.url?.path == "/api/auth/session" {
                 return Self.makeJsonResponse(req, statusCode: 401, json: #"{"ok":false,"error":{"code":"UNAUTHENTICATED"}}"#)
             }
             return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
         }
         await bootVm.bootstrapSession()
+        XCTAssertFalse(bootVm.isAuthenticated)
         XCTAssertTrue(
             Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/api/push/devices") }.isEmpty,
             "bootstrapSession 401 MUST NOT call /api/push/devices"
+        )
+        XCTAssertNil(testDefaults.string(forKey: PushNotificationContract.lastRegisteredKeyDefaultsKey))
+        XCTAssertNil(testDefaults.string(forKey: PushNotificationContract.lastActorUserIdDefaultsKey))
+        XCTAssertEqual(bootPushManager.lastSyncedBadgeCount, 0)
+        XCTAssertEqual(bridge.badgeHistory.last, 0)
+
+        // 10. Partner closure (403 AUTH_LOGIN_MODE_MISMATCH) clears stale push keys & resets badge = 0 with 0 calls to /api/push/devices
+        testDefaults.set("\(CrmInboxLocalReadStore.normalizeServerHost(baseUrl))|staff-01|\(tokenHexB)", forKey: PushNotificationContract.lastRegisteredKeyDefaultsKey)
+        testDefaults.set("staff-01", forKey: PushNotificationContract.lastActorUserIdDefaultsKey)
+        await bootPushManager.syncBadgeCountAsync(4)
+        MockURLProtocol.resetRecordedUrls()
+        let closedPartner = bootVm.handlePartnerClosureForbiddenIfNeeded(httpStatus: 403, errorCode: "AUTH_LOGIN_MODE_MISMATCH")
+        XCTAssertTrue(closedPartner)
+        try await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertTrue(
+            Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/api/push/devices") }.isEmpty,
+            "Partner closure MUST NOT call /api/push/devices"
         )
         XCTAssertNil(testDefaults.string(forKey: PushNotificationContract.lastRegisteredKeyDefaultsKey))
         XCTAssertNil(testDefaults.string(forKey: PushNotificationContract.lastActorUserIdDefaultsKey))
