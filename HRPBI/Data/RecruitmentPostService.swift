@@ -1331,6 +1331,28 @@ public enum RecruitmentPostContract {
         return copy
     }
 
+    public static func dialablePhoneUrl(from rawPhone: String?) -> URL? {
+        let trimmed = rawPhone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty, trimmed != unprovidedLabel else { return nil }
+        var hasLeadingPlus = false
+        var digits = ""
+        digits.reserveCapacity(trimmed.unicodeScalars.count)
+        for (index, scalar) in trimmed.unicodeScalars.enumerated() {
+            let value = scalar.value
+            if value >= 0x30 && value <= 0x39 {
+                digits.unicodeScalars.append(scalar)
+            } else if value == 0x2B && index == 0 {
+                hasLeadingPlus = true
+            } else if value == 0x20 || value == 0x09 || value == 0x2D || value == 0x2E || value == 0x28 || value == 0x29 || value == 0x00A0 {
+                continue
+            } else {
+                return nil
+            }
+        }
+        guard digits.count >= 6 else { return nil }
+        return URL(string: "tel:\(hasLeadingPlus ? "+" : "")\(digits)")
+    }
+
     public static func toCardViewModel(_ item: RecruitmentPostItem) -> RecruitmentPostCardViewModel {
         let projectName = formatText(item.project.displayName)
         let customerNameDisplay = formatText(item.general.customerName)

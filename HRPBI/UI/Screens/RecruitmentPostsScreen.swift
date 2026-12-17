@@ -747,9 +747,20 @@ private struct RecruitmentPostSummaryCardView: View {
         return card.locationDisplay
     }
 
+    private var hasContactPerson: Bool {
+        let trimmed = card.contactPersonDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != RecruitmentPostContract.unprovidedLabel
+    }
+
+    private var hasContactPhone: Bool {
+        let trimmed = card.contactPhoneDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != RecruitmentPostContract.unprovidedLabel
+    }
+
     var body: some View {
-        Button(action: onOpenDetail) {
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onOpenDetail) {
+                VStack(alignment: .leading, spacing: 8) {
                 // Row 1: 1-based Sequential Number + Project Name + Optional Status Badge
                 HStack(alignment: .top, spacing: 8) {
                     Text("\(index). \(card.projectName)")
@@ -870,13 +881,73 @@ private struct RecruitmentPostSummaryCardView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundColor(SemanticColors.textMuted)
                 }
+                }
+                .contentShape(Rectangle())
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("recruitment_post_detail_btn_\(card.briefId)")
+
+            if hasContactPerson || hasContactPhone {
+                Divider()
+                    .overlay(SemanticColors.borderSubtle.opacity(0.6))
+
+                HStack(spacing: 8) {
+                    Button(action: onOpenDetail) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.crop.circle")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(SemanticColors.textMuted)
+                            Text(hasContactPerson ? card.contactPersonDisplay : "Người phụ trách")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(SemanticColors.textSecondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if hasContactPhone {
+                        if let phoneUrl = RecruitmentPostContract.dialablePhoneUrl(from: card.contactPhoneDisplay) {
+                            Link(destination: phoneUrl) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "phone.fill")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(card.contactPhoneDisplay)
+                                        .font(.caption.weight(.bold))
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(theme.primaryLight)
+                                .foregroundColor(theme.primary)
+                                .clipShape(Capsule())
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityIdentifier("recruitment_post_contact_phone_\(card.briefId)")
+                        } else {
+                            HStack(spacing: 4) {
+                                Image(systemName: "phone.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(SemanticColors.textMuted)
+                                Text(card.contactPhoneDisplay)
+                                    .font(.caption.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundColor(SemanticColors.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                }
+            }
         }
-        .buttonStyle(HrpPressableButtonStyle())
-        .accessibilityIdentifier("recruitment_post_detail_btn_\(card.briefId)")
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
     }
 }
 
@@ -909,10 +980,7 @@ private struct RecruitmentPostDetailSheet: View {
     }
 
     private func dialablePhoneUrl(from rawPhone: String) -> URL? {
-        guard isProvided(rawPhone) else { return nil }
-        let digitsAndPlus = rawPhone.filter { $0.isNumber || $0 == "+" }
-        guard digitsAndPlus.count >= 7 else { return nil }
-        return URL(string: "tel://\(digitsAndPlus)")
+        RecruitmentPostContract.dialablePhoneUrl(from: rawPhone)
     }
 
     var body: some View {
