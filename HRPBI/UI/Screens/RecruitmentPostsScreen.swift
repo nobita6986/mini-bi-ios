@@ -728,18 +728,6 @@ private struct RecruitmentPostStateView: View {
     }
 }
 
-private func dialableRecruitmentPhoneUrl(from rawPhone: String) -> URL? {
-    let trimmed = rawPhone.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty,
-          trimmed != RecruitmentPostContract.unprovidedLabel,
-          !trimmed.contains("*") else {
-        return nil
-    }
-    let digitsAndPlus = trimmed.filter { ($0.isASCII && $0.isNumber) || $0 == "+" }
-    guard digitsAndPlus.filter(\.isNumber).count >= 7 else { return nil }
-    return URL(string: "tel://\(digitsAndPlus)")
-}
-
 private struct RecruitmentPostSummaryCardView: View {
     let index: Int
     let card: RecruitmentPostCardViewModel
@@ -920,7 +908,7 @@ private struct RecruitmentPostSummaryCardView: View {
                     .buttonStyle(.plain)
 
                     if hasContactPhone {
-                        if let phoneUrl = dialableRecruitmentPhoneUrl(from: card.contactPhoneDisplay) {
+                        if let phoneUrl = RecruitmentPostContract.dialablePhoneUrl(from: card.contactPhoneDisplay) {
                             Link(destination: phoneUrl) {
                                 HStack(spacing: 4) {
                                     Image(systemName: "phone.fill")
@@ -935,6 +923,8 @@ private struct RecruitmentPostSummaryCardView: View {
                                 .background(theme.primaryLight)
                                 .foregroundColor(theme.primary)
                                 .clipShape(Capsule())
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
                             .fixedSize(horizontal: true, vertical: false)
                             .accessibilityIdentifier("recruitment_post_contact_phone_\(card.briefId)")
@@ -990,7 +980,7 @@ private struct RecruitmentPostDetailSheet: View {
     }
 
     private func dialablePhoneUrl(from rawPhone: String) -> URL? {
-        dialableRecruitmentPhoneUrl(from: rawPhone)
+        RecruitmentPostContract.dialablePhoneUrl(from: rawPhone)
     }
 
     var body: some View {

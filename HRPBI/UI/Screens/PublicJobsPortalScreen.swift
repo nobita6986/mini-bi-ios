@@ -1669,6 +1669,8 @@ private struct PublicJobContactRow: View {
                         .background(theme.primaryLight)
                         .foregroundColor(theme.primary)
                         .clipShape(Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .fixedSize(horizontal: true, vertical: false)
 

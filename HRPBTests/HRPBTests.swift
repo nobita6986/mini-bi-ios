@@ -8356,7 +8356,7 @@ final class HRPBTests: XCTestCase {
             ])
         }
 
-        // 4. Forward-compat: absent, null, or blank contact_* fields yield nil
+        // 4. Forward-compat: absent, null, blank, or non-string contact_* fields yield nil
         let legacyJob = try baseJobDict(slug: "legacy")
         var nullContactJob = try baseJobDict(slug: "null-contact")
         nullContactJob["contact_phone"] = NSNull()
@@ -8364,7 +8364,17 @@ final class HRPBTests: XCTestCase {
         nullContactJob["contact_role"] = NSNull()
         nullContactJob["future_additive_flag"] = true
 
-        let legacyList = try PublicJobsPortalService.parseJobsListResponse(encodeList([legacyJob, nullContactJob]))
+        var nonStringContactJob = try baseJobDict(slug: "non-string-contact")
+        nonStringContactJob["contact_phone"] = true
+        nonStringContactJob["contact_name"] = 123
+        nonStringContactJob["contact_role"] = false
+
+        var blankPhoneJob = try baseJobDict(slug: "blank-phone")
+        blankPhoneJob["contact_phone"] = "   "
+
+        let legacyList = try PublicJobsPortalService.parseJobsListResponse(
+            encodeList([legacyJob, nullContactJob, nonStringContactJob, blankPhoneJob])
+        )
         for item in legacyList.items {
             XCTAssertNil(item.contactPhone)
             XCTAssertNil(item.contactName)
@@ -8374,7 +8384,34 @@ final class HRPBTests: XCTestCase {
             XCTAssertEqual(item.contactDisplayLabel, "Liên hệ")
         }
 
-        // 5. Parse additive contact_* fields, role/name labels, and tel: URL sanitization
+        // 5. Strict shared dialablePhoneUrl allowlist (tel:)
+        let rejectedPhones: [String?] = [
+            nil,
+            "",
+            "   ",
+            RecruitmentPostContract.unprovidedLabel,
+            "0912***678",
+            "0912•••678",
+            "0912xxx678",
+            "0912XXX678",
+            "+84+912345678",
+            "0912 345 678 / 0987 654 321",
+            "0912345678 ext 12",
+            "0912３45678",
+            "0912#345678",
+            "0912\n345678",
+            "12",
+            "12345",
+            "+12345"
+        ]
+        for raw in rejectedPhones {
+            XCTAssertNil(RecruitmentPostContract.dialablePhoneUrl(from: raw), "Expected nil for \(String(describing: raw))")
+        }
+        XCTAssertEqual(RecruitmentPostContract.dialablePhoneUrl(from: "123456")?.absoluteString, "tel:123456")
+        XCTAssertEqual(RecruitmentPostContract.dialablePhoneUrl(from: "+84 912-345.678")?.absoluteString, "tel:+84912345678")
+        XCTAssertEqual(RecruitmentPostContract.dialablePhoneUrl(from: "(0211) 221\u{00A0}6999\t")?.absoluteString, "tel:02112216999")
+
+        // 6. Parse additive contact_* fields, role/name labels, and tel: URL sanitization
         var pmJob = try baseJobDict(slug: "pm")
         pmJob["contact_phone"] = "0964 984 866"
         pmJob["contact_name"] = "Nguyễn Văn A"
@@ -8430,8 +8467,8 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(parsedDetail.item.contactDisplayLabel, "QLDA · Nguyễn Văn A")
         XCTAssertEqual(parsedDetail.relatedItems.first?.contactDisplayLabel, "Trần Thị B")
 
-        // 6. Reject forbidden internal keys (manager_phone / manager_name) at top-level, in general, and in related_items
-        for forbiddenKey in ["manager_phone", "manager_name"] {
+        // 7. Reject forbidden internal keys (case-insensitive) anywhere in root/data/facets/pagination/item/related_items
+        for forbiddenKey in ["manager_phone", "manager_name", "MANAGER_PHONE", "Manager_Name"] {
             var leakedTop = pmJob
             leakedTop[forbiddenKey] = "secret"
             XCTAssertThrowsError(try PublicJobsPortalService.parseJobsListResponse(encodeList([leakedTop])))
@@ -8447,6 +8484,53 @@ final class HRPBTests: XCTestCase {
             leakedGeneral["general"] = gen
             XCTAssertThrowsError(try PublicJobsPortalService.parseJobsListResponse(encodeList([leakedGeneral])))
             XCTAssertThrowsError(try PublicJobsPortalService.parseJobDetailResponse(encodeDetail(item: pmJob, related: [leakedGeneral])))
+
+            let leakedRootList = try JSONSerialization.data(withJSONObject: [
+                "schema_version": 1,
+                forbiddenKey: "0900",
+                "items": [pmJob]
+            ])
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobsListResponse(leakedRootList))
+
+            let leakedDataList = try JSONSerialization.data(withJSONObject: [
+                "schema_version": 1,
+                "data": ["items": [pmJob], forbiddenKey: "0900"]
+            ])
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobsListResponse(leakedDataList))
+
+            let leakedFacetsList = try JSONSerialization.data(withJSONObject: [
+                "schema_version": 1,
+                "items": [pmJob],
+                "facets": ["total_published_count": 1, forbiddenKey: "0900"]
+            ])
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobsListResponse(leakedFacetsList))
+
+            let leakedPaginationList = try JSONSerialization.data(withJSONObject: [
+                "schema_version": 1,
+                "items": [pmJob],
+                "pagination": ["page": 1, forbiddenKey: "0900"]
+            ])
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobsListResponse(leakedPaginationList))
+
+            let leakedRootDetail = try JSONSerialization.data(withJSONObject: [
+                "schema_version": 1,
+                forbiddenKey: "0900",
+                "item": pmJob
+            ])
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobDetailResponse(leakedRootDetail))
+
+            let leakedDataDetail = try JSONSerialization.data(withJSONObject: [
+                "schema_version": 1,
+                "data": ["item": pmJob, forbiddenKey: "0900"]
+            ])
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobDetailResponse(leakedDataDetail))
+
+            let leakedNestedRelatedDetail = try JSONSerialization.data(withJSONObject: [
+                "schema_version": 1,
+                "item": pmJob,
+                "related_items": [[[forbiddenKey: "0900"]]]
+            ])
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobDetailResponse(leakedNestedRelatedDetail))
         }
     }
 

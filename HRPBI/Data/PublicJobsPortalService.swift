@@ -249,12 +249,7 @@ public struct PublicJobItem: Identifiable, Equatable, Sendable {
     }
 
     public var dialableContactPhoneUrl: URL? {
-        guard let raw = contactPhoneDisplay, !raw.contains("*") else {
-            return nil
-        }
-        let digits = raw.filter { ($0.isASCII && $0.isNumber) || $0 == "+" }
-        guard digits.contains(where: \.isNumber) else { return nil }
-        return URL(string: "tel:\(digits)")
+        RecruitmentPostContract.dialablePhoneUrl(from: contactPhone)
     }
 
     public init(
@@ -972,6 +967,7 @@ public final class PublicJobsPortalService: @unchecked Sendable {
                 messageVi: "Dữ liệu danh sách việc làm không hợp lệ."
             )
         }
+        try rejectForbiddenInternalKeys(in: root)
         let schemaVersion = root.optInt("schema_version", defaultValue: PublicJobsPortalContract.schemaVersion)
         let dataObj: [String: Any]
         if let nested = root["data"] as? [String: Any] {
@@ -1042,6 +1038,7 @@ public final class PublicJobsPortalService: @unchecked Sendable {
                 messageVi: "Dữ liệu chi tiết việc làm không hợp lệ."
             )
         }
+        try rejectForbiddenInternalKeys(in: root)
         let schemaVersion = root.optInt("schema_version", defaultValue: PublicJobsPortalContract.schemaVersion)
         let dataObj: [String: Any]
         if let nested = root["data"] as? [String: Any] {
@@ -1136,14 +1133,23 @@ public final class PublicJobsPortalService: @unchecked Sendable {
         return false
     }
 
-    private static func parseJobItem(_ obj: [String: Any]) throws -> PublicJobItem {
-        guard !containsForbiddenInternalKey(obj) else {
+    private static func rejectForbiddenInternalKeys(in root: Any) throws {
+        guard !containsForbiddenInternalKey(root) else {
             throw PublicQuickApplyError(
                 statusCode: 0,
                 code: "PUBLIC_JOBS_UNAVAILABLE",
                 messageVi: "Dữ liệu tin tuyển dụng chứa trường nội bộ không hợp lệ."
             )
         }
+    }
+
+    private static func strictTrimmedString(_ obj: [String: Any], _ key: String) -> String? {
+        guard let raw = obj[key] as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func parseJobItem(_ obj: [String: Any]) throws -> PublicJobItem {
         let publicSlug = obj.optString("public_slug")
         let briefId = obj.optNullableString("brief_id") ?? obj.optNullableString("id") ?? ""
         let itemId = obj.optNullableString("id") ?? briefId
@@ -1251,9 +1257,9 @@ public final class PublicJobsPortalService: @unchecked Sendable {
             candidate: candidate,
             compensation: compensation,
             documents: documents,
-            contactPhone: obj.optNullableString("contact_phone"),
-            contactName: obj.optNullableString("contact_name"),
-            contactRole: obj.optNullableString("contact_role")
+            contactPhone: strictTrimmedString(obj, "contact_phone"),
+            contactName: strictTrimmedString(obj, "contact_name"),
+            contactRole: strictTrimmedString(obj, "contact_role")
         )
     }
 
