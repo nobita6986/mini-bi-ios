@@ -8291,9 +8291,163 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(ctx.viewModel.selectedPublicJobDetail?.relatedItems.count, 1)
 
         let recorded = MockURLProtocol.recordedUrls()
-        XCTAssertTrue(recorded.contains(where: { $0.hasPrefix("https://vieclammienbac.com.vn/api/public/jobs?") }))
-        XCTAssertTrue(recorded.contains("https://vieclammienbac.com.vn/api/public/jobs/luxshare-old-alias"))
+        let recordedListUrl = recorded.first(where: { $0.hasPrefix("https://vieclammienbac.com.vn/api/public/jobs?") })
+        XCTAssertNotNil(recordedListUrl)
+        if let recordedListUrl, let comps = URLComponents(string: recordedListUrl) {
+            let includeItems = (comps.queryItems ?? []).filter { $0.name == "include_contact" }
+            XCTAssertEqual(includeItems.count, 1)
+            XCTAssertEqual(includeItems.first?.value, "true")
+        }
+        XCTAssertTrue(recorded.contains("https://vieclammienbac.com.vn/api/public/jobs/luxshare-old-alias?include_contact=true"))
         XCTAssertFalse(recorded.contains(where: { $0.contains("/api/recruitment-posts") }))
+    }
+
+    func testPublicJobsIncludeContactAndForbiddenInternalKeys() throws {
+        // 1. Forbidden internal keys contract
+        XCTAssertTrue(PublicJobsPortalService.forbiddenInternalKeys.contains("manager_phone"))
+        XCTAssertTrue(PublicJobsPortalService.forbiddenInternalKeys.contains("manager_name"))
+
+        // 2. Both list and detail URL builders include strict literal include_contact=true once; apply does not
+        let suiteName = "hrp.test.public.jobs.contact.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = PublicJobsPortalService(defaults: defaults)
+
+        let listUrl = try XCTUnwrap(service.buildJobsListUrl())
+        let listInclude = (URLComponents(url: listUrl, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+            .filter { $0.name == "include_contact" }
+        XCTAssertEqual(listInclude.count, 1)
+        XCTAssertEqual(listInclude.first?.value, "true")
+
+        let filteredListUrl = try XCTUnwrap(service.buildJobsListUrl(query: PublicJobsQuery(q: "Foxconn", page: 2)))
+        let filteredItems = URLComponents(url: filteredListUrl, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(filteredItems.filter { $0.name == "include_contact" }.map(\.value), ["true"])
+        XCTAssertEqual(filteredItems.first(where: { $0.name == "q" })?.value, "Foxconn")
+
+        let detailUrl = try XCTUnwrap(service.buildJobDetailUrl(slug: "foxconn-quang-chau"))
+        XCTAssertEqual(detailUrl.absoluteString, "https://vieclammienbac.com.vn/api/public/jobs/foxconn-quang-chau?include_contact=true")
+        XCTAssertNil(service.buildJobDetailUrl(slug: "   "))
+
+        let applyUrl = try XCTUnwrap(service.buildQuickApplyUrl(slug: "foxconn-quang-chau"))
+        XCTAssertNil(URLComponents(url: applyUrl, resolvingAgainstBaseURL: false)?.queryItems)
+
+        // 3. Helper to build mutable job JSON objects
+        func baseJobDict(slug: String = "luxshare-1") throws -> [String: Any] {
+            let raw = Self.makePublicJobJson(
+                id: "pub-\(slug)",
+                briefId: "11111111-2222-4333-8444-555555555699",
+                publicSlug: slug,
+                customerName: "Công ty TNHH Luxshare"
+            )
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        }
+
+        func encodeList(_ items: [[String: Any]]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["schema_version": 1, "items": items])
+        }
+
+        func encodeDetail(item: [String: Any], related: [[String: Any]] = []) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "schema_version": 1,
+                "match_status": "FOUND_CANONICAL",
+                "canonical_slug": item["public_slug"] ?? "",
+                "item": item,
+                "related_items": related
+            ])
+        }
+
+        // 4. Forward-compat: absent, null, or blank contact_* fields yield nil
+        let legacyJob = try baseJobDict(slug: "legacy")
+        var nullContactJob = try baseJobDict(slug: "null-contact")
+        nullContactJob["contact_phone"] = NSNull()
+        nullContactJob["contact_name"] = "   "
+        nullContactJob["contact_role"] = NSNull()
+        nullContactJob["future_additive_flag"] = true
+
+        let legacyList = try PublicJobsPortalService.parseJobsListResponse(encodeList([legacyJob, nullContactJob]))
+        for item in legacyList.items {
+            XCTAssertNil(item.contactPhone)
+            XCTAssertNil(item.contactName)
+            XCTAssertNil(item.contactRole)
+            XCTAssertNil(item.contactPhoneDisplay)
+            XCTAssertNil(item.dialableContactPhoneUrl)
+            XCTAssertEqual(item.contactDisplayLabel, "Liên hệ")
+        }
+
+        // 5. Parse additive contact_* fields, role/name labels, and tel: URL sanitization
+        var pmJob = try baseJobDict(slug: "pm")
+        pmJob["contact_phone"] = "0964 984 866"
+        pmJob["contact_name"] = "Nguyễn Văn A"
+        pmJob["contact_role"] = "PROJECT_MANAGER"
+
+        var posterNamed = try baseJobDict(slug: "poster-named")
+        posterNamed["contact_phone"] = "+84 988.111-222"
+        posterNamed["contact_name"] = "Trần Thị B"
+        posterNamed["contact_role"] = "POSTER"
+
+        var posterUnnamed = try baseJobDict(slug: "poster-unnamed")
+        posterUnnamed["contact_phone"] = "0988***222"
+        posterUnnamed["contact_role"] = "POSTER"
+
+        var contactFallback = try baseJobDict(slug: "contact-fallback")
+        contactFallback["contact_phone"] = "0912345678"
+        contactFallback["contact_role"] = "CONTACT"
+
+        var pmUnnamed = try baseJobDict(slug: "pm-unnamed")
+        pmUnnamed["contact_phone"] = "0912345679"
+        pmUnnamed["contact_role"] = "PROJECT_MANAGER"
+
+        var unknownRoleNamed = try baseJobDict(slug: "unknown-role")
+        unknownRoleNamed["contact_phone"] = "---"
+        unknownRoleNamed["contact_name"] = "Lê C"
+        unknownRoleNamed["contact_role"] = "FUTURE_ROLE"
+
+        let parsedContacts = try PublicJobsPortalService.parseJobsListResponse(
+            encodeList([pmJob, posterNamed, posterUnnamed, contactFallback, pmUnnamed, unknownRoleNamed])
+        )
+        XCTAssertEqual(parsedContacts.items[0].contactPhone, "0964 984 866")
+        XCTAssertEqual(parsedContacts.items[0].contactName, "Nguyễn Văn A")
+        XCTAssertEqual(parsedContacts.items[0].contactRole, "PROJECT_MANAGER")
+        XCTAssertEqual(parsedContacts.items[0].contactDisplayLabel, "QLDA · Nguyễn Văn A")
+        XCTAssertEqual(parsedContacts.items[0].dialableContactPhoneUrl?.absoluteString, "tel:0964984866")
+
+        XCTAssertEqual(parsedContacts.items[1].contactDisplayLabel, "Trần Thị B")
+        XCTAssertEqual(parsedContacts.items[1].dialableContactPhoneUrl?.absoluteString, "tel:+84988111222")
+
+        XCTAssertEqual(parsedContacts.items[2].contactDisplayLabel, "Người đăng tin")
+        XCTAssertEqual(parsedContacts.items[2].contactPhoneDisplay, "0988***222")
+        XCTAssertNil(parsedContacts.items[2].dialableContactPhoneUrl, "Masked phone must never produce a tel: link")
+
+        XCTAssertEqual(parsedContacts.items[3].contactDisplayLabel, "Liên hệ")
+        XCTAssertEqual(parsedContacts.items[3].dialableContactPhoneUrl?.absoluteString, "tel:0912345678")
+
+        XCTAssertEqual(parsedContacts.items[4].contactDisplayLabel, "QLDA")
+        XCTAssertEqual(parsedContacts.items[5].contactDisplayLabel, "Lê C")
+        XCTAssertNil(parsedContacts.items[5].dialableContactPhoneUrl)
+
+        let parsedDetail = try PublicJobsPortalService.parseJobDetailResponse(encodeDetail(item: pmJob, related: [posterNamed]))
+        XCTAssertEqual(parsedDetail.item.contactPhone, "0964 984 866")
+        XCTAssertEqual(parsedDetail.item.contactDisplayLabel, "QLDA · Nguyễn Văn A")
+        XCTAssertEqual(parsedDetail.relatedItems.first?.contactDisplayLabel, "Trần Thị B")
+
+        // 6. Reject forbidden internal keys (manager_phone / manager_name) at top-level, in general, and in related_items
+        for forbiddenKey in ["manager_phone", "manager_name"] {
+            var leakedTop = pmJob
+            leakedTop[forbiddenKey] = "secret"
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobsListResponse(encodeList([leakedTop])))
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobDetailResponse(encodeDetail(item: leakedTop)))
+
+            var leakedNull = try baseJobDict(slug: "leaked-null")
+            leakedNull[forbiddenKey] = NSNull()
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobsListResponse(encodeList([leakedNull])))
+
+            var leakedGeneral = pmJob
+            var gen = try XCTUnwrap(leakedGeneral["general"] as? [String: Any])
+            gen[forbiddenKey] = "0900000000"
+            leakedGeneral["general"] = gen
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobsListResponse(encodeList([leakedGeneral])))
+            XCTAssertThrowsError(try PublicJobsPortalService.parseJobDetailResponse(encodeDetail(item: pmJob, related: [leakedGeneral])))
+        }
     }
 
     func testPublicQuickApplyValidationAndPhoneNormalization() throws {

@@ -227,6 +227,35 @@ public struct PublicJobItem: Identifiable, Equatable, Sendable {
     public let candidate: PublicJobCandidate
     public let compensation: RecruitmentPostCompensationSection
     public let documents: RecruitmentPostDocumentsSection
+    public let contactPhone: String?
+    public let contactName: String?
+    public let contactRole: String?
+
+    public var contactPhoneDisplay: String? {
+        let trimmed = contactPhone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public var contactDisplayLabel: String {
+        let cleanName = contactName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch contactRole?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "PROJECT_MANAGER":
+            return cleanName.isEmpty ? "QLDA" : "QLDA · \(cleanName)"
+        case "POSTER":
+            return cleanName.isEmpty ? "Người đăng tin" : cleanName
+        default:
+            return cleanName.isEmpty ? "Liên hệ" : cleanName
+        }
+    }
+
+    public var dialableContactPhoneUrl: URL? {
+        guard let raw = contactPhoneDisplay, !raw.contains("*") else {
+            return nil
+        }
+        let digits = raw.filter { ($0.isASCII && $0.isNumber) || $0 == "+" }
+        guard digits.contains(where: \.isNumber) else { return nil }
+        return URL(string: "tel:\(digits)")
+    }
 
     public init(
         itemId: String,
@@ -239,7 +268,10 @@ public struct PublicJobItem: Identifiable, Equatable, Sendable {
         general: PublicJobGeneral,
         candidate: PublicJobCandidate,
         compensation: RecruitmentPostCompensationSection,
-        documents: RecruitmentPostDocumentsSection
+        documents: RecruitmentPostDocumentsSection,
+        contactPhone: String? = nil,
+        contactName: String? = nil,
+        contactRole: String? = nil
     ) {
         self.itemId = itemId
         self.briefId = briefId
@@ -252,6 +284,9 @@ public struct PublicJobItem: Identifiable, Equatable, Sendable {
         self.candidate = candidate
         self.compensation = compensation
         self.documents = documents
+        self.contactPhone = contactPhone
+        self.contactName = contactName
+        self.contactRole = contactRole
     }
 }
 
@@ -603,6 +638,11 @@ public enum HrpCompanyProfileData {
 public final class PublicJobsPortalService: @unchecked Sendable {
     public static let shared = PublicJobsPortalService()
 
+    public static let forbiddenInternalKeys: Set<String> = [
+        "manager_phone",
+        "manager_name"
+    ]
+
     private let session: URLSession
     private let defaults: UserDefaults
     private let lock = NSLock()
@@ -747,14 +787,21 @@ public final class PublicJobsPortalService: @unchecked Sendable {
         guard var components = URLComponents(string: "\(currentBaseUrl())/api/public/jobs") else {
             return nil
         }
-        let queryItems = query.buildQueryItems()
-        components.queryItems = queryItems.isEmpty ? nil : queryItems
+        var queryItems = query.buildQueryItems()
+        if !queryItems.contains(where: { $0.name == "include_contact" }) {
+            queryItems.append(URLQueryItem(name: "include_contact", value: "true"))
+        }
+        components.queryItems = queryItems
         return components.url
     }
 
     public func buildJobDetailUrl(slug: String) -> URL? {
-        guard let encodedSlug = Self.encodeSlugPathSegment(slug) else { return nil }
-        return URL(string: "\(currentBaseUrl())/api/public/jobs/\(encodedSlug)")
+        guard let encodedSlug = Self.encodeSlugPathSegment(slug),
+              var components = URLComponents(string: "\(currentBaseUrl())/api/public/jobs/\(encodedSlug)") else {
+            return nil
+        }
+        components.queryItems = [URLQueryItem(name: "include_contact", value: "true")]
+        return components.url
     }
 
     public func buildQuickApplyUrl(slug: String) -> URL? {
@@ -1072,7 +1119,31 @@ public final class PublicJobsPortalService: @unchecked Sendable {
         )
     }
 
+    private static func containsForbiddenInternalKey(_ value: Any) -> Bool {
+        if let dict = value as? [String: Any] {
+            for (key, nested) in dict {
+                if forbiddenInternalKeys.contains(key.lowercased()) || containsForbiddenInternalKey(nested) {
+                    return true
+                }
+            }
+        } else if let array = value as? [Any] {
+            for elem in array {
+                if containsForbiddenInternalKey(elem) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private static func parseJobItem(_ obj: [String: Any]) throws -> PublicJobItem {
+        guard !containsForbiddenInternalKey(obj) else {
+            throw PublicQuickApplyError(
+                statusCode: 0,
+                code: "PUBLIC_JOBS_UNAVAILABLE",
+                messageVi: "Dữ liệu tin tuyển dụng chứa trường nội bộ không hợp lệ."
+            )
+        }
         let publicSlug = obj.optString("public_slug")
         let briefId = obj.optNullableString("brief_id") ?? obj.optNullableString("id") ?? ""
         let itemId = obj.optNullableString("id") ?? briefId
@@ -1179,7 +1250,10 @@ public final class PublicJobsPortalService: @unchecked Sendable {
             general: general,
             candidate: candidate,
             compensation: compensation,
-            documents: documents
+            documents: documents,
+            contactPhone: obj.optNullableString("contact_phone"),
+            contactName: obj.optNullableString("contact_name"),
+            contactRole: obj.optNullableString("contact_role")
         )
     }
 

@@ -908,6 +908,14 @@ private struct PublicJobCardView: View {
             }
             .buttonStyle(.plain)
 
+            if job.contactPhoneDisplay != nil {
+                PublicJobContactRow(
+                    job: job,
+                    theme: theme,
+                    accessibilityId: "public_job_contact_link_\(job.publicSlug)"
+                )
+            }
+
             // Action Footer: Chi tiết
             Button(action: onOpenDetail) {
                 HStack(spacing: 5) {
@@ -1211,6 +1219,15 @@ private struct PublicJobDetailSheet: View {
                     label: "Học vấn & KN",
                     value: "\(eduDisplay) · KN: \(expDisplay)",
                     tint: theme.primary
+                )
+            }
+
+            if job.contactPhoneDisplay != nil {
+                PublicJobContactRow(
+                    job: job,
+                    theme: theme,
+                    subtitle: "Liên hệ tuyển dụng",
+                    accessibilityId: "public_job_detail_contact_link"
                 )
             }
         }
@@ -1607,6 +1624,77 @@ private struct PublicJobMetaRow: View {
                 .monospacedDigit()
                 .foregroundColor(SemanticColors.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct PublicJobContactRow: View {
+    let job: PublicJobItem
+    let theme: MiniBiThemePalette
+    var subtitle: String? = nil
+    var accessibilityId: String? = nil
+
+    var body: some View {
+        if let phoneDisplay = job.contactPhoneDisplay {
+            HStack(spacing: 8) {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(subtitle == nil ? .caption : .subheadline)
+                    .foregroundColor(theme.primary)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundColor(SemanticColors.textMuted)
+                    }
+                    Text(job.contactDisplayLabel)
+                        .font(.caption.weight(subtitle == nil ? .semibold : .bold))
+                        .foregroundColor(SemanticColors.textPrimary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let telUrl = job.dialableContactPhoneUrl {
+                    let link = Link(destination: telUrl) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "phone.fill")
+                                .font(.caption2.weight(.bold))
+                            Text(phoneDisplay)
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(theme.primaryLight)
+                        .foregroundColor(theme.primary)
+                        .clipShape(Capsule())
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    if let accessibilityId {
+                        link.accessibilityIdentifier(accessibilityId)
+                    } else {
+                        link
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: "phone.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.textMuted)
+                        Text(phoneDisplay)
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundColor(SemanticColors.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, subtitle == nil ? 8 : 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hrpMutedTile(cornerRadius: HrpDesignTokens.radiusMD)
         }
     }
 }
