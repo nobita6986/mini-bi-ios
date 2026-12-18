@@ -19377,4 +19377,165 @@ final class HRPBTests: XCTestCase {
         ]))
         XCTAssertEqual(detail.cycle.assignmentOrigin, .priorityOffboardingVendorPm)
     }
+
+    @MainActor
+    func testSalaryAdvanceWorkerPicker_InitialQuickPickPaginationEmptyFallbackAndClear() async throws {
+        let baseUrl = "https://sa-picker-\(UUID().uuidString.prefix(8).lowercased()).test"
+        MockURLProtocol.resetRecordedUrls()
+        defer {
+            MockURLProtocol.requestHandler = nil
+            MockURLProtocol.resetRecordedUrls()
+        }
+
+        let contextJson = """
+        {
+          "ok": true,
+          "data": {
+            "app_user_id": "pm-picker-01",
+            "display_name": "QLDA Kiểm Thử",
+            "authorization_date": "2026-12-18",
+            "is_project_manager": true,
+            "managed_projects": [
+              {"project_id": "PRJ_01", "display_name": "Dự án 1", "active": true, "has_active_accountant": true},
+              {"project_id": "PRJ_EMPTY", "display_name": "Dự án Trống", "active": true, "has_active_accountant": true}
+            ]
+          }
+        }
+        """
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let query = req.url?.query ?? ""
+            if path == "/api/salary-advance/context" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: contextJson)
+            }
+            if path == "/api/salary-advance/requests" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"requests":[],"has_more":false,"next_cursor":null}}"#)
+            }
+            if path == "/api/salary-advance/projects/PRJ_01/workers" {
+                if query.contains("cursor=c1") {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "data": {
+                            "project_id": "PRJ_01",
+                            "has_more": false,
+                            "next_cursor": null,
+                            "workers": [
+                              {"worker_entry_id": "w-2", "employee_code": "hrp-2", "display_name": "Trần Văn Hai", "employment_status": "ON", "first_work_date": "2026-10-02", "provider_type": "hrp", "has_portrait": false, "is_eligible": true, "ineligible_reasons": [], "bank_transfer_eligible": false}
+                            ]
+                          }
+                        }
+                        """
+                    )
+                }
+                if query.contains("search=khongco") {
+                    return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"project_id":"PRJ_01","has_more":false,"next_cursor":null,"workers":[]}}"#)
+                }
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "project_id": "PRJ_01",
+                        "has_more": true,
+                        "next_cursor": "c1",
+                        "workers": [
+                          {"worker_entry_id": "w-off", "employee_code": "hrp-off", "display_name": "NLĐ Nghỉ", "employment_status": "OFF", "first_work_date": "2026-09-01", "provider_type": "hrp", "has_portrait": true, "is_eligible": false, "ineligible_reasons": ["WORKER_STATUS_OFF"], "bank_transfer_eligible": false},
+                          {"worker_entry_id": "w-1", "employee_code": "hrp-1", "display_name": "Nguyễn Văn Một", "employment_status": "ON", "first_work_date": "2026-10-01", "provider_type": "hrp", "has_portrait": true, "is_eligible": true, "ineligible_reasons": [], "bank_transfer_eligible": true}
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/salary-advance/projects/PRJ_EMPTY/workers" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"project_id":"PRJ_EMPTY","has_more":false,"next_cursor":null,"workers":[]}}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "sa.picker", baseUrl: baseUrl)
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(id: "pm-picker-01", username: "pm.picker", fullName: "QLDA Kiểm Thử", permissions: ["entry_read"], allowedWorkerTabs: ["managed"])
+        vm.isAuthenticated = true
+        vm.salaryAdvanceContext = SalaryAdvanceActorContext(
+            appUserId: "pm-picker-01",
+            displayName: "QLDA Kiểm Thử",
+            authorizationDate: "2026-12-18",
+            isProjectManager: true,
+            managedProjects: [
+                SalaryAdvanceManagedProjectOption(projectId: "PRJ_01", displayName: "Dự án 1"),
+                SalaryAdvanceManagedProjectOption(projectId: "PRJ_EMPTY", displayName: "Dự án Trống")
+            ]
+        )
+
+        // 1. Opening sheet immediately loads initial quick-pick workers omitting search=
+        await vm.openSalaryAdvanceSheet()
+        XCTAssertEqual(vm.salaryAdvanceWorkers.map(\.workerEntryId), ["w-1"])
+        XCTAssertTrue(vm.salaryAdvanceWorkersHasMore)
+        let initialUrls = Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/PRJ_01/workers") }
+        XCTAssertEqual(initialUrls.count, 1)
+        XCTAssertFalse(initialUrls[0].contains("search="))
+
+        // 2. loadMore works with empty search
+        await vm.loadMoreSalaryAdvanceWorkers()
+        XCTAssertEqual(vm.salaryAdvanceWorkers.map(\.workerEntryId), ["w-1", "w-2"])
+        XCTAssertFalse(vm.salaryAdvanceWorkersHasMore)
+        let afterMoreUrls = Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/PRJ_01/workers") }
+        XCTAssertEqual(afterMoreUrls.count, 2)
+        XCTAssertTrue(afterMoreUrls[1].contains("cursor=c1"))
+        XCTAssertFalse(afterMoreUrls[1].contains("search="))
+
+        // Verify portrait & bank fields are preserved on loaded workers for row display
+        let w1 = try XCTUnwrap(vm.salaryAdvanceWorkers.first(where: { $0.workerEntryId == "w-1" }))
+        let w2 = try XCTUnwrap(vm.salaryAdvanceWorkers.first(where: { $0.workerEntryId == "w-2" }))
+        XCTAssertTrue(w1.hasPortrait)
+        XCTAssertTrue(w1.bankTransferEligible)
+        XCTAssertFalse(w2.hasPortrait)
+        XCTAssertFalse(w2.bankTransferEligible)
+
+        // 3. Switching to empty project fires strictly 1 request (no page_size=100 fallback when search is empty)
+        MockURLProtocol.resetRecordedUrls()
+        await vm.selectSalaryAdvanceProject("PRJ_EMPTY")
+        XCTAssertTrue(vm.salaryAdvanceWorkers.isEmpty)
+        let emptyProjectUrls = Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/PRJ_EMPTY/workers") }
+        XCTAssertEqual(emptyProjectUrls.count, 1, "Empty project with blank search must NOT fire accent-insensitive fallback")
+
+        // 4. Refresh with empty search still reloads project workers
+        MockURLProtocol.resetRecordedUrls()
+        await vm.selectSalaryAdvanceProject("PRJ_01")
+        MockURLProtocol.resetRecordedUrls()
+        await vm.refreshSalaryAdvanceCreateTab()
+        let refreshUrls = Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/PRJ_01/workers") }
+        XCTAssertEqual(refreshUrls.count, 1)
+        XCTAssertFalse(refreshUrls[0].contains("search="))
+
+        // 5. Non-empty empty-result search still triggers accent-insensitive fallback (2 calls), then clearing reloads page 1
+        MockURLProtocol.resetRecordedUrls()
+        await vm.loadSalaryAdvanceProjectWorkers(projectId: "PRJ_01", search: "khongco", cursor: nil, append: false)
+        let searchUrls = Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/PRJ_01/workers") }
+        XCTAssertEqual(searchUrls.count, 2)
+        XCTAssertTrue(searchUrls[0].contains("search=khongco"))
+        XCTAssertTrue(searchUrls[1].contains("page_size=100"))
+        XCTAssertTrue(vm.salaryAdvanceWorkers.isEmpty)
+
+        MockURLProtocol.resetRecordedUrls()
+        vm.salaryAdvanceWorkerSearch = "khongco"
+        vm.updateSalaryAdvanceWorkerSearch("")
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline && (vm.salaryAdvanceWorkersLoading || vm.salaryAdvanceWorkers.map(\.workerEntryId) != ["w-1"]) {
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        let clearUrls = Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/PRJ_01/workers") }
+        XCTAssertEqual(clearUrls.count, 1)
+        XCTAssertFalse(clearUrls[0].contains("search="))
+        XCTAssertEqual(vm.salaryAdvanceWorkers.map(\.workerEntryId), ["w-1"])
+    }
 }

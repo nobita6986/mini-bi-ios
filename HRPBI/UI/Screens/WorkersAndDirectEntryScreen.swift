@@ -6257,12 +6257,18 @@ struct SalaryAdvanceWorkspaceView: View {
                                         .foregroundColor(SemanticColors.dangerText)
                                 }
 
-                                if trimmedQuery.isEmpty {
-                                    EmptyView()
+                                if (selectedProject?.projectId ?? "").isEmpty {
+                                    Text("Chọn dự án để xem danh sách NLĐ.")
+                                        .font(.caption)
+                                        .foregroundColor(SemanticColors.textSecondary)
                                 } else if viewModel.salaryAdvanceWorkersLoading {
                                     HStack(spacing: 8) {
                                         ProgressView().scaleEffect(0.85)
-                                        Text("Đang tìm người lao động theo từ khóa \"\(trimmedQuery)\"...")
+                                        Text(
+                                            trimmedQuery.isEmpty
+                                                ? "Đang tải danh sách người lao động..."
+                                                : "Đang tìm người lao động theo từ khóa \"\(trimmedQuery)\"..."
+                                        )
                                             .font(.caption)
                                             .foregroundColor(SemanticColors.textSecondary)
                                     }
@@ -6318,7 +6324,11 @@ struct SalaryAdvanceWorkspaceView: View {
                                     }
 
                                     if matchingWorkers.isEmpty {
-                                        Text("Không tìm thấy NLĐ khớp với từ khóa \"\(trimmedQuery)\".")
+                                        Text(
+                                            trimmedQuery.isEmpty
+                                                ? "Chưa có NLĐ HRP đang làm việc hoặc chờ việc thuộc dự án này."
+                                                : "Không tìm thấy NLĐ khớp với từ khóa \"\(trimmedQuery)\"."
+                                        )
                                             .font(.caption)
                                             .foregroundColor(SemanticColors.textSecondary)
                                             .padding(.vertical, 6)
@@ -6348,10 +6358,15 @@ struct SalaryAdvanceWorkspaceView: View {
                                                                 .foregroundColor(eligibilityDesc.isEligible ? SemanticColors.successText : SemanticColors.warningText)
                                                                 .clipShape(Capsule())
                                                         }
+                                                        let bankStatusLabel = item.bankTransferEligible ? "Có TK chính chủ" : "Chưa đủ TK chính chủ"
                                                         Text("Ngày đầu: \(workDateLabel) · Tuyển: \(recLabel)")
                                                             .font(.caption2)
                                                             .foregroundColor(SemanticColors.textSecondary)
                                                             .lineLimit(1)
+                                                        Text("\(eligibilityDesc.portraitStatusLabel) · \(bankStatusLabel)")
+                                                            .font(.caption2)
+                                                            .foregroundColor(SemanticColors.textSecondary)
+                                                            .lineLimit(2)
                                                         if !eligibilityDesc.isEligible, let blockingMsg = eligibilityDesc.blockingMessage {
                                                             Text(blockingMsg)
                                                                 .font(.caption2.weight(.semibold))
@@ -6378,7 +6393,7 @@ struct SalaryAdvanceWorkspaceView: View {
                                                         if viewModel.salaryAdvanceWorkersLoadingMore {
                                                             ProgressView().scaleEffect(0.8)
                                                         }
-                                                        Text("Tải thêm kết quả tìm kiếm...")
+                                                        Text(trimmedQuery.isEmpty ? "Tải thêm người lao động..." : "Tải thêm kết quả tìm kiếm...")
                                                             .font(.caption.weight(.bold))
                                                     }
                                                     .frame(maxWidth: .infinity)

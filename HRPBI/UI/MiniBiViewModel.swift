@@ -562,6 +562,7 @@ public final class MiniBiViewModel: ObservableObject {
         stopCrmInboxThreadPolling()
         dashboardReloadTask?.cancel()
         dashboardReloadTask = nil
+        salaryAdvanceWorkersFetchToken &+= 1
         salaryAdvanceSearchTask?.cancel()
         salaryAdvanceSearchTask = nil
         salaryAdvanceListSearchTask?.cancel()
@@ -864,6 +865,7 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvanceHistoryNextCursor: String?
     @Published public var salaryAdvanceHistoryHasMore: Bool = false
     private var salaryAdvanceSearchTask: Task<Void, Never>?
+    private var salaryAdvanceWorkersFetchToken: Int = 0
     private var salaryAdvanceListSearchTask: Task<Void, Never>?
 
     // MARK: - Attendance State
@@ -6111,10 +6113,19 @@ public final class MiniBiViewModel: ObservableObject {
         salaryAdvancePendingSignature = nil
         salaryAdvanceHistoryOpen = false
 
+        if let projectId = resolvedProjectId, !projectId.isEmpty {
+            await loadSalaryAdvanceProjectWorkers(
+                projectId: projectId,
+                search: "",
+                cursor: nil,
+                append: false
+            )
+        }
         await refreshSalaryAdvanceRequests()
     }
 
     public func closeSalaryAdvanceSheet() {
+        salaryAdvanceWorkersFetchToken &+= 1
         salaryAdvanceSearchTask?.cancel()
         salaryAdvanceListSearchTask?.cancel()
         salaryAdvanceSheetOpen = false
@@ -6149,7 +6160,7 @@ public final class MiniBiViewModel: ObservableObject {
         await refreshSalaryAdvanceRequests()
         let projectId = (salaryAdvanceSelectedProjectId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let currentQuery = salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !projectId.isEmpty && !currentQuery.isEmpty {
+        if !projectId.isEmpty {
             await loadSalaryAdvanceProjectWorkers(
                 projectId: projectId,
                 search: currentQuery,
@@ -6162,6 +6173,8 @@ public final class MiniBiViewModel: ObservableObject {
     public func selectSalaryAdvanceProject(_ projectId: String) async {
         let trimmed = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        salaryAdvanceWorkersFetchToken &+= 1
+        salaryAdvanceSearchTask?.cancel()
         salaryAdvanceSelectedProjectId = trimmed
         salaryAdvanceSelectedWorkerId = nil
         salaryAdvanceWorkerPickerExpanded = true
@@ -6175,23 +6188,26 @@ public final class MiniBiViewModel: ObservableObject {
         salaryAdvancePendingIdempotencyKey = nil
         salaryAdvancePendingSignature = nil
         let currentQuery = salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !currentQuery.isEmpty {
-            await loadSalaryAdvanceProjectWorkers(
-                projectId: trimmed,
-                search: currentQuery,
-                cursor: nil,
-                append: false
-            )
-        }
+        await loadSalaryAdvanceProjectWorkers(
+            projectId: trimmed,
+            search: currentQuery,
+            cursor: nil,
+            append: false
+        )
     }
 
     public func updateSalaryAdvanceWorkerSearch(_ query: String) {
+        let previousTrimmed = salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         let clean = String(query.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ").prefix(120))
         salaryAdvanceWorkerSearch = clean
         salaryAdvanceWorkerPickerExpanded = true
-        salaryAdvanceSearchTask?.cancel()
         let trimmed = clean.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
+        if trimmed == previousTrimmed && (!salaryAdvanceWorkers.isEmpty || salaryAdvanceWorkersLoading) {
+            return
+        }
+        salaryAdvanceWorkersFetchToken &+= 1
+        salaryAdvanceSearchTask?.cancel()
+        guard let projectId = salaryAdvanceSelectedProjectId, !projectId.isEmpty else {
             salaryAdvanceWorkersLoading = false
             salaryAdvanceWorkersLoadingMore = false
             salaryAdvanceWorkersError = nil
@@ -6204,9 +6220,10 @@ public final class MiniBiViewModel: ObservableObject {
             }
             return
         }
-        guard let projectId = salaryAdvanceSelectedProjectId, !projectId.isEmpty else { return }
         salaryAdvanceSearchTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            if !trimmed.isEmpty {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
             guard !Task.isCancelled else { return }
             await self?.loadSalaryAdvanceProjectWorkers(
                 projectId: projectId,
@@ -6219,8 +6236,7 @@ public final class MiniBiViewModel: ObservableObject {
 
     public func loadMoreSalaryAdvanceWorkers() async {
         let currentQuery = salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !currentQuery.isEmpty,
-              !salaryAdvanceWorkersLoading,
+        guard !salaryAdvanceWorkersLoading,
               !salaryAdvanceWorkersLoadingMore,
               salaryAdvanceWorkersHasMore,
               let cursor = salaryAdvanceWorkersNextCursor, !cursor.isEmpty,
@@ -6242,7 +6258,8 @@ public final class MiniBiViewModel: ObservableObject {
         append: Bool
     ) async {
         let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedSearch.isEmpty else { return }
+        salaryAdvanceWorkersFetchToken &+= 1
+        let token = salaryAdvanceWorkersFetchToken
 
         if append {
             salaryAdvanceWorkersLoadingMore = true
@@ -6258,22 +6275,23 @@ public final class MiniBiViewModel: ObservableObject {
             pageSize: 30
         )
 
-        guard salaryAdvanceSelectedProjectId == projectId else {
-            salaryAdvanceWorkersLoading = false
-            salaryAdvanceWorkersLoadingMore = false
+        guard token == salaryAdvanceWorkersFetchToken, salaryAdvanceSelectedProjectId == projectId else {
             return
         }
 
         switch res {
         case .success(var page, _):
             var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(page.workers)
-            if !append && filtered.isEmpty {
+            if !append && !trimmedSearch.isEmpty && filtered.isEmpty {
                 let fallbackRes = await salaryAdvanceService.listProjectWorkers(
                     projectId: projectId,
                     search: "",
                     cursor: nil,
                     pageSize: 100
                 )
+                guard token == salaryAdvanceWorkersFetchToken, salaryAdvanceSelectedProjectId == projectId else {
+                    return
+                }
                 if case .success(let fallbackPage, _) = fallbackRes {
                     let fallbackSelectable = SalaryAdvanceContract.filterSelectableProjectWorkers(fallbackPage.workers)
                     filtered = fallbackSelectable.filter { worker in
