@@ -1864,6 +1864,34 @@ public struct WorkerIdentityAllowedActions: Codable, Equatable, Sendable {
     }
 }
 
+public enum BorrowedIdDisplay {
+    public static func formatBadge(
+        isBorrowedId: Bool,
+        holderFullName: String?,
+        holderCccdMasked: String?,
+        holderCccd: String? = nil,
+        preferFullCccd: Bool = false
+    ) -> String? {
+        guard isBorrowedId else { return nil }
+        let trimmedName = holderFullName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let holderName = trimmedName.isEmpty ? "Chủ CCCD" : trimmedName
+        let full = holderCccd?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let masked = holderCccdMasked?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cccdLabel: String
+        if preferFullCccd && !full.isEmpty {
+            cccdLabel = full
+        } else if !masked.isEmpty {
+            cccdLabel = masked
+        } else {
+            cccdLabel = full
+        }
+        if cccdLabel.isEmpty {
+            return "Mượn CCCD: \(holderName)"
+        }
+        return "Mượn CCCD: \(holderName) (\(cccdLabel))"
+    }
+}
+
 public struct WorkerProfileEpisodeSummary: Identifiable, Codable, Equatable, Sendable {
     public var id: String { entryId }
     public let entryId: String
@@ -1880,6 +1908,45 @@ public struct WorkerProfileEpisodeSummary: Identifiable, Codable, Equatable, Sen
     public let teamId: String?
     public let version: Int
     public let createdAt: String
+    public let isBorrowedId: Bool
+    public let borrowedHolderFullName: String?
+    public let borrowedHolderCccdMasked: String?
+
+    public var borrowedIdBadgeText: String? {
+        BorrowedIdDisplay.formatBadge(
+            isBorrowedId: isBorrowedId,
+            holderFullName: borrowedHolderFullName,
+            holderCccdMasked: borrowedHolderCccdMasked
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case entryId, employeeCode, projectId, projectName, firstWorkDate
+        case submissionId, submissionState, employmentStatus, laborType
+        case providerType, recruiterId, teamId, version, createdAt
+        case isBorrowedId, borrowedHolderFullName, borrowedHolderCccdMasked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.entryId = try c.decodeIfPresent(String.self, forKey: .entryId) ?? ""
+        self.employeeCode = try c.decodeIfPresent(String.self, forKey: .employeeCode) ?? ""
+        self.projectId = try c.decodeIfPresent(String.self, forKey: .projectId) ?? ""
+        self.projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? ""
+        self.firstWorkDate = try c.decodeIfPresent(String.self, forKey: .firstWorkDate) ?? ""
+        self.submissionId = try c.decodeIfPresent(String.self, forKey: .submissionId) ?? ""
+        self.submissionState = try c.decodeIfPresent(String.self, forKey: .submissionState) ?? "SUBMITTED"
+        self.employmentStatus = try c.decodeIfPresent(String.self, forKey: .employmentStatus) ?? "ON"
+        self.laborType = try c.decodeIfPresent(String.self, forKey: .laborType) ?? ""
+        self.providerType = try c.decodeIfPresent(String.self, forKey: .providerType) ?? "hrp"
+        self.recruiterId = try c.decodeIfPresent(String.self, forKey: .recruiterId) ?? ""
+        self.teamId = try c.decodeIfPresent(String.self, forKey: .teamId)
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        self.isBorrowedId = try c.decodeIfPresent(Bool.self, forKey: .isBorrowedId) ?? false
+        self.borrowedHolderFullName = try c.decodeIfPresent(String.self, forKey: .borrowedHolderFullName)
+        self.borrowedHolderCccdMasked = try c.decodeIfPresent(String.self, forKey: .borrowedHolderCccdMasked)
+    }
 
     public init(
         entryId: String,
@@ -1895,7 +1962,10 @@ public struct WorkerProfileEpisodeSummary: Identifiable, Codable, Equatable, Sen
         recruiterId: String = "",
         teamId: String? = nil,
         version: Int = 1,
-        createdAt: String = ""
+        createdAt: String = "",
+        isBorrowedId: Bool = false,
+        borrowedHolderFullName: String? = nil,
+        borrowedHolderCccdMasked: String? = nil
     ) {
         self.entryId = entryId
         self.employeeCode = employeeCode
@@ -1911,6 +1981,9 @@ public struct WorkerProfileEpisodeSummary: Identifiable, Codable, Equatable, Sen
         self.teamId = teamId
         self.version = version
         self.createdAt = createdAt
+        self.isBorrowedId = isBorrowedId
+        self.borrowedHolderFullName = borrowedHolderFullName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderFullName : nil
+        self.borrowedHolderCccdMasked = borrowedHolderCccdMasked?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderCccdMasked : nil
     }
 }
 
@@ -2517,9 +2590,21 @@ public struct WorkerProfileAttachResult: Equatable, Sendable {
     public let activeLoanOutProjectName: String?
     public let pendingLoanTargetEntryId: String?
     public let pendingLoanTargetProjectName: String?
+    // Borrowed CCCD fields (PR #132)
+    public let isBorrowedId: Bool
+    public let borrowedHolderFullName: String?
+    public let borrowedHolderCccdMasked: String?
 
     public var isTemporaryLoan: Bool {
         assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
+    }
+
+    public var borrowedIdBadgeText: String? {
+        BorrowedIdDisplay.formatBadge(
+            isBorrowedId: isBorrowedId,
+            holderFullName: borrowedHolderFullName,
+            holderCccdMasked: borrowedHolderCccdMasked
+        )
     }
 
     public init(
@@ -2546,7 +2631,10 @@ public struct WorkerProfileAttachResult: Equatable, Sendable {
         countsForRecruitmentKpi: Bool? = nil,
         activeLoanOutProjectName: String? = nil,
         pendingLoanTargetEntryId: String? = nil,
-        pendingLoanTargetProjectName: String? = nil
+        pendingLoanTargetProjectName: String? = nil,
+        isBorrowedId: Bool = false,
+        borrowedHolderFullName: String? = nil,
+        borrowedHolderCccdMasked: String? = nil
     ) {
         self.outcome = outcome
         self.created = created
@@ -2573,6 +2661,9 @@ public struct WorkerProfileAttachResult: Equatable, Sendable {
         self.activeLoanOutProjectName = activeLoanOutProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? activeLoanOutProjectName : nil
         self.pendingLoanTargetEntryId = pendingLoanTargetEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetEntryId : nil
         self.pendingLoanTargetProjectName = pendingLoanTargetProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetProjectName : nil
+        self.isBorrowedId = isBorrowedId
+        self.borrowedHolderFullName = borrowedHolderFullName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderFullName : nil
+        self.borrowedHolderCccdMasked = borrowedHolderCccdMasked?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderCccdMasked : nil
     }
 }
 
@@ -2626,6 +2717,11 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
     public var loanHomeEntryId: String?
     public var phoneMasked: Bool
     public var maskedPhoneDisplay: String?
+    // Borrowed CCCD fields (PR #132)
+    public var allowWithoutNationalId: Bool
+    public var isBorrowedId: Bool
+    public var borrowedHolderFullName: String
+    public var borrowedHolderCccd: String
 
     public var isTemporaryLoan: Bool {
         assignmentKind.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
@@ -2681,7 +2777,28 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         let hasProject = !duAn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !projectId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let cccdDigits = soCccd.filter(\.isNumber)
         let hasIdentity = cccdDigits.count == 12 || !hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isBorrowedId {
+            return hasProject && !hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && validateBorrowedIdFields() == nil && !trangThai.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
         return hasProject && hasIdentity && !trangThai.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public func validateBorrowedIdFields() -> String? {
+        guard isBorrowedId else { return nil }
+        let normalizedName = borrowedHolderFullName
+            .precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        if normalizedName.isEmpty || normalizedName.count > 256 ||
+            normalizedName.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return BackendHttpClient.codeMessagesVi["BORROWED_HOLDER_NAME_REQUIRED"]
+                ?? "Vui lòng nhập họ tên người cho mượn CCCD."
+        }
+        if DirectEntryContract.normalizeCccd12(borrowedHolderCccd) == nil {
+            return BackendHttpClient.codeMessagesVi["BORROWED_HOLDER_CCCD_INVALID"]
+                ?? "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+        }
+        return nil
     }
 
     public func validateAndroidContractError() -> String? {
@@ -2701,7 +2818,18 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
             return "Vui lòng chọn Ngày bắt đầu làm việc."
         }
         let cccdDigits = soCccd.filter(\.isNumber)
-        if cccdDigits.count != 12 {
+        if isBorrowedId {
+            if !cccdDigits.isEmpty && DirectEntryContract.normalizeCccd12(soCccd) == nil {
+                return BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                    ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ)."
+            }
+            if hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "Vui lòng nhập họ và tên người lao động."
+            }
+            if let borrowedErr = validateBorrowedIdFields() {
+                return borrowedErr
+            }
+        } else if cccdDigits.count != 12 {
             return "Số CCCD bắt buộc gồm đúng 12 chữ số."
         }
         return nil
@@ -2713,33 +2841,42 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         }
 
         // Step 1: Validate 12-digit CCCD & canonical lookup status FIRST
+        // When `allowWithoutNationalId == true` and own CCCD is empty, allow creating root profile without 12-digit CCCD.
         let cccdDigits = soCccd.filter { $0.isASCII && $0.isNumber }
-        if cccdDigits.count != 12 {
-            return "Số CCCD bắt buộc gồm đúng 12 chữ số."
-        }
-        if !DirectEntryContract.isValidCccd12(cccdDigits) {
-            return BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
-                ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ)."
-        }
-
-        switch lookupStatus {
-        case .idle:
-            return "Vui lòng hoàn tất tra cứu số CCCD trước khi lưu."
-        case .loading:
-            return "Đang tra cứu hồ sơ gốc theo số CCCD, vui lòng chờ hoàn tất."
-        case .needsReconciliation:
-            let msg = (reconciliationMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return msg.isEmpty ? "Hồ sơ CCCD này đang chờ đối chiếu định danh, chưa thể lưu cấp mới." : msg
-        case .networkError:
-            let msg = (lookupErrorMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return msg.isEmpty ? "Chưa thể tra cứu CCCD do lỗi kết nối. Vui lòng bấm Thử lại tra cứu." : msg
-        case .existing:
-            if (workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return "Không tìm thấy mã hồ sơ gốc từ kết quả tra cứu CCCD. Vui lòng tra cứu lại."
-            }
-        case .notFound:
-            if hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let skipOwnCccdLookup = allowWithoutNationalId && cccdDigits.isEmpty
+        if skipOwnCccdLookup {
+            if (workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return "Vui lòng nhập họ và tên người lao động để tạo hồ sơ gốc."
+            }
+        } else {
+            if cccdDigits.count != 12 {
+                return "Số CCCD bắt buộc gồm đúng 12 chữ số."
+            }
+            if !DirectEntryContract.isValidCccd12(cccdDigits) {
+                return BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                    ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ)."
+            }
+
+            switch lookupStatus {
+            case .idle:
+                return "Vui lòng hoàn tất tra cứu số CCCD trước khi lưu."
+            case .loading:
+                return "Đang tra cứu hồ sơ gốc theo số CCCD, vui lòng chờ hoàn tất."
+            case .needsReconciliation:
+                let msg = (reconciliationMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return msg.isEmpty ? "Hồ sơ CCCD này đang chờ đối chiếu định danh, chưa thể lưu cấp mới." : msg
+            case .networkError:
+                let msg = (lookupErrorMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return msg.isEmpty ? "Chưa thể tra cứu CCCD do lỗi kết nối. Vui lòng bấm Thử lại tra cứu." : msg
+            case .existing:
+                if (workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return "Không tìm thấy mã hồ sơ gốc từ kết quả tra cứu CCCD. Vui lòng tra cứu lại."
+                }
+            case .notFound:
+                if hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return "Vui lòng nhập họ và tên người lao động để tạo hồ sơ gốc."
+                }
             }
         }
 
@@ -2762,6 +2899,9 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         if isTemporaryLoan && (loanHomeEntryId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Vui lòng chọn Dự án gốc đang làm việc cho tăng cường tạm thời."
         }
+        if let borrowedErr = validateBorrowedIdFields() {
+            return borrowedErr
+        }
         return nil
     }
 
@@ -2782,6 +2922,7 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         case createIdempotencyKey, patchIdempotencyKey, attachIdempotencyKey
         case lookupStatus, lookupProfile, lookupErrorMessage, reconciliationMessage
         case assignmentKind, loanHomeEntryId, phoneMasked, maskedPhoneDisplay
+        case allowWithoutNationalId, isBorrowedId, borrowedHolderFullName, borrowedHolderCccd
     }
 
     public init(from decoder: Decoder) throws {
@@ -2842,6 +2983,15 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         self.loanHomeEntryId = try c.decodeIfPresent(String.self, forKey: .loanHomeEntryId)
         self.phoneMasked = try c.decodeIfPresent(Bool.self, forKey: .phoneMasked) ?? false
         self.maskedPhoneDisplay = try c.decodeIfPresent(String.self, forKey: .maskedPhoneDisplay)
+        self.allowWithoutNationalId = try c.decodeIfPresent(Bool.self, forKey: .allowWithoutNationalId) ?? false
+        let decodedIsBorrowed = try c.decodeIfPresent(Bool.self, forKey: .isBorrowedId) ?? false
+        self.isBorrowedId = decodedIsBorrowed
+        self.borrowedHolderFullName = decodedIsBorrowed
+            ? (try c.decodeIfPresent(String.self, forKey: .borrowedHolderFullName) ?? "")
+            : ""
+        self.borrowedHolderCccd = decodedIsBorrowed
+            ? (try c.decodeIfPresent(String.self, forKey: .borrowedHolderCccd) ?? "")
+            : ""
     }
 
     public init(
@@ -2888,7 +3038,11 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         assignmentKind: String = "STANDARD",
         loanHomeEntryId: String? = nil,
         phoneMasked: Bool = false,
-        maskedPhoneDisplay: String? = nil
+        maskedPhoneDisplay: String? = nil,
+        allowWithoutNationalId: Bool = false,
+        isBorrowedId: Bool = false,
+        borrowedHolderFullName: String = "",
+        borrowedHolderCccd: String = ""
     ) {
         self.rowId = rowId
         self.projectId = projectId
@@ -2937,6 +3091,10 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         self.loanHomeEntryId = loanHomeEntryId
         self.phoneMasked = phoneMasked
         self.maskedPhoneDisplay = maskedPhoneDisplay
+        self.allowWithoutNationalId = allowWithoutNationalId
+        self.isBorrowedId = isBorrowedId
+        self.borrowedHolderFullName = borrowedHolderFullName
+        self.borrowedHolderCccd = borrowedHolderCccd
     }
 }
 
@@ -3181,9 +3339,21 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
     public let activeLoanOutProjectName: String?
     public let pendingLoanTargetEntryId: String?
     public let pendingLoanTargetProjectName: String?
+    // Borrowed CCCD fields (PR #132)
+    public let isBorrowedId: Bool
+    public let borrowedHolderFullName: String?
+    public let borrowedHolderCccdMasked: String?
 
     public var isTemporaryLoan: Bool {
         assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
+    }
+
+    public var borrowedIdBadgeText: String? {
+        BorrowedIdDisplay.formatBadge(
+            isBorrowedId: isBorrowedId,
+            holderFullName: borrowedHolderFullName,
+            holderCccdMasked: borrowedHolderCccdMasked
+        )
     }
 
     public var employmentStatusLabel: String {
@@ -3309,7 +3479,10 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         countsForRecruitmentKpi: Bool? = nil,
         activeLoanOutProjectName: String? = nil,
         pendingLoanTargetEntryId: String? = nil,
-        pendingLoanTargetProjectName: String? = nil
+        pendingLoanTargetProjectName: String? = nil,
+        isBorrowedId: Bool = false,
+        borrowedHolderFullName: String? = nil,
+        borrowedHolderCccdMasked: String? = nil
     ) {
         self.entryId = entryId
         self.maNld = maNld
@@ -3372,6 +3545,9 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         self.activeLoanOutProjectName = activeLoanOutProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? activeLoanOutProjectName : nil
         self.pendingLoanTargetEntryId = pendingLoanTargetEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetEntryId : nil
         self.pendingLoanTargetProjectName = pendingLoanTargetProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetProjectName : nil
+        self.isBorrowedId = isBorrowedId
+        self.borrowedHolderFullName = borrowedHolderFullName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderFullName : nil
+        self.borrowedHolderCccdMasked = borrowedHolderCccdMasked?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderCccdMasked : nil
     }
 }
 
@@ -3476,9 +3652,23 @@ public struct WorkerEntryDetail: Equatable, Sendable {
     public let activeLoanOutProjectName: String?
     public let pendingLoanTargetEntryId: String?
     public let pendingLoanTargetProjectName: String?
+    // Borrowed CCCD fields (PR #132)
+    public let isBorrowedId: Bool
+    public let borrowedHolderFullName: String?
+    public let borrowedHolderCccdMasked: String?
+    public let borrowedHolderCccd: String?
 
     public var isTemporaryLoan: Bool {
         assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
+    }
+
+    public var borrowedIdBadgeText: String? {
+        BorrowedIdDisplay.formatBadge(
+            isBorrowedId: isBorrowedId,
+            holderFullName: borrowedHolderFullName,
+            holderCccdMasked: borrowedHolderCccdMasked,
+            holderCccd: borrowedHolderCccd
+        )
     }
 
     public var resolvedSourceMode: WorkerSourceMode {
@@ -3600,7 +3790,11 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         countsForRecruitmentKpi: Bool? = nil,
         activeLoanOutProjectName: String? = nil,
         pendingLoanTargetEntryId: String? = nil,
-        pendingLoanTargetProjectName: String? = nil
+        pendingLoanTargetProjectName: String? = nil,
+        isBorrowedId: Bool = false,
+        borrowedHolderFullName: String? = nil,
+        borrowedHolderCccdMasked: String? = nil,
+        borrowedHolderCccd: String? = nil
     ) {
         self.entryId = entryId
         self.submissionId = submissionId
@@ -3660,6 +3854,10 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         self.activeLoanOutProjectName = activeLoanOutProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? activeLoanOutProjectName : nil
         self.pendingLoanTargetEntryId = pendingLoanTargetEntryId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetEntryId : nil
         self.pendingLoanTargetProjectName = pendingLoanTargetProjectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? pendingLoanTargetProjectName : nil
+        self.isBorrowedId = isBorrowedId
+        self.borrowedHolderFullName = borrowedHolderFullName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderFullName : nil
+        self.borrowedHolderCccdMasked = borrowedHolderCccdMasked?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderCccdMasked : nil
+        self.borrowedHolderCccd = borrowedHolderCccd?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderCccd : nil
     }
 }
 
@@ -3709,6 +3907,11 @@ public struct DirectEditFormInput: Equatable, Sendable {
     public var bankId: String?
     public var bankName: String
     public var isCustomBank: Bool
+
+    // Borrowed CCCD section (PR #132)
+    public var isBorrowedId: Bool
+    public var borrowedHolderFullName: String
+    public var borrowedHolderCccd: String
 
     // Vietnamese UI convenience aliases
     public var maNld: String {
@@ -3842,7 +4045,10 @@ public struct DirectEditFormInput: Equatable, Sendable {
         accountNumber: String = "",
         bankId: String? = nil,
         bankName: String = "",
-        isCustomBank: Bool = false
+        isCustomBank: Bool = false,
+        isBorrowedId: Bool = false,
+        borrowedHolderFullName: String = "",
+        borrowedHolderCccd: String = ""
     ) {
         self.employeeCode = employeeCode
         self.projectId = projectId
@@ -3872,6 +4078,9 @@ public struct DirectEditFormInput: Equatable, Sendable {
         self.bankId = bankId
         self.bankName = bankName
         self.isCustomBank = isCustomBank
+        self.isBorrowedId = isBorrowedId
+        self.borrowedHolderFullName = borrowedHolderFullName
+        self.borrowedHolderCccd = borrowedHolderCccd
     }
 }
 

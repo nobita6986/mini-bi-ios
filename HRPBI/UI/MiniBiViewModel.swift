@@ -503,6 +503,7 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var workerProjectFilter: String = ""
     @Published public var workerStatusFilter: String = ""
     @Published public var workerSourceFilter: WorkerDirectorySourceFilter = .all
+    @Published public var workerBorrowedIdOnly: Bool = false
     @Published public var workers: [WorkerItem] = []
     @Published public var workersTotalCount: Int = 0
     @Published public var workersPage: Int = 1
@@ -845,6 +846,7 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvanceActionSubmitting: Bool = false
     @Published public var salaryAdvanceEvidenceCaptionDraft: String = ""
     @Published public var salaryAdvanceEvidenceUploading: Bool = false
+    @Published public var salaryAdvanceEvidenceUploadProgress: String? = nil
     @Published public var salaryAdvanceEvidenceError: String?
     private var salaryAdvanceMessageIdempotencyKey: String = UUID().uuidString.lowercased()
     private var salaryAdvanceActionIdempotencyKey: String = UUID().uuidString.lowercased()
@@ -2018,6 +2020,7 @@ public final class MiniBiViewModel: ObservableObject {
         workerProjectFilter = ""
         workerStatusFilter = ""
         workerSourceFilter = .all
+        workerBorrowedIdOnly = false
         workers = []
         workersTotalCount = 0
         workersPage = 1
@@ -2689,6 +2692,7 @@ public final class MiniBiViewModel: ObservableObject {
         workerProjectFilter = ""
         workerStatusFilter = ""
         workerSourceFilter = .all
+        workerBorrowedIdOnly = false
         activeWorkerSearchWorkerId = nil
         activeTransferDeepLinkEntryId = item.sourceEntryId
         activeTransferDeepLinkProjectId = item.sourceProjectId
@@ -3789,6 +3793,31 @@ public final class MiniBiViewModel: ObservableObject {
         return "Hồ sơ CCCD này đang chờ đối chiếu định danh (\(cleanDetail)). \(actionHint)"
     }
 
+    public func updateNewWorkerDraftAllowWithoutNationalId(rowId: String, enabled: Bool) {
+        guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
+        if !isWorkerIdentityLegacyFallback && newWorkerDraftRows[idx].lookupStatus == .existing {
+            return
+        }
+        var copy = newWorkerDraftRows[idx]
+        copy.allowWithoutNationalId = enabled
+        if enabled {
+            // Carry borrowed-ID hint into Step 2 automatically.
+            copy.isBorrowedId = true
+            let digits = copy.soCccd.filter { $0.isASCII && $0.isNumber }
+            if digits.isEmpty {
+                directEntryLookupTasks.removeValue(forKey: rowId)?.cancel()
+                directEntryLookupGenerationByRow[rowId] = (directEntryLookupGenerationByRow[rowId] ?? 0) &+ 1
+                directEntryLastLookedUpCccdByRow.removeValue(forKey: rowId)
+                copy.lookupStatus = .idle
+                copy.lookupErrorMessage = nil
+                copy.reconciliationMessage = nil
+            }
+        }
+        newWorkerDraftRows[idx] = copy
+        directEntryRowErrors.removeValue(forKey: rowId)
+        persistDraftRowsIfAuthenticated()
+    }
+
     public func updateNewWorkerDraftCccd(rowId: String, rawCccd: String) {
         let digitsOnly = String(rawCccd.filter { $0.isASCII && $0.isNumber }.prefix(12))
         guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
@@ -4576,12 +4605,20 @@ public final class MiniBiViewModel: ObservableObject {
                 continue
             }
 
-            guard let cccd = DirectEntryContract.normalizeCccd12(row.soCccd) else {
-                let err = BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
-                    ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ)."
-                directEntryRowErrors[rowId] = err
-                failedMessages.append(err)
-                continue
+            let ownCccdDigits = row.soCccd.filter { $0.isASCII && $0.isNumber }
+            let skipOwnCccd = row.allowWithoutNationalId && ownCccdDigits.isEmpty
+            let normalizedOwnCccd: String?
+            if skipOwnCccd {
+                normalizedOwnCccd = nil
+            } else {
+                guard let cccd = DirectEntryContract.normalizeCccd12(row.soCccd) else {
+                    let err = BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                        ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ)."
+                    directEntryRowErrors[rowId] = err
+                    failedMessages.append(err)
+                    continue
+                }
+                normalizedOwnCccd = cccd
             }
 
             // Step 1: Create canonical worker profile if not yet resolved
@@ -4595,7 +4632,8 @@ public final class MiniBiViewModel: ObservableObject {
                     continue
                 }
                 let createFingerprint = [
-                    cccd,
+                    normalizedOwnCccd ?? "",
+                    row.allowWithoutNationalId ? "ALLOW_NO_CCCD" : "REQUIRE_CCCD",
                     cleanName,
                     DirectEntryContract.normalizeIsoDate(row.ngaySinh) ?? "",
                     DirectEntryContract.normalizeWorkerIdentityGender(row.gioiTinh) ?? "",
@@ -4607,7 +4645,7 @@ public final class MiniBiViewModel: ObservableObject {
                 let createKey = ensureStickyCreateIdempotencyKey(forRowId: rowId, fingerprint: createFingerprint)
 
                 let createRes = await directEntryService.createWorkerProfile(
-                    nationalId: cccd,
+                    nationalId: normalizedOwnCccd,
                     displayName: cleanName,
                     dateOfBirth: row.ngaySinh,
                     gender: row.gioiTinh,
@@ -4615,6 +4653,7 @@ public final class MiniBiViewModel: ObservableObject {
                     address: row.queQuan,
                     nationalIdIssuedAt: row.ngayCap,
                     nationalIdIssuedPlace: row.noiCapCccd,
+                    allowWithoutNationalId: row.allowWithoutNationalId,
                     idempotencyKey: createKey
                 )
                 guard !Task.isCancelled, isSessionValid(token) else { return }
@@ -4709,6 +4748,9 @@ public final class MiniBiViewModel: ObservableObject {
                 resolvedEmploymentStatus,
                 resolvedAssignmentKind,
                 resolvedLoanHomeEntryId ?? "",
+                row.isBorrowedId ? "BORROWED_1" : "BORROWED_0",
+                row.isBorrowedId ? row.borrowedHolderFullName.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+                row.isBorrowedId ? row.borrowedHolderCccd.trimmingCharacters(in: .whitespacesAndNewlines) : "",
                 row.ghiChu.trimmingCharacters(in: .whitespacesAndNewlines),
                 resolvedPayment.state,
                 resolvedPayment.accountNumber ?? "",
@@ -4735,6 +4777,9 @@ public final class MiniBiViewModel: ObservableObject {
                 submissionState: "SUBMITTED",
                 assignmentKind: resolvedAssignmentKind.isEmpty ? nil : resolvedAssignmentKind,
                 loanHomeEntryId: resolvedLoanHomeEntryId,
+                isBorrowedId: row.isBorrowedId,
+                borrowedHolderFullName: row.isBorrowedId ? row.borrowedHolderFullName : nil,
+                borrowedHolderCccd: row.isBorrowedId ? row.borrowedHolderCccd : nil,
                 idempotencyKey: attachKey
             )
             guard !Task.isCancelled, isSessionValid(token) else { return }
@@ -5013,6 +5058,14 @@ public final class MiniBiViewModel: ObservableObject {
         Task { await loadWorkers(resetPage: true) }
     }
 
+    public func selectWorkerBorrowedIdOnly(_ enabled: Bool) {
+        guard workerBorrowedIdOnly != enabled else { return }
+        workerBorrowedIdOnly = enabled
+        activeTransferDeepLinkEntryId = nil
+        activeTransferDeepLinkProjectId = nil
+        Task { await loadWorkers(resetPage: true) }
+    }
+
     public func loadWorkers(resetPage: Bool = false, force: Bool = false) async {
         guard captureSessionToken() != nil else {
             selectedWorkerScope = ""
@@ -5066,7 +5119,8 @@ public final class MiniBiViewModel: ObservableObject {
         let targetProject = workerProjectFilter
         let targetStatus = workerStatusFilter
         let targetSource = workerSourceFilter
-        let dedupeKey = "workers:\(resolvedScope):\(targetSearch):\(targetProject):\(targetStatus):\(targetSource.rawValue)"
+        let targetBorrowedIdOnly = workerBorrowedIdOnly
+        let dedupeKey = "workers:\(resolvedScope):\(targetSearch):\(targetProject):\(targetStatus):\(targetSource.rawValue):\(targetBorrowedIdOnly ? 1 : 0)"
 
         await runDeduplicatedSessionTask(key: dedupeKey, force: force) { [weak self] token in
             guard let self, self.isSessionValid(token) else { return }
@@ -5091,7 +5145,8 @@ public final class MiniBiViewModel: ObservableObject {
                       self.workerSearchQuery == targetSearch,
                       self.workerProjectFilter == targetProject,
                       self.workerStatusFilter == targetStatus,
-                      self.workerSourceFilter == targetSource else {
+                      self.workerSourceFilter == targetSource,
+                      self.workerBorrowedIdOnly == targetBorrowedIdOnly else {
                     return
                 }
 
@@ -5118,7 +5173,8 @@ public final class MiniBiViewModel: ObservableObject {
                             providerType: targetSource.queryValue ?? "",
                             cursor: nil,
                             pageSize: Self.leaveInboxPageSize,
-                            workerId: firstHit.workerId
+                            workerId: firstHit.workerId,
+                            borrowedIdOnly: targetBorrowedIdOnly
                         )
                         guard !Task.isCancelled,
                               self.isSessionValid(token),
@@ -5157,7 +5213,8 @@ public final class MiniBiViewModel: ObservableObject {
                                 providerType: targetSource.queryValue ?? "",
                                 cursor: nil,
                                 pageSize: Self.leaveInboxPageSize,
-                                workerId: hit.workerId
+                                workerId: hit.workerId,
+                                borrowedIdOnly: targetBorrowedIdOnly
                             )
                             guard !Task.isCancelled,
                                   self.isSessionValid(token),
@@ -5207,7 +5264,8 @@ public final class MiniBiViewModel: ObservableObject {
                 status: targetStatus,
                 providerType: targetSource.queryValue ?? "",
                 cursor: nil,
-                pageSize: Self.leaveInboxPageSize
+                pageSize: Self.leaveInboxPageSize,
+                borrowedIdOnly: targetBorrowedIdOnly
             )
             guard !Task.isCancelled,
                   self.isSessionValid(token),
@@ -5215,7 +5273,8 @@ public final class MiniBiViewModel: ObservableObject {
                   self.workerSearchQuery == targetSearch,
                   self.workerProjectFilter == targetProject,
                   self.workerStatusFilter == targetStatus,
-                  self.workerSourceFilter == targetSource else {
+                  self.workerSourceFilter == targetSource,
+                  self.workerBorrowedIdOnly == targetBorrowedIdOnly else {
                 return
             }
             switch res {
@@ -5254,6 +5313,7 @@ public final class MiniBiViewModel: ObservableObject {
         let targetProject = workerProjectFilter
         let targetStatus = workerStatusFilter
         let targetSource = workerSourceFilter
+        let targetBorrowedIdOnly = workerBorrowedIdOnly
         let resolvedWorkerId = activeWorkerSearchWorkerId
 
         isLoadingMoreWorkers = true
@@ -5268,7 +5328,8 @@ public final class MiniBiViewModel: ObservableObject {
             providerType: targetSource.queryValue ?? "",
             cursor: cursor,
             pageSize: Self.leaveInboxPageSize,
-            workerId: resolvedWorkerId
+            workerId: resolvedWorkerId,
+            borrowedIdOnly: targetBorrowedIdOnly
         )
         guard !Task.isCancelled,
               isSessionValid(token),
@@ -5276,7 +5337,8 @@ public final class MiniBiViewModel: ObservableObject {
               workerSearchQuery == targetSearch,
               workerProjectFilter == targetProject,
               workerStatusFilter == targetStatus,
-              workerSourceFilter == targetSource else {
+              workerSourceFilter == targetSource,
+              workerBorrowedIdOnly == targetBorrowedIdOnly else {
             return
         }
         switch res {
@@ -5749,7 +5811,12 @@ public final class MiniBiViewModel: ObservableObject {
             switch editRes {
             case .success(let updatedDetail, _):
                 currentVersion = updatedDetail.entryVersion
-                directEditBaselineDetail = updatedDetail
+                let optimisticDetail = DirectEntryService.applyPrivilegedEditPatchToDetail(
+                    updatedDetail,
+                    patch: patch,
+                    newVersion: currentVersion
+                )
+                directEditBaselineDetail = optimisticDetail
                 directEditProfileSavedMessage = "Đã lưu thông tin hồ sơ (v\(currentVersion))."
                 // Refresh baseline so subsequent retries don't re-submit already saved profile changes
                 let refreshRes = await directEntryService.fetchWorkerEntryDetail(entryId: targetEntryId)
@@ -6764,61 +6831,107 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func uploadSalaryAdvanceEvidenceData(_ rawData: Data, fileName: String = "evidence.jpg") async {
+        await uploadSalaryAdvanceEvidenceBatch([(data: rawData, fileName: fileName)])
+    }
+
+    public func uploadSalaryAdvanceEvidenceBatch(_ items: [(data: Data, fileName: String)]) async {
         guard !salaryAdvanceEvidenceUploading,
               let detail = salaryAdvanceActiveDetail,
               detail.request.allowedActions.canUploadEvidence else { return }
 
+        let cappedItems = Array(items.prefix(SalaryAdvanceContract.evidenceMaxPhotosPerBatch))
+        guard !cappedItems.isEmpty else { return }
+
         salaryAdvanceEvidenceError = nil
         salaryAdvanceConflictBanner = nil
         salaryAdvanceEvidenceUploading = true
-
-        let attachment = LocalAttachmentItem(
-            fileName: fileName,
-            mimeType: "image/jpeg",
-            data: rawData
-        )
-        let preparedPayload: PreparedContractUploadPayload
-        do {
-            preparedPayload = try PdfContractMerger.prepareContractUploadPayload(attachments: [attachment])
-        } catch {
-            salaryAdvanceEvidenceUploading = false
-            salaryAdvanceEvidenceError = error.localizedDescription
-            return
-        }
+        salaryAdvanceEvidenceUploadProgress = nil
 
         let reqId = detail.request.requestId
-        let expectedVersion = detail.request.version
-        let reserveKey = salaryAdvanceEvidenceReserveKey
-        let finalizeKey = salaryAdvanceEvidenceFinalizeKey
+        var expectedVersion = detail.request.version
+        let captionDraft = salaryAdvanceEvidenceCaptionDraft
+        let totalCount = cappedItems.count
+        var uploadedCount = 0
 
-        let res = await salaryAdvanceService.uploadEvidenceBytes(
-            requestId: reqId,
-            expectedVersion: expectedVersion,
-            imageData: preparedPayload.data,
-            mimeType: preparedPayload.mimeType,
-            captionNote: salaryAdvanceEvidenceCaptionDraft,
-            reserveIdempotencyKey: reserveKey,
-            finalizeIdempotencyKey: finalizeKey
-        )
-        salaryAdvanceEvidenceUploading = false
-        salaryAdvanceEvidenceReserveKey = UUID().uuidString.lowercased()
-        salaryAdvanceEvidenceFinalizeKey = UUID().uuidString.lowercased()
+        for (idx, item) in cappedItems.enumerated() {
+            salaryAdvanceEvidenceUploadProgress = "Đang tải ảnh \(idx + 1)/\(totalCount)..."
 
-        switch res {
-        case .success(let updated, _):
-            salaryAdvanceEvidenceCaptionDraft = ""
-            applyUpdatedSalaryAdvanceDetail(updated)
-            await loadSalaryAdvanceRequests(append: false, cursor: nil)
-            showBanner("Đã tải lên ảnh chứng từ nhận tiền thành công.")
-        case .failure(let message, let httpStatus, let errorCode, _):
-            if SalaryAdvanceContract.isConflictError(statusCode: httpStatus, errorCode: errorCode) {
-                salaryAdvanceConflictBanner = message
-                await loadSalaryAdvanceRequestDetail(reqId)
-                await loadSalaryAdvanceRequests(append: false, cursor: nil)
-            } else {
-                salaryAdvanceEvidenceError = message
+            let lowerName = item.fileName.lowercased()
+            let inferredMime: String = {
+                if lowerName.hasSuffix(".png") { return "image/png" }
+                if lowerName.hasSuffix(".webp") { return "image/webp" }
+                return "image/jpeg"
+            }()
+            let attachment = LocalAttachmentItem(
+                fileName: item.fileName,
+                mimeType: inferredMime,
+                data: item.data
+            )
+            let preparedPayload: PreparedContractUploadPayload
+            do {
+                preparedPayload = try PdfContractMerger.prepareContractUploadPayload(attachments: [attachment])
+            } catch {
+                salaryAdvanceEvidenceUploading = false
+                salaryAdvanceEvidenceUploadProgress = nil
+                salaryAdvanceEvidenceError = uploadedCount > 0
+                    ? "Đã tải \(uploadedCount)/\(totalCount) ảnh. Lỗi ở ảnh \(idx + 1): \(error.localizedDescription)"
+                    : error.localizedDescription
+                if uploadedCount > 0 {
+                    await loadSalaryAdvanceRequests(append: false, cursor: nil)
+                }
+                return
+            }
+
+            let reserveKey = idx == 0 ? salaryAdvanceEvidenceReserveKey : UUID().uuidString.lowercased()
+            let finalizeKey = idx == 0 ? salaryAdvanceEvidenceFinalizeKey : UUID().uuidString.lowercased()
+
+            let res = await salaryAdvanceService.uploadEvidenceBytes(
+                requestId: reqId,
+                expectedVersion: expectedVersion,
+                imageData: preparedPayload.data,
+                mimeType: preparedPayload.mimeType,
+                captionNote: captionDraft,
+                reserveIdempotencyKey: reserveKey,
+                finalizeIdempotencyKey: finalizeKey
+            )
+            salaryAdvanceEvidenceReserveKey = UUID().uuidString.lowercased()
+            salaryAdvanceEvidenceFinalizeKey = UUID().uuidString.lowercased()
+
+            switch res {
+            case .success(let updated, _):
+                // Advance optimistic lock version from finalize response before uploading next photo
+                // to prevent `409 SALARY_ADVANCE_VERSION_CONFLICT` during sequential multi-photo uploads.
+                expectedVersion = updated.request.version
+                uploadedCount += 1
+                applyUpdatedSalaryAdvanceDetail(updated)
+            case .failure(let message, let httpStatus, let errorCode, _):
+                salaryAdvanceEvidenceUploading = false
+                salaryAdvanceEvidenceUploadProgress = nil
+                if SalaryAdvanceContract.isConflictError(statusCode: httpStatus, errorCode: errorCode) {
+                    salaryAdvanceConflictBanner = message
+                    await loadSalaryAdvanceRequestDetail(reqId)
+                    await loadSalaryAdvanceRequests(append: false, cursor: nil)
+                } else {
+                    salaryAdvanceEvidenceError = uploadedCount > 0
+                        ? "Đã tải \(uploadedCount)/\(totalCount) ảnh. Lỗi ở ảnh \(idx + 1): \(message)"
+                        : message
+                    if uploadedCount > 0 {
+                        await loadSalaryAdvanceRequests(append: false, cursor: nil)
+                    }
+                }
+                return
             }
         }
+
+        salaryAdvanceEvidenceUploading = false
+        salaryAdvanceEvidenceUploadProgress = nil
+        salaryAdvanceEvidenceCaptionDraft = ""
+        await loadSalaryAdvanceRequests(append: false, cursor: nil)
+        showBanner(
+            totalCount == 1
+                ? "Đã tải lên ảnh chứng từ nhận tiền thành công."
+                : "Đã tải lên \(uploadedCount) ảnh chứng từ thành công."
+        )
     }
 
     // MARK: - Salary Advance Worker History (PM Modal)
