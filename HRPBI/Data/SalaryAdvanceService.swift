@@ -137,6 +137,9 @@ public struct SalaryAdvanceWorkerOption: Identifiable, Equatable, Sendable {
     public let bankIneligibleReason: String?
     public let bankAccount: SalaryAdvanceWorkerBankAccountSummary?
     public let advance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary?
+    public let isBorrowedId: Bool
+    public let borrowedHolderFullName: String?
+    public let borrowedHolderCccdMasked: String?
 
     public init(
         workerEntryId: String,
@@ -152,7 +155,10 @@ public struct SalaryAdvanceWorkerOption: Identifiable, Equatable, Sendable {
         bankTransferEligible: Bool = false,
         bankIneligibleReason: String? = nil,
         bankAccount: SalaryAdvanceWorkerBankAccountSummary? = nil,
-        advance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary? = nil
+        advance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary? = nil,
+        isBorrowedId: Bool = false,
+        borrowedHolderFullName: String? = nil,
+        borrowedHolderCccdMasked: String? = nil
     ) {
         self.workerEntryId = workerEntryId
         self.employeeCode = employeeCode
@@ -168,6 +174,9 @@ public struct SalaryAdvanceWorkerOption: Identifiable, Equatable, Sendable {
         self.bankIneligibleReason = bankIneligibleReason
         self.bankAccount = bankAccount
         self.advance30dSummary = advance30dSummary
+        self.isBorrowedId = isBorrowedId
+        self.borrowedHolderFullName = borrowedHolderFullName
+        self.borrowedHolderCccdMasked = borrowedHolderCccdMasked
     }
 }
 
@@ -296,11 +305,33 @@ public struct SalaryAdvanceEligibilityDescription: Equatable, Sendable {
 
 public struct SalaryAdvanceBankStatusDescription: Equatable, Sendable {
     public let canUseBankTransfer: Bool
+    public let isSelfOwned: Bool
     public let statusLabel: String
+    public let pickerStatusLabel: String
     public let blockingMessage: String?
     public let institutionName: String?
     public let accountNumberDisplay: String?
     public let accountHolderName: String?
+
+    public init(
+        canUseBankTransfer: Bool,
+        isSelfOwned: Bool = false,
+        statusLabel: String,
+        pickerStatusLabel: String? = nil,
+        blockingMessage: String? = nil,
+        institutionName: String? = nil,
+        accountNumberDisplay: String? = nil,
+        accountHolderName: String? = nil
+    ) {
+        self.canUseBankTransfer = canUseBankTransfer
+        self.isSelfOwned = isSelfOwned
+        self.statusLabel = statusLabel
+        self.pickerStatusLabel = pickerStatusLabel ?? (canUseBankTransfer ? "Có TK chính chủ" : "Chưa đủ TK chính chủ")
+        self.blockingMessage = blockingMessage
+        self.institutionName = institutionName
+        self.accountNumberDisplay = accountNumberDisplay
+        self.accountHolderName = accountHolderName
+    }
 }
 
 public struct SalaryAdvancePaymentDestinationSnapshot: Equatable, Sendable {
@@ -430,6 +461,97 @@ public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
     public let lastActivityAt: String
     public let createdAt: String
     public let updatedAt: String
+    public let isBorrowedId: Bool
+    public let borrowedHolderFullName: String?
+    public let borrowedHolderCccdMasked: String?
+
+    public init(
+        requestId: String,
+        projectId: String,
+        projectDisplayName: String,
+        workerEntryId: String,
+        workerEmployeeCode: String,
+        workerDisplayName: String,
+        workerFirstWorkDate: String? = nil,
+        workerRecruiterDisplayName: String? = nil,
+        workerRecruiterCode: String? = nil,
+        workerProviderType: String? = nil,
+        workerPortrait: SalaryAdvanceWorkerPortraitMeta? = nil,
+        requestedAmountVnd: String,
+        paymentMethod: String,
+        paymentDestinationSnapshot: SalaryAdvancePaymentDestinationSnapshot? = nil,
+        initialContent: String,
+        requestState: String,
+        evidenceReviewState: String,
+        version: Int,
+        createdByUserId: String,
+        createdByDisplayName: String,
+        decidedByUserId: String? = nil,
+        decidedByDisplayName: String? = nil,
+        decidedAt: String? = nil,
+        decisionNote: String? = nil,
+        handledExternallyByUserId: String? = nil,
+        handledExternallyByDisplayName: String? = nil,
+        handledExternallyAt: String? = nil,
+        handledExternallyNote: String? = nil,
+        withdrawnByUserId: String? = nil,
+        withdrawnByDisplayName: String? = nil,
+        withdrawnAt: String? = nil,
+        withdrawnNote: String? = nil,
+        currentEvidence: SalaryAdvanceCurrentEvidenceMeta? = nil,
+        currentProjectAccountant: SalaryAdvanceProjectAccountantActor? = nil,
+        workerAdvance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary,
+        allowedActions: SalaryAdvanceAllowedActions,
+        lastActivityAt: String,
+        createdAt: String,
+        updatedAt: String,
+        isBorrowedId: Bool = false,
+        borrowedHolderFullName: String? = nil,
+        borrowedHolderCccdMasked: String? = nil
+    ) {
+        self.requestId = requestId
+        self.projectId = projectId
+        self.projectDisplayName = projectDisplayName
+        self.workerEntryId = workerEntryId
+        self.workerEmployeeCode = workerEmployeeCode
+        self.workerDisplayName = workerDisplayName
+        self.workerFirstWorkDate = workerFirstWorkDate
+        self.workerRecruiterDisplayName = workerRecruiterDisplayName
+        self.workerRecruiterCode = workerRecruiterCode
+        self.workerProviderType = workerProviderType
+        self.workerPortrait = workerPortrait
+        self.requestedAmountVnd = requestedAmountVnd
+        self.paymentMethod = paymentMethod
+        self.paymentDestinationSnapshot = paymentDestinationSnapshot
+        self.initialContent = initialContent
+        self.requestState = requestState
+        self.evidenceReviewState = evidenceReviewState
+        self.version = version
+        self.createdByUserId = createdByUserId
+        self.createdByDisplayName = createdByDisplayName
+        self.decidedByUserId = decidedByUserId
+        self.decidedByDisplayName = decidedByDisplayName
+        self.decidedAt = decidedAt
+        self.decisionNote = decisionNote
+        self.handledExternallyByUserId = handledExternallyByUserId
+        self.handledExternallyByDisplayName = handledExternallyByDisplayName
+        self.handledExternallyAt = handledExternallyAt
+        self.handledExternallyNote = handledExternallyNote
+        self.withdrawnByUserId = withdrawnByUserId
+        self.withdrawnByDisplayName = withdrawnByDisplayName
+        self.withdrawnAt = withdrawnAt
+        self.withdrawnNote = withdrawnNote
+        self.currentEvidence = currentEvidence
+        self.currentProjectAccountant = currentProjectAccountant
+        self.workerAdvance30dSummary = workerAdvance30dSummary
+        self.allowedActions = allowedActions
+        self.lastActivityAt = lastActivityAt
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.isBorrowedId = isBorrowedId
+        self.borrowedHolderFullName = borrowedHolderFullName
+        self.borrowedHolderCccdMasked = borrowedHolderCccdMasked
+    }
 
     public var workerStartDate: String? { workerFirstWorkDate }
     public var workerRecruiterUsername: String? { workerRecruiterCode }
@@ -517,6 +639,69 @@ public enum SalaryAdvanceContract {
     public static let paymentMethodBankTransfer = "BANK_TRANSFER"
     public static let paymentMethods: [String] = [paymentMethodCash, paymentMethodBankTransfer]
     public static let evidenceMaxBytes: Int = 10 * 1024 * 1024 // 10 MB
+    public static let evidenceMaxPhotosPerBatch: Int = 5
+
+    public static func formatBorrowedIdBadge(
+        isBorrowedId: Bool,
+        holderFullName: String?,
+        holderCccdMasked: String?
+    ) -> String? {
+        guard isBorrowedId else { return nil }
+        let trimmedName = holderFullName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let holderName = trimmedName.isEmpty ? "Chủ CCCD" : trimmedName
+        let masked = holderCccdMasked?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if masked.isEmpty {
+            return "Mượn CCCD: \(holderName)"
+        }
+        return "Mượn CCCD: \(holderName) (\(masked))"
+    }
+
+    public static func formatBorrowedIdBadge(_ worker: SalaryAdvanceWorkerOption) -> String? {
+        formatBorrowedIdBadge(
+            isBorrowedId: worker.isBorrowedId,
+            holderFullName: worker.borrowedHolderFullName,
+            holderCccdMasked: worker.borrowedHolderCccdMasked
+        )
+    }
+
+    public static func formatBorrowedIdBadge(_ request: SalaryAdvanceRequestSummary) -> String? {
+        formatBorrowedIdBadge(
+            isBorrowedId: request.isBorrowedId,
+            holderFullName: request.borrowedHolderFullName,
+            holderCccdMasked: request.borrowedHolderCccdMasked
+        )
+    }
+
+    public static func formatBorrowedIdReminder(
+        isBorrowedId: Bool,
+        holderFullName: String?,
+        holderCccdMasked: String?
+    ) -> String? {
+        guard let badge = formatBorrowedIdBadge(
+            isBorrowedId: isBorrowedId,
+            holderFullName: holderFullName,
+            holderCccdMasked: holderCccdMasked
+        ) else {
+            return nil
+        }
+        return "\(badge) — cho phép CK qua STK người thân/chủ CCCD; QLDA cần tải kèm ảnh chứng minh mối quan hệ (tối đa \(evidenceMaxPhotosPerBatch) ảnh)"
+    }
+
+    public static func formatBorrowedIdReminder(_ worker: SalaryAdvanceWorkerOption) -> String? {
+        formatBorrowedIdReminder(
+            isBorrowedId: worker.isBorrowedId,
+            holderFullName: worker.borrowedHolderFullName,
+            holderCccdMasked: worker.borrowedHolderCccdMasked
+        )
+    }
+
+    public static func formatBorrowedIdReminder(_ request: SalaryAdvanceRequestSummary) -> String? {
+        formatBorrowedIdReminder(
+            isBorrowedId: request.isBorrowedId,
+            holderFullName: request.borrowedHolderFullName,
+            holderCccdMasked: request.borrowedHolderCccdMasked
+        )
+    }
 
     public static let requestStateFilterOptions: [(key: String, label: String)] = [
         ("ALL", "Tất cả trạng thái"),
@@ -641,9 +826,24 @@ public enum SalaryAdvanceContract {
         let bank = worker.bankAccount
         let reasonText = bankIneligibleReasonLabel(worker.bankIneligibleReason)
         if worker.bankTransferEligible {
+            let isSelfOwned = bank?.isSelfOwned ?? !worker.isBorrowedId
+            if worker.isBorrowedId && !isSelfOwned {
+                return SalaryAdvanceBankStatusDescription(
+                    canUseBankTransfer: true,
+                    isSelfOwned: false,
+                    statusLabel: "Hợp lệ (Mượn CCCD · STK người thân/chủ CCCD)",
+                    pickerStatusLabel: "Hợp lệ CK (Mượn CCCD)",
+                    blockingMessage: nil,
+                    institutionName: bank?.institutionName,
+                    accountNumberDisplay: bank?.accountNumber,
+                    accountHolderName: bank?.accountHolderName
+                )
+            }
             return SalaryAdvanceBankStatusDescription(
                 canUseBankTransfer: true,
+                isSelfOwned: isSelfOwned,
                 statusLabel: "Đủ điều kiện chuyển khoản chính chủ",
+                pickerStatusLabel: "Có TK chính chủ",
                 blockingMessage: nil,
                 institutionName: bank?.institutionName,
                 accountNumberDisplay: bank?.accountNumber,
@@ -653,7 +853,9 @@ public enum SalaryAdvanceContract {
         let detail = reasonText ?? "Hồ sơ ngân hàng chưa đủ điều kiện chuyển khoản chính chủ"
         return SalaryAdvanceBankStatusDescription(
             canUseBankTransfer: false,
+            isSelfOwned: false,
             statusLabel: "Chưa đủ điều kiện chuyển khoản",
+            pickerStatusLabel: "Chưa đủ TK chính chủ",
             blockingMessage: "Không thể chọn Chuyển khoản: \(detail). Vui lòng chọn Tiền mặt hoặc cập nhật tài khoản ngân hàng chính chủ.",
             institutionName: bank?.institutionName,
             accountNumberDisplay: bank?.accountNumber,
@@ -888,9 +1090,28 @@ public enum SalaryAdvanceContract {
         let searchable = [
             normalizeVietnameseForSearch(worker.displayName),
             normalizeVietnameseForSearch(worker.employeeCode),
-            normalizeVietnameseForSearch(worker.recruiterDisplayName)
+            normalizeVietnameseForSearch(worker.recruiterDisplayName),
+            normalizeVietnameseForSearch(worker.borrowedHolderFullName),
+            normalizeVietnameseForSearch(worker.borrowedHolderCccdMasked)
         ].joined(separator: " ")
-        return tokens.allSatisfy { searchable.contains($0) }
+        let borrowedMaskedDigits = (worker.borrowedHolderCccdMasked ?? "").filter { $0.isASCII && $0.isNumber }
+        return tokens.allSatisfy { token in
+            if searchable.contains(token) {
+                return true
+            }
+            // Server matches `borrowed_holder_cccd_normalized` and returns only masked suffix (e.g. `***8901`).
+            // Keep server-matched borrowed-CCCD workers when user searches a 4-to-12-digit numeric token.
+            let cleanedDigits = token
+                .replacingOccurrences(of: "-", with: "")
+                .replacingOccurrences(of: ".", with: "")
+            if cleanedDigits.count >= 4 && cleanedDigits.count <= 12 &&
+                cleanedDigits.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }) &&
+                borrowedMaskedDigits.count >= 4 &&
+                borrowedMaskedDigits.hasSuffix(String(cleanedDigits.suffix(4))) {
+                return true
+            }
+            return false
+        }
     }
 
     public static func buildWorkerPortraitPreviewPath(requestId: String, expectedDocumentId: String? = nil) -> String {
@@ -1176,6 +1397,9 @@ public enum SalaryAdvanceContract {
         let workers = data.optObjectArray("workers").compactMap { w -> SalaryAdvanceWorkerOption? in
             let entryId = w.optString("worker_entry_id")
             guard !entryId.isEmpty else { return nil }
+            let isBorrowedId = w.optBool("is_borrowed_id", defaultValue: false)
+            let borrowedHolderFullName = w.optNullableString("borrowed_holder_full_name")
+            let borrowedHolderCccdMasked = w.optNullableString("borrowed_holder_cccd_masked")
             let bankAccount: SalaryAdvanceWorkerBankAccountSummary? = {
                 guard let bankObj = w["bank_account"] as? [String: Any] else { return nil }
                 return SalaryAdvanceWorkerBankAccountSummary(
@@ -1184,7 +1408,7 @@ public enum SalaryAdvanceContract {
                     institutionName: bankObj.optNullableString("institution_name"),
                     accountNumber: bankObj.optNullableString("account_number"),
                     accountHolderName: bankObj.optNullableString("account_holder_name"),
-                    isSelfOwned: bankObj.optBool("is_self_owned")
+                    isSelfOwned: bankObj.optBool("is_self_owned", defaultValue: !isBorrowedId)
                 )
             }()
             let summary30d: SalaryAdvanceWorkerRollingAdvanceSummary? = {
@@ -1211,7 +1435,10 @@ public enum SalaryAdvanceContract {
                 bankTransferEligible: w.optBool("bank_transfer_eligible", defaultValue: false),
                 bankIneligibleReason: w.optNullableString("bank_ineligible_reason"),
                 bankAccount: bankAccount,
-                advance30dSummary: summary30d
+                advance30dSummary: summary30d,
+                isBorrowedId: isBorrowedId,
+                borrowedHolderFullName: borrowedHolderFullName,
+                borrowedHolderCccdMasked: borrowedHolderCccdMasked
             )
         }
         return SalaryAdvanceProjectWorkersPage(
@@ -1406,7 +1633,10 @@ public enum SalaryAdvanceContract {
             allowedActions: parseAllowedActions(obj["allowed_actions"] as? [String: Any]),
             lastActivityAt: obj.optString("last_activity_at"),
             createdAt: obj.optString("created_at"),
-            updatedAt: obj.optString("updated_at")
+            updatedAt: obj.optString("updated_at"),
+            isBorrowedId: obj.optBool("is_borrowed_id", defaultValue: false),
+            borrowedHolderFullName: obj.optNullableString("borrowed_holder_full_name"),
+            borrowedHolderCccdMasked: obj.optNullableString("borrowed_holder_cccd_masked")
         )
     }
 

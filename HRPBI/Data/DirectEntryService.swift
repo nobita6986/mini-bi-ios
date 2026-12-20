@@ -24,6 +24,44 @@ public enum DirectEntryContract {
         normalizeCccd12(raw) != nil
     }
 
+    /// Normalizes a borrowed-ID holder full name (NFC, trimmed, collapsed whitespace, 1–256 chars, no control chars).
+    public static func normalizeBorrowedHolderName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let normalized = raw
+            .precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        guard !normalized.isEmpty,
+              normalized.count <= 256,
+              !normalized.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
+        else {
+            return nil
+        }
+        return normalized
+    }
+
+    /// Validates borrowed-ID holder name and 12-digit CCCD (preserving leading zeros, rejecting `000000000000`).
+    public static func validateBorrowedHolderFields(
+        name: String?,
+        cccd: String?
+    ) -> (errorCode: String, message: String)? {
+        if normalizeBorrowedHolderName(name) == nil {
+            return (
+                "BORROWED_HOLDER_NAME_REQUIRED",
+                BackendHttpClient.codeMessagesVi["BORROWED_HOLDER_NAME_REQUIRED"]
+                    ?? "Vui lòng nhập họ tên người cho mượn CCCD."
+            )
+        }
+        if normalizeCccd12(cccd) == nil {
+            return (
+                "BORROWED_HOLDER_CCCD_INVALID",
+                BackendHttpClient.codeMessagesVi["BORROWED_HOLDER_CCCD_INVALID"]
+                    ?? "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+            )
+        }
+        return nil
+    }
+
     /// Normalizes a 12-digit Vietnamese CCCD string, preserving leading zeros and rejecting `000000000000`.
     public static func normalizeCccd12(_ raw: String?) -> String? {
         guard let raw else { return nil }
@@ -1011,13 +1049,20 @@ public final class DirectEntryService: @unchecked Sendable {
             return optionalTextField(trimmed, maxLength: 64)
         }()
 
+        let nationalIdField: [String: Any] = {
+            if d.isBorrowedId && cccdDigits.isEmpty {
+                return ["state": "omitted"]
+            }
+            return [
+                "state": "provided",
+                "value": cccdDigits
+            ]
+        }()
+
         let workerObj: [String: Any] = [
             "gender": genderField,
             "date_of_birth": optionalFreeDateField(d.ngaySinh),
-            "national_id": [
-                "state": "provided",
-                "value": cccdDigits
-            ],
+            "national_id": nationalIdField,
             "national_id_issued_at": optionalFreeDateField(d.ngayCap),
             "national_id_issued_place": ["state": "omitted"],
             "address": optionalTextField(d.queQuan, maxLength: 1024),
@@ -1060,6 +1105,17 @@ public final class DirectEntryService: @unchecked Sendable {
             if DirectEntryCatalogCollaborator.isValidId(cleanCollabId) {
                 rowObj["collaborator_id"] = cleanCollabId
             }
+        }
+
+        // PR #132 Borrowed CCCD fields: emit all 3 ONLY when `isBorrowedId == true`; omit when `false`.
+        if d.isBorrowedId {
+            let normalizedHolderName = DirectEntryContract.normalizeBorrowedHolderName(d.borrowedHolderFullName)
+                ?? d.borrowedHolderFullName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedBorrowedCccd = DirectEntryContract.normalizeCccd12(d.borrowedHolderCccd)
+                ?? d.borrowedHolderCccd.filter(\.isNumber)
+            rowObj["is_borrowed_id"] = true
+            rowObj["borrowed_holder_full_name"] = normalizedHolderName
+            rowObj["borrowed_holder_cccd"] = cleanedBorrowedCccd
         }
 
         return rowObj
@@ -1781,6 +1837,10 @@ public final class DirectEntryService: @unchecked Sendable {
         let activeLoanOutProjectName = entryObj.optNullableString("active_loan_out_project_name")
         let pendingLoanTargetEntryId = entryObj.optNullableString("pending_loan_target_entry_id")
         let pendingLoanTargetProjectName = entryObj.optNullableString("pending_loan_target_project_name")
+        let isBorrowedId = entryObj.optBool("is_borrowed_id", defaultValue: false)
+        let borrowedHolderFullName = entryObj.optNullableString("borrowed_holder_full_name")
+        let borrowedHolderCccdMasked = entryObj.optNullableString("borrowed_holder_cccd_masked")
+        let borrowedHolderCccd = entryObj.optNullableString("borrowed_holder_cccd")
 
         return WorkerEntryDetail(
             entryId: entryId,
@@ -1837,7 +1897,11 @@ public final class DirectEntryService: @unchecked Sendable {
             countsForRecruitmentKpi: countsForRecruitmentKpi,
             activeLoanOutProjectName: activeLoanOutProjectName,
             pendingLoanTargetEntryId: pendingLoanTargetEntryId,
-            pendingLoanTargetProjectName: pendingLoanTargetProjectName
+            pendingLoanTargetProjectName: pendingLoanTargetProjectName,
+            isBorrowedId: isBorrowedId,
+            borrowedHolderFullName: borrowedHolderFullName,
+            borrowedHolderCccdMasked: borrowedHolderCccdMasked,
+            borrowedHolderCccd: borrowedHolderCccd
         )
     }
 
@@ -1879,7 +1943,10 @@ public final class DirectEntryService: @unchecked Sendable {
             accountNumber: detail.accountNumber ?? "",
             bankId: resolvedBank.bankId,
             bankName: resolvedBank.bankName,
-            isCustomBank: resolvedBank.bankId == nil && !resolvedBank.bankName.isEmpty
+            isCustomBank: resolvedBank.bankId == nil && !resolvedBank.bankName.isEmpty,
+            isBorrowedId: detail.isBorrowedId,
+            borrowedHolderFullName: detail.borrowedHolderFullName ?? "",
+            borrowedHolderCccd: detail.borrowedHolderCccd ?? ""
         )
     }
 
@@ -2002,6 +2069,19 @@ public final class DirectEntryService: @unchecked Sendable {
         let cleanHolder = input.accountHolderName.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanHolder.count > 256 {
             errors["account_holder_name"] = "Tên chủ tài khoản không hợp lệ (tối đa 256 ký tự)."
+        }
+
+        if input.isBorrowedId {
+            if DirectEntryContract.normalizeBorrowedHolderName(input.borrowedHolderFullName) == nil {
+                errors["borrowed_holder_full_name"] = BackendHttpClient.codeMessagesVi["BORROWED_HOLDER_NAME_REQUIRED"]
+                    ?? "Vui lòng nhập họ tên người cho mượn CCCD."
+            }
+            let rawBorrowedCccd = input.borrowedHolderCccd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let mustProvideCccd = !baseline.isBorrowedId || baseline.borrowedHolderCccd != nil || !rawBorrowedCccd.isEmpty
+            if mustProvideCccd && DirectEntryContract.normalizeCccd12(rawBorrowedCccd) == nil {
+                errors["borrowed_holder_cccd"] = BackendHttpClient.codeMessagesVi["BORROWED_HOLDER_CCCD_INVALID"]
+                    ?? "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+            }
         }
 
         return errors
@@ -2205,7 +2285,137 @@ public final class DirectEntryService: @unchecked Sendable {
             }
         }
 
+        // Borrowed CCCD fields (PR #132)
+        if input.isBorrowedId {
+            let nextName = DirectEntryContract.normalizeBorrowedHolderName(input.borrowedHolderFullName)
+                ?? input.borrowedHolderFullName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseName = DirectEntryContract.normalizeBorrowedHolderName(baseline.borrowedHolderFullName)
+                ?? (baseline.borrowedHolderFullName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawNextCccd = input.borrowedHolderCccd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextCccd = DirectEntryContract.normalizeCccd12(rawNextCccd) ?? ""
+            let baseCccd = DirectEntryContract.normalizeCccd12(baseline.borrowedHolderCccd) ?? ""
+
+            let borrowedChanged = !baseline.isBorrowedId
+                || nextName != baseName
+                || (!rawNextCccd.isEmpty && nextCccd != baseCccd)
+            if borrowedChanged {
+                patch["is_borrowed_id"] = true
+                patch["borrowed_holder_full_name"] = nextName
+                if !rawNextCccd.isEmpty {
+                    patch["borrowed_holder_cccd"] = nextCccd.isEmpty ? rawNextCccd : nextCccd
+                }
+            }
+        } else if baseline.isBorrowedId {
+            // Toggling `true -> false`: explicitly clear both holder fields to null.
+            patch["is_borrowed_id"] = false
+            patch["borrowed_holder_full_name"] = NSNull()
+            patch["borrowed_holder_cccd"] = NSNull()
+        }
+
         return patch
+    }
+
+    /// Optimistically applies a privileged-edit patch to a `WorkerEntryDetail` snapshot so UI reflects edits immediately.
+    public static func applyPrivilegedEditPatchToDetail(
+        _ detail: WorkerEntryDetail,
+        patch: [String: Any],
+        newVersion: Int? = nil
+    ) -> WorkerEntryDetail {
+        let nextVersion = newVersion ?? detail.version
+        let nextIsBorrowed: Bool = {
+            if let explicit = patch["is_borrowed_id"] as? Bool { return explicit }
+            return detail.isBorrowedId
+        }()
+        let nextBorrowedName: String? = {
+            if !nextIsBorrowed { return nil }
+            if patch.keys.contains("borrowed_holder_full_name") {
+                if patch["borrowed_holder_full_name"] is NSNull { return nil }
+                return (patch["borrowed_holder_full_name"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return detail.borrowedHolderFullName
+        }()
+        let nextBorrowedCccd: String? = {
+            if !nextIsBorrowed { return nil }
+            if patch.keys.contains("borrowed_holder_cccd") {
+                if patch["borrowed_holder_cccd"] is NSNull { return nil }
+                return DirectEntryContract.normalizeCccd12(patch["borrowed_holder_cccd"] as? String)
+                    ?? (patch["borrowed_holder_cccd"] as? String)
+            }
+            return detail.borrowedHolderCccd
+        }()
+        let nextBorrowedMasked: String? = {
+            if !nextIsBorrowed { return nil }
+            if let full = nextBorrowedCccd, full.count >= 4 {
+                return "***\(full.suffix(4))"
+            }
+            return detail.borrowedHolderCccdMasked
+        }()
+        return WorkerEntryDetail(
+            entryId: detail.entryId,
+            submissionId: detail.submissionId,
+            version: nextVersion,
+            projectId: (patch["project_id"] as? String) ?? detail.projectId,
+            projectDisplay: detail.projectDisplay,
+            firstWorkDate: (patch["first_work_date"] as? String) ?? detail.firstWorkDate,
+            employeeCode: (patch["employee_code"] as? String) ?? detail.employeeCode,
+            recruiterId: (patch["recruiter_id"] as? String) ?? detail.recruiterId,
+            recruiterDisplay: detail.recruiterDisplay,
+            teamId: detail.teamId,
+            providerType: detail.providerType,
+            collaboratorId: patch.keys.contains("collaborator_id")
+                ? (patch["collaborator_id"] as? String)
+                : detail.collaboratorId,
+            collaboratorDisplayName: patch.keys.contains("collaborator_id") && (patch["collaborator_id"] is NSNull)
+                ? nil
+                : detail.collaboratorDisplayName,
+            laborType: (patch["labor_type"] as? String) ?? detail.laborType,
+            laborTypeDisplay: detail.laborTypeDisplay,
+            displayName: ((patch["worker_details"] as? [String: Any])?["display_name"] as? String) ?? detail.displayName,
+            gender: detail.gender,
+            dateOfBirth: detail.dateOfBirth,
+            nationalId: detail.nationalId,
+            nationalIdIssuedAt: detail.nationalIdIssuedAt,
+            nationalIdIssuedPlace: detail.nationalIdIssuedPlace,
+            address: detail.address,
+            phone: detail.phone,
+            generalNote: detail.generalNote,
+            paymentState: detail.paymentState,
+            bankId: detail.bankId,
+            bankName: detail.bankName,
+            rawBankName: detail.rawBankName,
+            accountNumber: detail.accountNumber,
+            accountHolderName: detail.accountHolderName,
+            employmentStatus: detail.employmentStatus,
+            employmentEffectiveDate: detail.employmentEffectiveDate,
+            employmentStatusVersion: detail.employmentStatusVersion,
+            employmentLeaveReason: detail.employmentLeaveReason,
+            portraitPreviewPath: detail.portraitPreviewPath,
+            portraitDownloadPath: detail.portraitDownloadPath,
+            documents: detail.documents,
+            workerDetailsStates: detail.workerDetailsStates,
+            fileVersions: detail.fileVersions,
+            canDirectEdit: detail.canDirectEdit,
+            workerId: detail.workerId,
+            workerCode: detail.workerCode,
+            workerProfileVersion: detail.workerProfileVersion,
+            intakeConfirmationStatus: detail.intakeConfirmationStatus,
+            intakeConfirmedAt: detail.intakeConfirmedAt,
+            transferSourceEntryId: detail.transferSourceEntryId,
+            inheritedFromEntryId: detail.inheritedFromEntryId,
+            phoneMasked: detail.phoneMasked,
+            assignmentKind: detail.assignmentKind,
+            loanHomeEntryId: detail.loanHomeEntryId,
+            loanHomeProjectName: detail.loanHomeProjectName,
+            countsForRecruitmentKpi: detail.countsForRecruitmentKpi,
+            activeLoanOutProjectName: detail.activeLoanOutProjectName,
+            pendingLoanTargetEntryId: detail.pendingLoanTargetEntryId,
+            pendingLoanTargetProjectName: detail.pendingLoanTargetProjectName,
+            isBorrowedId: nextIsBorrowed,
+            borrowedHolderFullName: nextBorrowedName,
+            borrowedHolderCccdMasked: nextBorrowedMasked,
+            borrowedHolderCccd: nextBorrowedCccd
+        )
     }
 
     public static func describePrivilegedEditInvalidError(patch: [String: Any]) -> String {
@@ -2869,7 +3079,7 @@ public final class DirectEntryService: @unchecked Sendable {
 
     /// `POST /api/direct-entry/worker-profiles` (flat scalars, Header-only `Idempotency-Key`, handles `201 CREATED` and `200 EXISTING_PROFILE`/`replayed`).
     public func createWorkerProfile(
-        nationalId: String,
+        nationalId: String?,
         displayName: String,
         dateOfBirth: String? = nil,
         gender: String? = nil,
@@ -2877,15 +3087,23 @@ public final class DirectEntryService: @unchecked Sendable {
         address: String? = nil,
         nationalIdIssuedAt: String? = nil,
         nationalIdIssuedPlace: String? = nil,
+        allowWithoutNationalId: Bool = false,
         idempotencyKey: String
     ) async -> MiniBiApiResult<WorkerProfileCreateResult> {
-        guard let cccd = DirectEntryContract.normalizeCccd12(nationalId) else {
-            return .failure(
-                message: BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
-                    ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ).",
-                httpStatus: 400,
-                errorCode: "WORKER_NATIONAL_ID_INVALID"
-            )
+        let rawNationalIdTrimmed = (nationalId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedNationalId: Any
+        if allowWithoutNationalId && rawNationalIdTrimmed.isEmpty {
+            resolvedNationalId = NSNull()
+        } else {
+            guard let cccd = DirectEntryContract.normalizeCccd12(rawNationalIdTrimmed) else {
+                return .failure(
+                    message: BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
+                        ?? "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ).",
+                    httpStatus: 400,
+                    errorCode: "WORKER_NATIONAL_ID_INVALID"
+                )
+            }
+            resolvedNationalId = cccd
         }
         let cleanName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty else {
@@ -2898,9 +3116,12 @@ public final class DirectEntryService: @unchecked Sendable {
         let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
 
         var body: [String: Any] = [
-            "national_id": cccd,
+            "national_id": resolvedNationalId,
             "display_name": cleanName
         ]
+        if allowWithoutNationalId {
+            body["allow_without_national_id"] = true
+        }
         if let isoDob = DirectEntryContract.normalizeIsoDate(dateOfBirth) {
             body["date_of_birth"] = isoDob
         }
@@ -3054,6 +3275,9 @@ public final class DirectEntryService: @unchecked Sendable {
         submissionState: String = "SUBMITTED",
         assignmentKind: String? = nil,
         loanHomeEntryId: String? = nil,
+        isBorrowedId: Bool = false,
+        borrowedHolderFullName: String? = nil,
+        borrowedHolderCccd: String? = nil,
         idempotencyKey: String
     ) async -> MiniBiApiResult<WorkerProfileAttachResult> {
         let cleanWorkerId = workerId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3138,6 +3362,19 @@ public final class DirectEntryService: @unchecked Sendable {
             }
         }
 
+        if isBorrowedId {
+            if let err = DirectEntryContract.validateBorrowedHolderFields(
+                name: borrowedHolderFullName,
+                cccd: borrowedHolderCccd
+            ) {
+                return .failure(
+                    message: err.message,
+                    httpStatus: 400,
+                    errorCode: err.errorCode
+                )
+            }
+        }
+
         var body: [String: Any] = [
             "project_id": cleanProjectId,
             "first_work_date": isoFirstWorkDate,
@@ -3146,6 +3383,14 @@ public final class DirectEntryService: @unchecked Sendable {
             "employment_status": normalizedEmpStatus,
             "submission_state": normalizedSubState
         ]
+
+        if isBorrowedId,
+           let normalizedName = DirectEntryContract.normalizeBorrowedHolderName(borrowedHolderFullName),
+           let normalizedCccd = DirectEntryContract.normalizeCccd12(borrowedHolderCccd) {
+            body["is_borrowed_id"] = true
+            body["borrowed_holder_full_name"] = normalizedName
+            body["borrowed_holder_cccd"] = normalizedCccd
+        }
 
         if normalizedAssignmentKind == "TEMPORARY_LOAN" {
             body["assignment_kind"] = "TEMPORARY_LOAN"
@@ -3588,7 +3833,10 @@ public final class DirectEntryService: @unchecked Sendable {
             recruiterId: obj.optString("recruiter_id"),
             teamId: obj.optNullableString("team_id"),
             version: max(1, obj.optInt("version", defaultValue: 1)),
-            createdAt: obj.optString("created_at")
+            createdAt: obj.optString("created_at"),
+            isBorrowedId: obj.optBool("is_borrowed_id", defaultValue: false),
+            borrowedHolderFullName: obj.optNullableString("borrowed_holder_full_name"),
+            borrowedHolderCccdMasked: obj.optNullableString("borrowed_holder_cccd_masked")
         )
     }
 
@@ -3814,7 +4062,10 @@ public final class DirectEntryService: @unchecked Sendable {
             countsForRecruitmentKpi: Self.optNullableBool(root, "counts_for_recruitment_kpi"),
             activeLoanOutProjectName: root.optNullableString("active_loan_out_project_name"),
             pendingLoanTargetEntryId: root.optNullableString("pending_loan_target_entry_id"),
-            pendingLoanTargetProjectName: root.optNullableString("pending_loan_target_project_name")
+            pendingLoanTargetProjectName: root.optNullableString("pending_loan_target_project_name"),
+            isBorrowedId: root.optBool("is_borrowed_id", defaultValue: false),
+            borrowedHolderFullName: root.optNullableString("borrowed_holder_full_name"),
+            borrowedHolderCccdMasked: root.optNullableString("borrowed_holder_cccd_masked")
         )
     }
 

@@ -293,8 +293,10 @@ struct NewWorkerDraftRowCard: View {
             || !options.catalogCollaborators.isEmpty
             || currentSourceMode == .ctv
         let isLegacyMode = viewModel.isWorkerIdentityLegacyFallback
-        let showStep1PersonalForm = isLegacyMode || draft.lookupStatus == .notFound
-        let showStep2AttachForm = isLegacyMode || draft.lookupStatus == .existing || draft.lookupStatus == .notFound
+        let ownCccdDigits = draft.soCccd.filter { $0.isASCII && $0.isNumber }
+        let skipOwnCccdLookup = !isLegacyMode && draft.allowWithoutNationalId && ownCccdDigits.isEmpty
+        let showStep1PersonalForm = isLegacyMode || skipOwnCccdLookup || draft.lookupStatus == .notFound
+        let showStep2AttachForm = isLegacyMode || skipOwnCccdLookup || draft.lookupStatus == .existing || draft.lookupStatus == .notFound
         let rowErrorMessage = viewModel.directEntryRowErrors[draft.rowId]
 
         VStack(alignment: .leading, spacing: 12) {
@@ -412,9 +414,38 @@ struct NewWorkerDraftRowCard: View {
                     )
                 }
             } else {
+                if !isLegacyMode {
+                    Toggle(
+                        isOn: Binding(
+                            get: { draft.allowWithoutNationalId },
+                            set: { next in
+                                viewModel.updateNewWorkerDraftAllowWithoutNationalId(rowId: draft.rowId, enabled: next)
+                            }
+                        )
+                    ) {
+                        Text("NLĐ chưa có CCCD riêng (Mượn CCCD)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.textPrimary)
+                    }
+                    .tint(theme.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(draft.allowWithoutNationalId ? SemanticColors.warningBg : Color(hex: 0xF8FAFC))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(draft.allowWithoutNationalId ? SemanticColors.warningBorder : SemanticColors.borderSubtle, lineWidth: 1)
+                    )
+                    .accessibilityIdentifier("direct_entry_allow_without_cccd_\(draft.rowId)")
+                }
+
                 draftTextField(
-                    label: "Số CCCD (12 chữ số, giữ số 0 đầu) *",
-                    placeholder: "Nhập hoặc dán đủ 12 chữ số CCCD",
+                    label: (draft.allowWithoutNationalId || (isLegacyMode && draft.isBorrowedId))
+                        ? "Số CCCD riêng (không bắt buộc khi mượn CCCD)"
+                        : "Số CCCD (12 chữ số, giữ số 0 đầu) *",
+                    placeholder: (draft.allowWithoutNationalId || (isLegacyMode && draft.isBorrowedId))
+                        ? "Để trống nếu NLĐ chưa có CCCD riêng"
+                        : "Nhập hoặc dán đủ 12 chữ số CCCD",
                     value: draft.soCccd,
                     keyboard: .numberPad
                 ) { val in
@@ -524,6 +555,63 @@ struct NewWorkerDraftRowCard: View {
                 Text("Bước 2 · Gắn dự án & Thông tin làm việc")
                     .font(.caption.weight(.bold))
                     .foregroundColor(theme.primary)
+
+                // PR #132 Borrowed CCCD section (Step 2 & Legacy full-profile)
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(
+                        isOn: Binding(
+                            get: { draft.isBorrowedId },
+                            set: { next in
+                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { row in
+                                    row.isBorrowedId = next
+                                    if !next {
+                                        row.borrowedHolderFullName = ""
+                                        row.borrowedHolderCccd = ""
+                                    }
+                                }
+                            }
+                        )
+                    ) {
+                        Text("Mượn CCCD cho đợt làm việc này")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.textPrimary)
+                    }
+                    .tint(theme.primary)
+                    .accessibilityIdentifier("direct_entry_is_borrowed_id_\(draft.rowId)")
+
+                    if draft.isBorrowedId {
+                        draftTextField(
+                            label: "Họ tên người cho mượn CCCD *",
+                            placeholder: "VD: Nguyễn Văn A",
+                            value: draft.borrowedHolderFullName
+                        ) { val in
+                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.borrowedHolderFullName = val }
+                        }
+
+                        draftTextField(
+                            label: "Số CCCD 12 số người cho mượn *",
+                            placeholder: "Nhập đủ 12 chữ số (giữ số 0 đầu)",
+                            value: draft.borrowedHolderCccd,
+                            keyboard: .numberPad
+                        ) { val in
+                            let digits = String(val.filter { $0.isASCII && $0.isNumber }.prefix(12))
+                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.borrowedHolderCccd = digits }
+                        }
+
+                        if let borrowedErr = draft.validateBorrowedIdFields() {
+                            Text(borrowedErr)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(SemanticColors.warningText)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(draft.isBorrowedId ? SemanticColors.warningBg : Color(hex: 0xF8FAFC))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(draft.isBorrowedId ? SemanticColors.warningBorder : SemanticColors.borderSubtle, lineWidth: 1)
+                )
 
                 // PR #101 Temporary Loan ("Tăng cường tạm thời") choice when worker has eligible home candidates
                 if !isLegacyMode,
@@ -2403,6 +2491,7 @@ public struct WorkersScreen: View {
         if !viewModel.workerStatusFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
         if !viewModel.workerProjectFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
         if !workerRecruiterFilterId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
+        if viewModel.workerBorrowedIdOnly { count += 1 }
         return count
     }
 
@@ -2627,6 +2716,24 @@ public struct WorkersScreen: View {
                         .padding(.vertical, 8)
                         .background(Color.white)
 
+                        // Quick Filter Chip Bar (PR #132 Borrowed CCCD filter)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                HrpTonalChip(
+                                    title: "Đang mượn CCCD",
+                                    isSelected: viewModel.workerBorrowedIdOnly
+                                ) {
+                                    HapticsManager.selection()
+                                    KeyboardDismissal.dismiss()
+                                    viewModel.selectWorkerBorrowedIdOnly(!viewModel.workerBorrowedIdOnly)
+                                }
+                                .accessibilityIdentifier("workers_filter_borrowed_id_chip")
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 8)
+                        }
+                        .background(Color.white)
+
                         Rectangle()
                             .fill(SemanticColors.cardHairline)
                             .frame(height: 0.5)
@@ -2773,6 +2880,7 @@ public struct WorkersScreen: View {
                                                 viewModel.workerSourceFilter = .all
                                                 viewModel.workerStatusFilter = ""
                                                 viewModel.workerProjectFilter = ""
+                                                viewModel.workerBorrowedIdOnly = false
                                                 workerRecruiterFilterId = ""
                                                 workerRecruiterFilterLabel = ""
                                                 Task { await viewModel.loadWorkers(resetPage: true) }
@@ -3063,6 +3171,23 @@ public struct WorkersScreen: View {
                 }
             }
 
+            // PR #132 Borrowed CCCD Badge (keeps worker B's real display_name as primary)
+            if let borrowedBadge = worker.borrowedIdBadgeText {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.text.rectangle.fill")
+                        .font(.caption2)
+                    Text(borrowedBadge)
+                        .font(.caption2.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(SemanticColors.warningBg)
+                .foregroundColor(SemanticColors.warningText)
+                .clipShape(Capsule())
+                .padding(.leading, 46)
+            }
+
             // PR #101 Temporary Loan Badges (only when present)
             if !activeLoanOut.isEmpty || worker.isTemporaryLoan || !pendingLoanTargetId.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -3181,6 +3306,7 @@ struct WorkerDirectoryFilterSheet: View {
     @State private var draftSource: WorkerDirectorySourceFilter = .all
     @State private var draftStatus: String = ""
     @State private var draftProjectId: String = ""
+    @State private var draftBorrowedIdOnly: Bool = false
     @State private var draftRecruiterId: String = ""
     @State private var draftRecruiterLabel: String = ""
     @State private var showProjectPicker: Bool = false
@@ -3275,6 +3401,23 @@ struct WorkerDirectoryFilterSheet: View {
                                 ) {
                                     draftStatus = opt.code
                                 }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    // 2b. Hình thức CCCD (PR #132)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Hình thức CCCD")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(SemanticColors.textPrimary)
+                        HrpFlowLayout(spacing: 8) {
+                            HrpTonalChip(
+                                title: "Đang mượn CCCD",
+                                isSelected: draftBorrowedIdOnly
+                            ) {
+                                draftBorrowedIdOnly.toggle()
                             }
                         }
                     }
@@ -3400,6 +3543,7 @@ struct WorkerDirectoryFilterSheet: View {
                             draftSource = .all
                             draftStatus = ""
                             draftProjectId = ""
+                            draftBorrowedIdOnly = false
                             draftRecruiterId = ""
                             draftRecruiterLabel = ""
                         } label: {
@@ -3418,6 +3562,7 @@ struct WorkerDirectoryFilterSheet: View {
                             viewModel.workerSourceFilter = draftSource
                             viewModel.workerStatusFilter = draftStatus
                             viewModel.workerProjectFilter = draftProjectId
+                            viewModel.workerBorrowedIdOnly = draftBorrowedIdOnly
                             selectedRecruiterId = draftRecruiterId
                             selectedRecruiterLabel = draftRecruiterLabel
                             dismiss()
@@ -3444,6 +3589,7 @@ struct WorkerDirectoryFilterSheet: View {
                     draftSource = viewModel.workerSourceFilter
                     draftStatus = viewModel.workerStatusFilter
                     draftProjectId = viewModel.workerProjectFilter
+                    draftBorrowedIdOnly = viewModel.workerBorrowedIdOnly
                     draftRecruiterId = selectedRecruiterId
                     draftRecruiterLabel = selectedRecruiterLabel
                 }
@@ -3554,6 +3700,18 @@ struct WorkerDetailSheet: View {
         let activeLoanOutProjectName = pickNonEmpty(entryDetail?.activeLoanOutProjectName, worker.activeLoanOutProjectName)
         let pendingLoanTargetEntryId = pickNonEmpty(entryDetail?.pendingLoanTargetEntryId, worker.pendingLoanTargetEntryId)
         let pendingLoanTargetProjectName = pickNonEmpty(entryDetail?.pendingLoanTargetProjectName, worker.pendingLoanTargetProjectName)
+        // PR #132 Borrowed CCCD resolved fields
+        let isBorrowedId = (entryDetail?.isBorrowedId == true) || worker.isBorrowedId
+        let borrowedHolderFullName = pickNonEmpty(entryDetail?.borrowedHolderFullName, worker.borrowedHolderFullName)
+        let borrowedHolderCccdMasked = pickNonEmpty(entryDetail?.borrowedHolderCccdMasked, worker.borrowedHolderCccdMasked)
+        let borrowedHolderCccdFull = pickNonEmpty(entryDetail?.borrowedHolderCccd)
+        let borrowedBadgeText = BorrowedIdDisplay.formatBadge(
+            isBorrowedId: isBorrowedId,
+            holderFullName: borrowedHolderFullName,
+            holderCccdMasked: borrowedHolderCccdMasked,
+            holderCccd: borrowedHolderCccdFull
+        )
+        let borrowedCccdDisplay = !borrowedHolderCccdFull.isEmpty ? borrowedHolderCccdFull : borrowedHolderCccdMasked
         let hasEpisodeRecord = !pickNonEmpty(entryDetail?.entryId, worker.entryId, worker.maNld).isEmpty
         let isEpisodeActive = rawEmpStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "OFF"
             && !rawEmpStatus.lowercased().contains("nghỉ")
@@ -3623,6 +3781,27 @@ struct WorkerDetailSheet: View {
                                 ProgressView()
                                     .scaleEffect(0.85)
                             }
+                        }
+
+                        // PR #132 Borrowed CCCD Warning Badge
+                        if let borrowedBadgeText {
+                            HStack(spacing: 6) {
+                                Image(systemName: "person.text.rectangle.fill")
+                                    .font(.caption)
+                                Text(borrowedBadgeText)
+                                    .font(.caption.weight(.semibold))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.warningBg)
+                            .foregroundColor(SemanticColors.warningText)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(SemanticColors.warningBorder, lineWidth: 1)
+                            )
                         }
 
                         // PR #101 Temporary Loan Status Banners
@@ -3819,6 +3998,13 @@ struct WorkerDetailSheet: View {
                             detailRow("Mã đợt (Dự án)", resolvedEpisodeCode)
                             detailRow("Họ và tên", resolvedName)
                             detailRow("Số CCCD", resolvedCccd)
+                            if isBorrowedId {
+                                detailRow("Hình thức CCCD", "Đang mượn CCCD")
+                                detailRow("Người cho mượn CCCD", borrowedHolderFullName.isEmpty ? "Chủ CCCD" : borrowedHolderFullName)
+                                if !borrowedCccdDisplay.isEmpty {
+                                    detailRow("CCCD người cho mượn", borrowedCccdDisplay)
+                                }
+                            }
                             detailRow("Ngày sinh", resolvedDob)
                             detailRow("Giới tính", resolvedGender)
                             detailRow("Ngày cấp CCCD", resolvedIssueDate)
@@ -3990,6 +4176,20 @@ struct WorkerDetailSheet: View {
                                                     .font(.caption2)
                                                     .foregroundColor(SemanticColors.textMuted)
                                             }
+                                        }
+                                        if let epBorrowedBadge = ep.borrowedIdBadgeText {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "person.text.rectangle.fill")
+                                                    .font(.system(size: 9))
+                                                Text(epBorrowedBadge)
+                                                    .font(.caption2.weight(.semibold))
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2.5)
+                                            .background(SemanticColors.warningBg)
+                                            .foregroundColor(SemanticColors.warningText)
+                                            .clipShape(Capsule())
                                         }
                                     }
                                     Spacer()
@@ -5283,6 +5483,56 @@ struct WorkerDirectEditSheet: View {
                 error: fieldError("employee_code", "ma_nld")
             )
 
+            // PR #132 Borrowed CCCD fields in Privileged Edit
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(isOn: Binding(
+                    get: { form.isBorrowedId },
+                    set: { next in
+                        form.isBorrowedId = next
+                        if !next {
+                            form.borrowedHolderFullName = ""
+                            form.borrowedHolderCccd = ""
+                        }
+                    }
+                )) {
+                    Text("Mượn CCCD cho đợt làm việc này")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SemanticColors.textPrimary)
+                }
+                .tint(theme.primary)
+                .accessibilityIdentifier("direct_edit_is_borrowed_id_toggle")
+
+                if form.isBorrowedId {
+                    directEditTextField(
+                        "Họ tên người cho mượn CCCD *",
+                        text: $form.borrowedHolderFullName,
+                        placeholder: "VD: Nguyễn Văn A",
+                        error: fieldError("borrowed_holder_full_name")
+                    )
+                    directEditTextField(
+                        "Số CCCD 12 số người cho mượn *",
+                        text: Binding(
+                            get: { form.borrowedHolderCccd },
+                            set: { val in
+                                form.borrowedHolderCccd = String(val.filter { $0.isASCII && $0.isNumber }.prefix(12))
+                            }
+                        ),
+                        placeholder: (detail.isBorrowedId && detail.borrowedHolderCccd == nil && !(detail.borrowedHolderCccdMasked ?? "").isEmpty)
+                            ? "Đã ẩn (\(detail.borrowedHolderCccdMasked ?? "")) — để trống để giữ nguyên"
+                            : "Nhập đủ 12 chữ số (giữ số 0 đầu)",
+                        keyboard: .numberPad,
+                        error: fieldError("borrowed_holder_cccd")
+                    )
+                }
+            }
+            .padding(10)
+            .background(form.isBorrowedId ? SemanticColors.warningBg : Color(hex: 0xF8FAFC))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(form.isBorrowedId ? SemanticColors.warningBorder : SemanticColors.borderSubtle, lineWidth: 1)
+            )
+
             directEditPickerButton(
                 label: "Dự án",
                 value: form.duAn.isEmpty ? "Chọn dự án..." : form.duAn,
@@ -5999,7 +6249,7 @@ struct SalaryAdvanceWorkspaceView: View {
     @FocusState private var focusedField: FocusedField?
     @State private var listFilterExpanded: Bool = false
     @State private var showWithdrawConfirmAlert: Bool = false
-    @State private var evidencePhotoItem: PhotosPickerItem?
+    @State private var evidencePhotoItems: [PhotosPickerItem] = []
     @State private var showEvidenceCamera: Bool = false
 
     var body: some View {
@@ -6201,6 +6451,15 @@ struct SalaryAdvanceWorkspaceView: View {
                                         Text("Mã NLĐ: \(worker.employeeCode) · Tuyển: \(SalaryAdvanceContract.formatWorkerRecruiterLabel(worker))")
                                             .font(.caption2)
                                             .foregroundColor(SemanticColors.textSecondary)
+                                        if let borrowedBadge = SalaryAdvanceContract.formatBorrowedIdBadge(worker) {
+                                            Text(borrowedBadge)
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundColor(SemanticColors.warningText)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(SemanticColors.warningBg)
+                                                .clipShape(Capsule())
+                                        }
                                     }
                                     Spacer()
                                     Button("Đổi") {
@@ -6358,7 +6617,22 @@ struct SalaryAdvanceWorkspaceView: View {
                                                                 .foregroundColor(eligibilityDesc.isEligible ? SemanticColors.successText : SemanticColors.warningText)
                                                                 .clipShape(Capsule())
                                                         }
-                                                        let bankStatusLabel = item.bankTransferEligible ? "Có TK chính chủ" : "Chưa đủ TK chính chủ"
+                                                        let bankDesc = SalaryAdvanceContract.describeWorkerBankTransferEligibility(item)
+                                                        let bankStatusLabel = bankDesc.pickerStatusLabel
+                                                        if let borrowedBadge = SalaryAdvanceContract.formatBorrowedIdBadge(item) {
+                                                            HStack(spacing: 4) {
+                                                                Image(systemName: "person.text.rectangle.fill")
+                                                                    .font(.system(size: 9))
+                                                                Text(borrowedBadge)
+                                                                    .font(.caption2.weight(.semibold))
+                                                                    .fixedSize(horizontal: false, vertical: true)
+                                                            }
+                                                            .padding(.horizontal, 7)
+                                                            .padding(.vertical, 2)
+                                                            .background(SemanticColors.warningBg)
+                                                            .foregroundColor(SemanticColors.warningText)
+                                                            .clipShape(Capsule())
+                                                        }
                                                         Text("Ngày đầu: \(workDateLabel) · Tuyển: \(recLabel)")
                                                             .font(.caption2)
                                                             .foregroundColor(SemanticColors.textSecondary)
@@ -6472,6 +6746,26 @@ struct SalaryAdvanceWorkspaceView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(eligibilityDesc.isEligible ? SemanticColors.successBg : SemanticColors.dangerBg)
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                                if let borrowedReminder = SalaryAdvanceContract.formatBorrowedIdReminder(worker) {
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                            .font(.caption)
+                                            .foregroundColor(SemanticColors.warningText)
+                                        Text(borrowedReminder)
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(SemanticColors.warningText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(SemanticColors.warningBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .stroke(SemanticColors.warningBorder, lineWidth: 1)
+                                    )
+                                }
                             }
                         }
 
@@ -6522,17 +6816,22 @@ struct SalaryAdvanceWorkspaceView: View {
                            let worker = selectedWorker {
                             let bankDesc = SalaryAdvanceContract.describeWorkerBankTransferEligibility(worker)
                             if bankDesc.canUseBankTransfer {
+                                let isBorrowedNonSelf = worker.isBorrowedId && !bankDesc.isSelfOwned
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Tài khoản thụ hưởng của NLĐ")
+                                    Text(
+                                        isBorrowedNonSelf
+                                            ? bankDesc.statusLabel
+                                            : "Tài khoản thụ hưởng của NLĐ"
+                                    )
                                         .font(.caption2.weight(.bold))
-                                        .foregroundColor(SemanticColors.successText)
+                                        .foregroundColor(isBorrowedNonSelf ? SemanticColors.warningText : SemanticColors.successText)
                                     Text("\(bankDesc.institutionName ?? "—") · STK: \(bankDesc.accountNumberDisplay ?? "—") · Chủ TK: \(bankDesc.accountHolderName ?? "—")")
                                         .font(.caption)
                                         .foregroundColor(SemanticColors.textPrimary)
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(SemanticColors.successBg)
+                                .background(isBorrowedNonSelf ? SemanticColors.warningBg : SemanticColors.successBg)
                                 .cornerRadius(8)
                             } else if let bankReason = bankDesc.blockingMessage {
                                 Text(bankReason)
@@ -6923,6 +7222,20 @@ struct SalaryAdvanceWorkspaceView: View {
                         Text(req.workerEmployeeCode)
                             .font(.caption2)
                             .foregroundColor(SemanticColors.textMuted)
+                        if let borrowedBadge = SalaryAdvanceContract.formatBorrowedIdBadge(req) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "person.text.rectangle.fill")
+                                    .font(.system(size: 9))
+                                Text(borrowedBadge)
+                                    .font(.caption2.weight(.semibold))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(SemanticColors.warningBg)
+                            .foregroundColor(SemanticColors.warningText)
+                            .clipShape(Capsule())
+                        }
                     }
                     Spacer()
                     Text(SalaryAdvanceContract.requestStateShortLabel(req.requestState))
@@ -7070,7 +7383,9 @@ struct SalaryAdvanceWorkspaceView: View {
                         let req = detail.request
                         requestDetailSummaryCard(req: req, theme: theme)
                         requestDetailPmActionsCard(req: req, theme: theme)
-                        if req.paymentMethod.uppercased() == "CASH" {
+                        if req.paymentMethod.uppercased() == "CASH"
+                            || req.allowedActions.canUploadEvidence
+                            || !detail.evidenceVersions.isEmpty {
                             requestDetailCashEvidenceCard(detail: detail, theme: theme)
                         }
                         requestDetailEventsAndMessagesCard(detail: detail, theme: theme)
@@ -7128,6 +7443,20 @@ struct SalaryAdvanceWorkspaceView: View {
                     Text("Mã NLĐ: \(req.workerEmployeeCode) · #\(String(req.requestId.prefix(8)))")
                         .font(.caption)
                         .foregroundColor(SemanticColors.textMuted)
+                    if let borrowedBadge = SalaryAdvanceContract.formatBorrowedIdBadge(req) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "person.text.rectangle.fill")
+                                .font(.system(size: 9))
+                            Text(borrowedBadge)
+                                .font(.caption2.weight(.semibold))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(SemanticColors.warningBg)
+                        .foregroundColor(SemanticColors.warningText)
+                        .clipShape(Capsule())
+                    }
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 4) {
@@ -7172,10 +7501,43 @@ struct SalaryAdvanceWorkspaceView: View {
             .background(Color(hex: 0xF8FAFC))
             .cornerRadius(8)
 
+            if let borrowedReminder = SalaryAdvanceContract.formatBorrowedIdReminder(req) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.warningText)
+                    Text(borrowedReminder)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(SemanticColors.warningText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SemanticColors.warningBg)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(SemanticColors.warningBorder, lineWidth: 1)
+                )
+            }
+
             if req.paymentMethod.uppercased() == "BANK_TRANSFER", let snap = req.paymentDestinationSnapshot {
-                Text("Thụ hưởng: \(snap.bankShortName ?? snap.bankCode ?? "—") · STK: \(snap.bankAccountNumber ?? "—") · Chủ TK: \(snap.bankAccountHolderName ?? "—")")
-                    .font(.caption)
-                    .foregroundColor(SemanticColors.textSecondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(
+                        req.isBorrowedId
+                            ? "Tài khoản ngân hàng nhận chuyển khoản (Mượn CCCD · STK người thân/chủ CCCD)"
+                            : "Tài khoản ngân hàng nhận chuyển khoản"
+                    )
+                    .font(.caption2.weight(.bold))
+                    .foregroundColor(req.isBorrowedId ? SemanticColors.warningText : SemanticColors.textSecondary)
+                    Text("Thụ hưởng: \(snap.bankShortName ?? snap.bankCode ?? "—") · STK: \(snap.bankAccountNumber ?? "—") · Chủ TK: \(snap.bankAccountHolderName ?? "—")")
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.textPrimary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(req.isBorrowedId ? SemanticColors.warningBg.opacity(0.65) : Color(hex: 0xF8FAFC))
+                .cornerRadius(8)
             }
 
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 8) {
@@ -7333,7 +7695,11 @@ struct SalaryAdvanceWorkspaceView: View {
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Chứng từ nhận tiền & Đối chiếu")
+                Text(
+                    req.paymentMethod.uppercased() == "BANK_TRANSFER" && req.isBorrowedId
+                        ? "Chứng từ & Ảnh chứng minh mối quan hệ"
+                        : "Chứng từ nhận tiền & Đối chiếu"
+                )
                     .font(.subheadline.weight(.bold))
                     .foregroundColor(SemanticColors.textPrimary)
                 Spacer()
@@ -7363,28 +7729,34 @@ struct SalaryAdvanceWorkspaceView: View {
 
             if !detail.evidenceVersions.isEmpty {
                 Divider()
-                Text("Ảnh NLĐ lúc nhận tiền mặt:")
+                Text(
+                    req.paymentMethod.uppercased() == "BANK_TRANSFER" && req.isBorrowedId
+                        ? "Ảnh chứng minh mối quan hệ / chứng từ (\(detail.evidenceVersions.count) phiên bản):"
+                        : "Ảnh chứng từ đã tải (\(detail.evidenceVersions.count) phiên bản):"
+                )
                     .font(.caption.weight(.bold))
                     .foregroundColor(SemanticColors.textPrimary)
 
-                if detail.evidenceVersions.count > 1 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(detail.evidenceVersions) { ev in
-                                let isSel = ev.version == selectedVer
-                                Button {
-                                    viewModel.selectSalaryAdvanceEvidenceVersion(ev.version)
-                                } label: {
-                                    Text("Phiên bản v\(ev.version)")
-                                        .font(.caption2.weight(isSel ? .bold : .medium))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(isSel ? theme.primaryLight : Color(hex: 0xF8FAFC))
-                                        .foregroundColor(isSel ? theme.primary : SemanticColors.textSecondary)
-                                        .cornerRadius(6)
-                                }
-                                .buttonStyle(.plain)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(detail.evidenceVersions) { ev in
+                            let isSel = ev.version == selectedVer
+                            Button {
+                                viewModel.selectSalaryAdvanceEvidenceVersion(ev.version)
+                            } label: {
+                                Text("Phiên bản v\(ev.version)")
+                                    .font(.caption2.weight(isSel ? .bold : .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(isSel ? theme.primaryLight : Color(hex: 0xF8FAFC))
+                                    .foregroundColor(isSel ? theme.primary : SemanticColors.textSecondary)
+                                    .cornerRadius(6)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .stroke(isSel ? theme.primary : SemanticColors.borderSubtle, lineWidth: 1)
+                                    )
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -7413,11 +7785,35 @@ struct SalaryAdvanceWorkspaceView: View {
                     .foregroundColor(SemanticColors.textSecondary)
             }
 
-            if req.allowedActions.canUploadCashEvidence {
+            if req.allowedActions.canUploadEvidence {
                 Divider()
-                Text(detail.evidenceVersions.isEmpty ? "Tải ảnh NLĐ lúc nhận tiền mặt" : "Tải lại ảnh chứng từ nhận tiền (phiên bản mới)")
+                let uploadTitle: String = {
+                    if req.paymentMethod.uppercased() == "BANK_TRANSFER" && req.isBorrowedId {
+                        return detail.evidenceVersions.isEmpty
+                            ? "Tải ảnh chứng minh mối quan hệ (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
+                            : "Tải thêm ảnh chứng từ / mối quan hệ (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
+                    }
+                    return detail.evidenceVersions.isEmpty
+                        ? "Tải ảnh NLĐ lúc nhận tiền mặt (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
+                        : "Tải thêm ảnh chứng từ nhận tiền (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
+                }()
+                Text(uploadTitle)
                     .font(.caption.weight(.bold))
                     .foregroundColor(theme.primary)
+
+                Text("Chọn tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi (JPG, PNG, WEBP · ≤ 10 MB/ảnh).")
+                    .font(.caption2)
+                    .foregroundColor(SemanticColors.textSecondary)
+
+                if let progressText = viewModel.salaryAdvanceEvidenceUploadProgress, !progressText.isEmpty {
+                    HStack(spacing: 6) {
+                        ProgressView().scaleEffect(0.75)
+                        Text(progressText)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(theme.primary)
+                    }
+                    .padding(.vertical, 2)
+                }
 
                 if let evErr = viewModel.salaryAdvanceEvidenceError, !evErr.isEmpty {
                     Text(evErr)
@@ -7462,14 +7858,24 @@ struct SalaryAdvanceWorkspaceView: View {
                     .buttonStyle(.plain)
                     .disabled(viewModel.salaryAdvanceEvidenceUploading)
 
-                    PhotosPicker(selection: $evidencePhotoItem, matching: .images) {
+                    PhotosPicker(
+                        selection: $evidencePhotoItems,
+                        maxSelectionCount: SalaryAdvanceContract.evidenceMaxPhotosPerBatch,
+                        matching: .images
+                    ) {
                         HStack(spacing: 5) {
                             if viewModel.salaryAdvanceEvidenceUploading {
                                 ProgressView().scaleEffect(0.8)
                             } else {
-                                Image(systemName: "photo.on.rectangle")
+                                Image(systemName: "photo.on.rectangle.angled")
                             }
-                            Text(viewModel.salaryAdvanceEvidenceUploading ? "Đang tải..." : "Chọn ảnh")
+                            Text(
+                                viewModel.salaryAdvanceEvidenceUploading
+                                    ? (viewModel.salaryAdvanceEvidenceUploadProgress ?? "Đang tải...")
+                                    : "Chọn tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh"
+                            )
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .font(.caption.weight(.bold))
                         .frame(maxWidth: .infinity)
@@ -7479,16 +7885,21 @@ struct SalaryAdvanceWorkspaceView: View {
                         .cornerRadius(8)
                     }
                     .disabled(viewModel.salaryAdvanceEvidenceUploading)
-                    .onChange(of: evidencePhotoItem) { newItem in
-                        guard let newItem else { return }
+                    .onChange(of: evidencePhotoItems) { newItems in
+                        guard !newItems.isEmpty else { return }
+                        let picked = Array(newItems.prefix(SalaryAdvanceContract.evidenceMaxPhotosPerBatch))
                         Task {
-                            if let data = try? await newItem.loadTransferable(type: Data.self) {
-                                await viewModel.uploadSalaryAdvanceEvidenceData(
-                                    data,
-                                    fileName: "chung-tu-\(Int(Date().timeIntervalSince1970)).jpg"
-                                )
+                            var payloads: [(data: Data, fileName: String)] = []
+                            let stamp = Int(Date().timeIntervalSince1970)
+                            for (idx, item) in picked.enumerated() {
+                                if let data = try? await item.loadTransferable(type: Data.self) {
+                                    payloads.append((data: data, fileName: "chung-tu-\(stamp)-\(idx + 1).jpg"))
+                                }
                             }
-                            evidencePhotoItem = nil
+                            if !payloads.isEmpty {
+                                await viewModel.uploadSalaryAdvanceEvidenceBatch(payloads)
+                            }
+                            evidencePhotoItems = []
                         }
                     }
                 }

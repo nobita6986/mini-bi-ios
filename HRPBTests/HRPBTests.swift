@@ -19538,4 +19538,600 @@ final class HRPBTests: XCTestCase {
         XCTAssertFalse(clearUrls[0].contains("search="))
         XCTAssertEqual(vm.salaryAdvanceWorkers.map(\.workerEntryId), ["w-1"])
     }
+
+    // MARK: - PR #132 (Borrowed CCCD) & PR #131 (Multi-photo Evidence Upload)
+
+    private static func readTestRequestJson(_ request: URLRequest) -> [String: Any]? {
+        var bodyData = request.httpBody ?? Data()
+        if bodyData.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            let bufSize = 4096
+            let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufSize)
+            defer { buffer.deallocate() }
+            while stream.hasBytesAvailable {
+                let read = stream.read(buffer, maxLength: bufSize)
+                if read <= 0 { break }
+                bodyData.append(buffer, count: read)
+            }
+        }
+        guard !bodyData.isEmpty else { return nil }
+        return (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
+    }
+
+    private static func makeTinyJpegData() -> Data {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16))
+        let img = renderer.image { ctx in
+            UIColor.orange.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        return img.jpegData(compressionQuality: 0.8) ?? Data()
+    }
+
+    func testBorrowedCccdErrorCodeMappings() {
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["BORROWED_HOLDER_NAME_REQUIRED"],
+            "Vui lòng nhập họ tên người cho mượn CCCD."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["BORROWED_HOLDER_CCCD_INVALID"],
+            "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+        )
+    }
+
+    func testSalaryAdvanceBorrowedIdParsingBadgesBankLabelAndSearch() throws {
+        let workersJson = """
+        {
+          "ok": true,
+          "data": {
+            "project_id": "PRJ_01",
+            "has_more": false,
+            "workers": [
+              {
+                "worker_entry_id": "w-borrowed",
+                "employee_code": "hrp-1226-000101",
+                "display_name": "Trần Thị B",
+                "employment_status": "ON",
+                "first_work_date": "2026-12-01",
+                "provider_type": "hrp",
+                "has_portrait": true,
+                "is_eligible": true,
+                "ineligible_reasons": [],
+                "bank_transfer_eligible": true,
+                "is_borrowed_id": true,
+                "borrowed_holder_full_name": "Nguyễn Văn A",
+                "borrowed_holder_cccd_masked": "***8901",
+                "bank_account": {
+                  "has_bank_account": true,
+                  "institution_name": "Vietcombank",
+                  "account_number": "0123456789",
+                  "account_holder_name": "NGUYEN VAN A"
+                }
+              },
+              {
+                "worker_entry_id": "w-normal",
+                "employee_code": "hrp-1226-000102",
+                "display_name": "Lê Văn C",
+                "employment_status": "ON",
+                "first_work_date": "2026-12-01",
+                "provider_type": "hrp",
+                "has_portrait": true,
+                "is_eligible": true,
+                "ineligible_reasons": [],
+                "bank_transfer_eligible": true,
+                "bank_account": {
+                  "has_bank_account": true,
+                  "institution_name": "MBBank",
+                  "account_number": "999888777",
+                  "account_holder_name": "LE VAN C",
+                  "is_self_owned": true
+                }
+              }
+            ]
+          }
+        }
+        """
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(workersJson.utf8)) as? [String: Any])
+        let page = SalaryAdvanceContract.parseProjectWorkersPage(root)
+        XCTAssertEqual(page.workers.count, 2)
+
+        let borrowed = page.workers[0]
+        let normal = page.workers[1]
+
+        XCTAssertTrue(borrowed.isBorrowedId)
+        XCTAssertEqual(borrowed.borrowedHolderFullName, "Nguyễn Văn A")
+        XCTAssertEqual(borrowed.borrowedHolderCccdMasked, "***8901")
+        XCTAssertEqual(borrowed.bankAccount?.isSelfOwned, false)
+
+        let badge = SalaryAdvanceContract.formatBorrowedIdBadge(borrowed)
+        XCTAssertEqual(badge, "Mượn CCCD: Nguyễn Văn A (***8901)")
+        XCTAssertEqual(
+            SalaryAdvanceContract.formatBorrowedIdReminder(borrowed),
+            "Mượn CCCD: Nguyễn Văn A (***8901) — cho phép CK qua STK người thân/chủ CCCD; QLDA cần tải kèm ảnh chứng minh mối quan hệ (tối đa 5 ảnh)"
+        )
+        XCTAssertEqual(
+            SalaryAdvanceContract.formatBorrowedIdBadge(isBorrowedId: true, holderFullName: nil, holderCccdMasked: nil),
+            "Mượn CCCD: Chủ CCCD"
+        )
+        XCTAssertNil(SalaryAdvanceContract.formatBorrowedIdBadge(normal))
+        XCTAssertNil(SalaryAdvanceContract.formatBorrowedIdReminder(normal))
+
+        let borrowedBankDesc = SalaryAdvanceContract.describeWorkerBankTransferEligibility(borrowed)
+        XCTAssertTrue(borrowedBankDesc.canUseBankTransfer)
+        XCTAssertFalse(borrowedBankDesc.isSelfOwned)
+        XCTAssertEqual(borrowedBankDesc.statusLabel, "Hợp lệ (Mượn CCCD · STK người thân/chủ CCCD)")
+        XCTAssertEqual(borrowedBankDesc.pickerStatusLabel, "Hợp lệ CK (Mượn CCCD)")
+        XCTAssertFalse(borrowedBankDesc.statusLabel.localizedCaseInsensitiveContains("chính chủ"))
+        XCTAssertFalse(borrowedBankDesc.pickerStatusLabel.localizedCaseInsensitiveContains("chính chủ"))
+
+        let normalBankDesc = SalaryAdvanceContract.describeWorkerBankTransferEligibility(normal)
+        XCTAssertTrue(normalBankDesc.canUseBankTransfer)
+        XCTAssertTrue(normalBankDesc.isSelfOwned)
+        XCTAssertEqual(normalBankDesc.statusLabel, "Đủ điều kiện chuyển khoản chính chủ")
+        XCTAssertEqual(normalBankDesc.pickerStatusLabel, "Có TK chính chủ")
+
+        // Search filter: holder name (normalized), 4-digit suffix, and full 12-digit borrowed CCCD
+        XCTAssertTrue(SalaryAdvanceContract.matchesWorkerSearchQuery(worker: borrowed, query: "nguyen van a"))
+        XCTAssertTrue(SalaryAdvanceContract.matchesWorkerSearchQuery(worker: borrowed, query: "8901"))
+        XCTAssertTrue(SalaryAdvanceContract.matchesWorkerSearchQuery(worker: borrowed, query: "012345678901"))
+        XCTAssertFalse(SalaryAdvanceContract.matchesWorkerSearchQuery(worker: borrowed, query: "012345679999"))
+
+        // Request summary parsing
+        let reqJson: [String: Any] = [
+            "request_id": "req-b-1",
+            "project_id": "PRJ_01",
+            "worker_entry_id": "w-borrowed",
+            "worker_display_name": "Trần Thị B",
+            "requested_amount_vnd": "1000000",
+            "payment_method": "BANK_TRANSFER",
+            "is_borrowed_id": true,
+            "borrowed_holder_full_name": "Nguyễn Văn A",
+            "borrowed_holder_cccd_masked": "***8901"
+        ]
+        let reqSummary = SalaryAdvanceContract.parseRequestSummary(reqJson)
+        XCTAssertTrue(reqSummary.isBorrowedId)
+        XCTAssertEqual(reqSummary.borrowedHolderFullName, "Nguyễn Văn A")
+        XCTAssertEqual(reqSummary.borrowedHolderCccdMasked, "***8901")
+    }
+
+    @MainActor
+    func testSalaryAdvanceMultiPhotoEvidenceSequentialUploadAdvancesVersion() async throws {
+        XCTAssertEqual(SalaryAdvanceContract.evidenceMaxPhotosPerBatch, 5)
+
+        let baseUrl = "https://sa-multi-ev.test"
+        let lock = NSLock()
+        var reserveVersions: [Int] = []
+        var finalizeVersions: [Int] = []
+        var putCount = 0
+
+        MockURLProtocol.requestHandler = { req in
+            let urlStr = req.url?.absoluteString ?? ""
+            let path = req.url?.path ?? ""
+
+            if path == "/api/salary-advance/requests/req-1/evidence/reserve" {
+                let body = Self.readTestRequestJson(req)
+                let ev = (body?["expected_version"] as? Int) ?? -1
+                lock.lock()
+                reserveVersions.append(ev)
+                let idx = reserveVersions.count
+                lock.unlock()
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {"ok":true,"data":{"upload_id":"up-\(idx)","upload":{"url":"https://r2-mock.test/obj-\(idx)","required_headers":{}}}}
+                    """
+                )
+            }
+            if urlStr.hasPrefix("https://r2-mock.test/") && req.httpMethod == "PUT" {
+                lock.lock()
+                putCount += 1
+                lock.unlock()
+                return Self.makeJsonResponse(req, statusCode: 200, json: "{}")
+            }
+            if path.contains("/api/salary-advance/requests/req-1/evidence/up-") && path.hasSuffix("/finalize") {
+                let body = Self.readTestRequestJson(req)
+                let ev = (body?["expected_version"] as? Int) ?? -1
+                lock.lock()
+                finalizeVersions.append(ev)
+                let nextVer = ev + 1
+                let evVer = finalizeVersions.count
+                lock.unlock()
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "request": {
+                          "request_id": "req-1",
+                          "project_id": "PRJ_01",
+                          "worker_entry_id": "w-1",
+                          "worker_display_name": "Trần Thị B",
+                          "requested_amount_vnd": "1000000",
+                          "payment_method": "BANK_TRANSFER",
+                          "is_borrowed_id": true,
+                          "borrowed_holder_full_name": "Nguyễn Văn A",
+                          "borrowed_holder_cccd_masked": "***8901",
+                          "request_state": "OPEN",
+                          "evidence_review_state": "PENDING_REVIEW",
+                          "version": \(nextVer),
+                          "allowed_actions": { "can_upload_evidence": true }
+                        },
+                        "evidence_versions": [
+                          { "evidence_version": \(evVer), "event_id": "e-\(evVer)", "mime_type": "image/jpeg", "size_bytes": 1200, "checksum_sha256": "abc" }
+                        ],
+                        "events": []
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/salary-advance/requests" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"requests":[],"has_more":false}}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "sa.multiev", baseUrl: baseUrl)
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.salaryAdvanceActiveDetail = SalaryAdvanceContract.parseRequestDetail([
+            "request": [
+                "request_id": "req-1",
+                "project_id": "PRJ_01",
+                "worker_entry_id": "w-1",
+                "worker_display_name": "Trần Thị B",
+                "requested_amount_vnd": "1000000",
+                "payment_method": "BANK_TRANSFER",
+                "is_borrowed_id": true,
+                "borrowed_holder_full_name": "Nguyễn Văn A",
+                "borrowed_holder_cccd_masked": "***8901",
+                "request_state": "OPEN",
+                "evidence_review_state": "NOT_UPLOADED",
+                "version": 2,
+                "allowed_actions": ["can_upload_evidence": true]
+            ],
+            "events": [],
+            "evidence_versions": []
+        ])
+
+        let imgData = Self.makeTinyJpegData()
+        XCTAssertFalse(imgData.isEmpty)
+        let sixPhotos: [(data: Data, fileName: String)] = (1...6).map { (data: imgData, fileName: "p\($0).jpg") }
+
+        await vm.uploadSalaryAdvanceEvidenceBatch(sixPhotos)
+
+        XCTAssertEqual(reserveVersions, [2, 3, 4, 5, 6], "Must cap at 5 photos and advance expected_version sequentially")
+        XCTAssertEqual(finalizeVersions, [2, 3, 4, 5, 6])
+        XCTAssertEqual(putCount, 5)
+        XCTAssertEqual(vm.salaryAdvanceActiveDetail?.request.version, 7)
+        XCTAssertFalse(vm.salaryAdvanceEvidenceUploading)
+        XCTAssertNil(vm.salaryAdvanceEvidenceUploadProgress)
+        XCTAssertNil(vm.salaryAdvanceEvidenceError)
+    }
+
+    @MainActor
+    func testDirectEntryBorrowedCccdDirectoryFilterAndParsers() async throws {
+        let baseUrl = "https://de-borrowed-dir.test"
+        MockURLProtocol.requestHandler = { req in
+            return Self.makeJsonResponse(
+                req,
+                statusCode: 200,
+                json: """
+                {
+                  "ok": true,
+                  "items": [
+                    {
+                      "entry_id": "e-1",
+                      "employee_code": "hrp-1226-000201",
+                      "display_name": "Trần Thị B",
+                      "national_id": null,
+                      "is_borrowed_id": true,
+                      "borrowed_holder_full_name": "Nguyễn Văn A",
+                      "borrowed_holder_cccd_masked": "***8901"
+                    }
+                  ],
+                  "summary": { "total_workers": 1 }
+                }
+                """
+            )
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "de.borrowed", baseUrl: baseUrl)
+        defer { ctx.cleanup() }
+
+        let resTrue = await ctx.repository.fetchWorkers(scope: "all", borrowedIdOnly: true)
+        if case .success(let data, _) = resTrue {
+            XCTAssertEqual(data.items.count, 1)
+            XCTAssertTrue(data.items[0].isBorrowedId)
+            XCTAssertEqual(data.items[0].borrowedHolderFullName, "Nguyễn Văn A")
+            XCTAssertEqual(data.items[0].borrowedHolderCccdMasked, "***8901")
+            XCTAssertEqual(data.items[0].soCccd, "")
+            XCTAssertEqual(data.items[0].borrowedIdBadgeText, "Mượn CCCD: Nguyễn Văn A (***8901)")
+        } else {
+            XCTFail("Expected fetchWorkers(borrowedIdOnly: true) success")
+        }
+        let urlsAfterTrue = Self.recordedUrls(forBaseUrl: baseUrl)
+        XCTAssertTrue(urlsAfterTrue.last?.contains("borrowed_id_only=true") == true)
+
+        MockURLProtocol.resetRecordedUrls()
+        _ = await ctx.repository.fetchWorkers(scope: "all", borrowedIdOnly: false)
+        let urlsAfterFalse = Self.recordedUrls(forBaseUrl: baseUrl)
+        XCTAssertFalse(urlsAfterFalse.last?.contains("borrowed_id_only") == true)
+
+        // Entry detail parser with null national_id + full borrowedHolderCccd
+        let detail = DirectEntryService.parseWorkerEntryDetail([
+            "entry": [
+                "entry_id": "e-1",
+                "employee_code": "hrp-1226-000201",
+                "version": 3,
+                "is_borrowed_id": true,
+                "borrowed_holder_full_name": "Nguyễn Văn A",
+                "borrowed_holder_cccd_masked": "***8901",
+                "borrowed_holder_cccd": "012345678901",
+                "worker_details": [
+                    "display_name": "Trần Thị B",
+                    "national_id": NSNull()
+                ]
+            ]
+        ])
+        XCTAssertNil(detail.nationalId)
+        XCTAssertTrue(detail.isBorrowedId)
+        XCTAssertEqual(detail.borrowedHolderFullName, "Nguyễn Văn A")
+        XCTAssertEqual(detail.borrowedHolderCccdMasked, "***8901")
+        XCTAssertEqual(detail.borrowedHolderCccd, "012345678901")
+
+        // Episode summary & Attach result parsers
+        let ep = DirectEntryService.parseWorkerProfileEpisodeSummary([
+            "entry_id": "e-1",
+            "project_id": "p-1",
+            "is_borrowed_id": true,
+            "borrowed_holder_full_name": "Nguyễn Văn A",
+            "borrowed_holder_cccd_masked": "***8901"
+        ])
+        XCTAssertTrue(ep.isBorrowedId)
+        XCTAssertEqual(ep.borrowedIdBadgeText, "Mượn CCCD: Nguyễn Văn A (***8901)")
+
+        let attach = DirectEntryService.parseWorkerProfileAttachResult([
+            "outcome": "CREATED",
+            "created": true,
+            "worker_id": "w-1",
+            "worker_code": "NLD-1",
+            "is_borrowed_id": true,
+            "borrowed_holder_full_name": "Nguyễn Văn A",
+            "borrowed_holder_cccd_masked": "***8901"
+        ])
+        XCTAssertTrue(attach.isBorrowedId)
+        XCTAssertEqual(attach.borrowedIdBadgeText, "Mượn CCCD: Nguyễn Văn A (***8901)")
+    }
+
+    func testDirectEntryStep1AllowWithoutNationalIdAndStep2AndLegacyFullProfile() async throws {
+        let baseUrl = "https://de-borrowed-intake.test"
+        var capturedBodies: [[String: Any]] = []
+        MockURLProtocol.requestHandler = { req in
+            if let body = Self.readTestRequestJson(req) {
+                capturedBodies.append(body)
+            }
+            if req.url?.path == "/api/direct-entry/worker-profiles" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: #"{"outcome":"CREATED","created":true,"profile":{"worker_id":"w-new","worker_code":"NLD-99","display_name":"Trần Thị B","version":1}}"#
+                )
+            }
+            return Self.makeJsonResponse(
+                req,
+                statusCode: 201,
+                json: #"{"outcome":"CREATED","created":true,"worker_id":"w-new","worker_code":"NLD-99","entry_id":"e-new","is_borrowed_id":true,"borrowed_holder_full_name":"Nguyễn Văn A","borrowed_holder_cccd_masked":"***8901"}"#
+            )
+        }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let service = DirectEntryService(httpClient: client)
+
+        // Step 1: allowWithoutNationalId == false with nil nationalId fails locally
+        let failCreate = await service.createWorkerProfile(
+            nationalId: nil,
+            displayName: "Trần Thị B",
+            allowWithoutNationalId: false,
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        if case .failure(_, _, let code, _) = failCreate {
+            XCTAssertEqual(code, "WORKER_NATIONAL_ID_INVALID")
+        } else {
+            XCTFail("Expected failure when allowWithoutNationalId is false and nationalId is nil")
+        }
+
+        // Step 1: allowWithoutNationalId == true sends allow_without_national_id: true & national_id: null
+        let okCreate = await service.createWorkerProfile(
+            nationalId: nil,
+            displayName: "Trần Thị B",
+            allowWithoutNationalId: true,
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        guard case .success = okCreate else {
+            return XCTFail("Expected Step 1 create success with allowWithoutNationalId=true")
+        }
+        XCTAssertEqual(capturedBodies.last?["allow_without_national_id"] as? Bool, true)
+        XCTAssertTrue(capturedBodies.last?["national_id"] is NSNull)
+
+        // Step 2: validation failures
+        let badNameAttach = await service.attachWorkerProfileToProject(
+            workerId: "w-new",
+            projectId: "p-1",
+            firstWorkDate: "2026-12-20",
+            recruiterId: "r-1",
+            laborType: "TEMPORARY",
+            isBorrowedId: true,
+            borrowedHolderFullName: "   ",
+            borrowedHolderCccd: "012345678901",
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        if case .failure(_, _, let code, _) = badNameAttach {
+            XCTAssertEqual(code, "BORROWED_HOLDER_NAME_REQUIRED")
+        } else {
+            XCTFail("Expected BORROWED_HOLDER_NAME_REQUIRED")
+        }
+
+        let badCccdAttach = await service.attachWorkerProfileToProject(
+            workerId: "w-new",
+            projectId: "p-1",
+            firstWorkDate: "2026-12-20",
+            recruiterId: "r-1",
+            laborType: "TEMPORARY",
+            isBorrowedId: true,
+            borrowedHolderFullName: "Nguyễn Văn A",
+            borrowedHolderCccd: "000000000000",
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        if case .failure(_, _, let code, _) = badCccdAttach {
+            XCTAssertEqual(code, "BORROWED_HOLDER_CCCD_INVALID")
+        } else {
+            XCTFail("Expected BORROWED_HOLDER_CCCD_INVALID")
+        }
+
+        // Step 2: isBorrowedId == true emits all 3 keys
+        let okAttach = await service.attachWorkerProfileToProject(
+            workerId: "w-new",
+            projectId: "p-1",
+            firstWorkDate: "2026-12-20",
+            recruiterId: "r-1",
+            laborType: "TEMPORARY",
+            isBorrowedId: true,
+            borrowedHolderFullName: "  Nguyễn   Văn A  ",
+            borrowedHolderCccd: "012345678901",
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        guard case .success(let attachResult, _) = okAttach else {
+            return XCTFail("Expected attach success")
+        }
+        XCTAssertTrue(attachResult.isBorrowedId)
+        XCTAssertEqual(capturedBodies.last?["is_borrowed_id"] as? Bool, true)
+        XCTAssertEqual(capturedBodies.last?["borrowed_holder_full_name"] as? String, "Nguyễn Văn A")
+        XCTAssertEqual(capturedBodies.last?["borrowed_holder_cccd"] as? String, "012345678901")
+
+        // Step 2: isBorrowedId == false omits all 3 keys
+        _ = await service.attachWorkerProfileToProject(
+            workerId: "w-new",
+            projectId: "p-1",
+            firstWorkDate: "2026-12-20",
+            recruiterId: "r-1",
+            laborType: "TEMPORARY",
+            isBorrowedId: false,
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        XCTAssertNil(capturedBodies.last?["is_borrowed_id"])
+        XCTAssertNil(capturedBodies.last?["borrowed_holder_full_name"])
+        XCTAssertNil(capturedBodies.last?["borrowed_holder_cccd"])
+
+        // Legacy full-profile payload & draft validation
+        let borrowedDraft = NewWorkerEntryDraft(
+            projectId: "p-1",
+            hoTen: "Trần Thị B",
+            soCccd: "",
+            duAn: "Dự án 1",
+            recruiterId: "r-1",
+            nguoiTuyen: "Recruiter 1",
+            allowWithoutNationalId: true,
+            isBorrowedId: true,
+            borrowedHolderFullName: "Nguyễn Văn A",
+            borrowedHolderCccd: "012345678901"
+        )
+        XCTAssertNil(borrowedDraft.validateIntakeError(isLegacyMode: false))
+        XCTAssertNil(borrowedDraft.validateIntakeError(isLegacyMode: true))
+        let legacyBorrowedPayload = service.buildFullProfileEntryPayload(borrowedDraft)
+        XCTAssertEqual(legacyBorrowedPayload["is_borrowed_id"] as? Bool, true)
+        XCTAssertEqual(legacyBorrowedPayload["borrowed_holder_full_name"] as? String, "Nguyễn Văn A")
+        XCTAssertEqual(legacyBorrowedPayload["borrowed_holder_cccd"] as? String, "012345678901")
+        let legacyWorkerObj = legacyBorrowedPayload["worker"] as? [String: Any]
+        let legacyNidObj = legacyWorkerObj?["national_id"] as? [String: Any]
+        XCTAssertEqual(legacyNidObj?["state"] as? String, "omitted")
+
+        let normalDraft = NewWorkerEntryDraft(projectId: "p-1", hoTen: "Lê Văn C", soCccd: "001200012345", duAn: "Dự án 1", recruiterId: "r-1")
+        let legacyNormalPayload = service.buildFullProfileEntryPayload(normalDraft)
+        XCTAssertNil(legacyNormalPayload["is_borrowed_id"])
+        XCTAssertNil(legacyNormalPayload["borrowed_holder_full_name"])
+        XCTAssertNil(legacyNormalPayload["borrowed_holder_cccd"])
+    }
+
+    func testDirectEditBorrowedCccdValidationPatchAndOptimisticApply() {
+        let baseNormal = WorkerEntryDetail(
+            entryId: "e-1",
+            version: 1,
+            projectId: "p-1",
+            projectDisplay: "Dự án 1",
+            firstWorkDate: "2026-12-01",
+            employeeCode: "hrp-1226-000100",
+            recruiterId: "11111111-1111-1111-1111-111111111111",
+            recruiterDisplay: "Tuyển 1",
+            laborType: "TEMPORARY",
+            displayName: "Trần Thị B"
+        )
+
+        var form = DirectEntryService.buildDirectEditFormInput(from: baseNormal)
+        XCTAssertFalse(form.isBorrowedId)
+        XCTAssertTrue(DirectEntryService.buildDirectEditPatch(baseline: baseNormal, input: form).isEmpty)
+
+        // Toggle false -> true with missing name and invalid CCCD
+        form.isBorrowedId = true
+        form.borrowedHolderFullName = ""
+        form.borrowedHolderCccd = "000000000000"
+        let errs = DirectEntryService.validateDirectEditFormFields(baseline: baseNormal, input: form)
+        XCTAssertEqual(errs["borrowed_holder_full_name"], "Vui lòng nhập họ tên người cho mượn CCCD.")
+        XCTAssertEqual(errs["borrowed_holder_cccd"], "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu).")
+
+        // Valid false -> true patch
+        form.borrowedHolderFullName = "Nguyễn Văn A"
+        form.borrowedHolderCccd = "012345678901"
+        XCTAssertTrue(DirectEntryService.validateDirectEditFormFields(baseline: baseNormal, input: form).isEmpty)
+        let enablePatch = DirectEntryService.buildDirectEditPatch(baseline: baseNormal, input: form)
+        XCTAssertEqual(enablePatch["is_borrowed_id"] as? Bool, true)
+        XCTAssertEqual(enablePatch["borrowed_holder_full_name"] as? String, "Nguyễn Văn A")
+        XCTAssertEqual(enablePatch["borrowed_holder_cccd"] as? String, "012345678901")
+
+        let optimisticEnabled = DirectEntryService.applyPrivilegedEditPatchToDetail(baseNormal, patch: enablePatch, newVersion: 2)
+        XCTAssertTrue(optimisticEnabled.isBorrowedId)
+        XCTAssertEqual(optimisticEnabled.borrowedHolderFullName, "Nguyễn Văn A")
+        XCTAssertEqual(optimisticEnabled.borrowedHolderCccd, "012345678901")
+        XCTAssertEqual(optimisticEnabled.borrowedHolderCccdMasked, "***8901")
+        XCTAssertEqual(optimisticEnabled.version, 2)
+
+        // Toggle true -> false emits explicit nulls
+        var disableForm = DirectEntryService.buildDirectEditFormInput(from: optimisticEnabled)
+        disableForm.isBorrowedId = false
+        let disablePatch = DirectEntryService.buildDirectEditPatch(baseline: optimisticEnabled, input: disableForm)
+        XCTAssertEqual(disablePatch["is_borrowed_id"] as? Bool, false)
+        XCTAssertTrue(disablePatch["borrowed_holder_full_name"] is NSNull)
+        XCTAssertTrue(disablePatch["borrowed_holder_cccd"] is NSNull)
+
+        let optimisticDisabled = DirectEntryService.applyPrivilegedEditPatchToDetail(optimisticEnabled, patch: disablePatch, newVersion: 3)
+        XCTAssertFalse(optimisticDisabled.isBorrowedId)
+        XCTAssertNil(optimisticDisabled.borrowedHolderFullName)
+        XCTAssertNil(optimisticDisabled.borrowedHolderCccd)
+        XCTAssertNil(optimisticDisabled.borrowedHolderCccdMasked)
+
+        // Non-PII baseline (masked only, full CCCD nil): editing holder name omits borrowed_holder_cccd (never null)
+        let maskedBase = WorkerEntryDetail(
+            entryId: "e-2",
+            version: 1,
+            projectId: "p-1",
+            firstWorkDate: "2026-12-01",
+            employeeCode: "hrp-1226-000102",
+            recruiterId: "11111111-1111-1111-1111-111111111111",
+            displayName: "Trần Thị B",
+            isBorrowedId: true,
+            borrowedHolderFullName: "Nguyễn Văn A",
+            borrowedHolderCccdMasked: "***8901",
+            borrowedHolderCccd: nil
+        )
+        var renameForm = DirectEntryService.buildDirectEditFormInput(from: maskedBase)
+        renameForm.borrowedHolderFullName = "Nguyễn Văn A2"
+        XCTAssertTrue(DirectEntryService.validateDirectEditFormFields(baseline: maskedBase, input: renameForm).isEmpty)
+        let renamePatch = DirectEntryService.buildDirectEditPatch(baseline: maskedBase, input: renameForm)
+        XCTAssertEqual(renamePatch["is_borrowed_id"] as? Bool, true)
+        XCTAssertEqual(renamePatch["borrowed_holder_full_name"] as? String, "Nguyễn Văn A2")
+        XCTAssertNil(renamePatch["borrowed_holder_cccd"])
+    }
 }

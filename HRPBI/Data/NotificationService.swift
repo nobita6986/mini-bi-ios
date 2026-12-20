@@ -685,7 +685,8 @@ public final class MiniBiRepository {
         projectId: String? = nil,
         workerId: String? = nil,
         entryId: String? = nil,
-        intakeConfirmationStatus: String? = nil
+        intakeConfirmationStatus: String? = nil,
+        borrowedIdOnly: Bool = false
     ) async -> MiniBiApiResult<(items: [WorkerItem], total: Int, hasMore: Bool, nextCursor: String?)> {
         let normalizedScope = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard MiniBiUser.canonicalWorkerDirectoryScopes.contains(normalizedScope) else {
@@ -732,6 +733,9 @@ public final class MiniBiRepository {
         let cleanConfirmation = (intakeConfirmationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if ["PENDING", "CONFIRMED"].contains(cleanConfirmation) {
             queryItems.append(URLQueryItem(name: "intake_confirmation_status", value: cleanConfirmation))
+        }
+        if borrowedIdOnly {
+            queryItems.append(URLQueryItem(name: "borrowed_id_only", value: "true"))
         }
 
         let response = await httpClient.request(
@@ -1362,6 +1366,9 @@ public final class MiniBiRepository {
         let activeLoanOutProjectName = obj.optNullableString("active_loan_out_project_name")
         let pendingLoanTargetEntryId = obj.optNullableString("pending_loan_target_entry_id")
         let pendingLoanTargetProjectName = obj.optNullableString("pending_loan_target_project_name")
+        let isBorrowedId = obj.optBool("is_borrowed_id", defaultValue: false)
+        let borrowedHolderFullName = obj.optNullableString("borrowed_holder_full_name")
+        let borrowedHolderCccdMasked = obj.optNullableString("borrowed_holder_cccd_masked")
 
         return WorkerItem(
             entryId: explicitEntryId,
@@ -1421,7 +1428,10 @@ public final class MiniBiRepository {
             countsForRecruitmentKpi: countsForRecruitmentKpi,
             activeLoanOutProjectName: activeLoanOutProjectName,
             pendingLoanTargetEntryId: pendingLoanTargetEntryId,
-            pendingLoanTargetProjectName: pendingLoanTargetProjectName
+            pendingLoanTargetProjectName: pendingLoanTargetProjectName,
+            isBorrowedId: isBorrowedId,
+            borrowedHolderFullName: borrowedHolderFullName,
+            borrowedHolderCccdMasked: borrowedHolderCccdMasked
         )
     }
 }

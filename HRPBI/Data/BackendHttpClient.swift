@@ -230,6 +230,8 @@ public final class BackendHttpClient: @unchecked Sendable {
         "ATTENDANCE_EXPLANATION_ALREADY_DECIDED": "Giải trình đã được xử lý trước đó và không còn ở trạng thái chờ duyệt.",
         "ATTENDANCE_REPORT_UNAVAILABLE": "Dịch vụ giải trình chấm công tạm thời gián đoạn. Vui lòng thử lại sau.",
         "WORKER_NATIONAL_ID_INVALID": "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ).",
+        "BORROWED_HOLDER_NAME_REQUIRED": "Vui lòng nhập họ tên người cho mượn CCCD.",
+        "BORROWED_HOLDER_CCCD_INVALID": "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu).",
         "WORKER_PROFILE_ACCESS_DENIED": "Bạn không có quyền truy cập hồ sơ gốc người lao động này.",
         "WORKER_IDENTITY_ACCESS_DENIED": "Tài khoản không có quyền tra cứu định danh người lao động.",
         "WORKER_IDENTITY_INTAKE_DENIED": "Tài khoản không có quyền tạo hoặc cập nhật hồ sơ gốc trong luồng cấp mới.",
@@ -364,6 +366,9 @@ public final class BackendHttpClient: @unchecked Sendable {
         presignedConfig.timeoutIntervalForRequest = 60
         presignedConfig.timeoutIntervalForResource = 120
         presignedConfig.httpShouldSetCookies = false
+        if let protocolClasses {
+            presignedConfig.protocolClasses = protocolClasses
+        }
         self.presignedSession = URLSession(configuration: presignedConfig)
     }
 
