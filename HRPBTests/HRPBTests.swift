@@ -19812,6 +19812,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertNil(vm.salaryAdvanceEvidenceError)
     }
 
+    @MainActor
     func testDirectEntryBorrowedCccdDirectoryFilterAndParsers() async throws {
         let baseUrl = "https://de-borrowed-dir.test"
         MockURLProtocol.requestHandler = { req in
