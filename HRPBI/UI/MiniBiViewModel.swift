@@ -7313,6 +7313,7 @@ public final class MiniBiViewModel: ObservableObject {
         if !isManual && !canAttemptOutboxAutoFlush() {
             return emptySummary
         }
+        attendanceOutboxService.recoverInterruptedUploads()
         guard attendanceOutboxService.pendingCountForUser(userKey: userKey) > 0 else {
             return emptySummary
         }
@@ -7442,6 +7443,7 @@ public final class MiniBiViewModel: ObservableObject {
                 guard !Task.isCancelled, self.isSessionValid(token) else { return }
 
                 if timeOk, let userKey = self.currentUser?.username.trimmingCharacters(in: .whitespacesAndNewlines), !userKey.isEmpty {
+                    self.attendanceOutboxService.recoverInterruptedUploads()
                     if self.attendanceOutboxService.pendingCountForUser(userKey: userKey) > 0 {
                         let flushSummary = await self.flushAttendanceOutboxOnly(isManual: false)
                         guard !Task.isCancelled, self.isSessionValid(token) else { return }
@@ -7520,6 +7522,7 @@ public final class MiniBiViewModel: ObservableObject {
               !userKey.isEmpty else { return }
         guard !isSyncingAttendance && !isSubmittingAttendance else { return }
 
+        attendanceOutboxService.recoverInterruptedUploads()
         if attendanceOutboxService.pendingCountForUser(userKey: userKey) > 0 {
             let summary = await flushAttendanceOutboxOnly(isManual: true)
             if summary.syncedCount > 0 {

@@ -20582,4 +20582,216 @@ final class HRPBTests: XCTestCase {
 
         await vm.performLogout()
     }
+
+    @MainActor
+    func testAttendanceOutboxSandboxUuidRotationAutoRecoversMisflaggedMissingPhotoAndPreservesRealFailures() async throws {
+        final class FixedClock: MonotonicClockProviding {
+            var monoMs: Int64 = 100_000
+            var wallMs: Int64 = 1_766_135_742_000 // 2026-12-19T16:15:42+07:00
+            func elapsedRealtimeMs() -> Int64 { monoMs }
+            func currentEpochMs() -> Int64 { wallMs }
+            func bootSessionId() -> String { "boot-sandbox-uuid-rotation" }
+        }
+
+        let clock = FixedClock()
+        let client = makeMockHttpClient()
+        let keychain = KeychainStore(serviceName: "com.aistudio.minibi.outbox.sandbox.\(UUID().uuidString)")
+        let anchorManager = AttendanceTimeAnchorManager(httpClient: client, keychain: keychain, clock: clock)
+        anchorManager.seedAnchorForTesting(
+            ServerTimeAnchor(
+                serverEpochMsAtSync: 1_766_135_700_000,
+                serverNowIso: "2026-12-19T16:15:00.000+07:00",
+                syncedElapsedRealtimeMs: 58_000,
+                syncedDeviceEpochMs: 1_766_135_700_000,
+                timeToken: "tok-hoang-van-quyet-1912",
+                expiresAtEpochMs: 1_766_135_700_000 + 3_600_000,
+                bootSessionId: "boot-sandbox-uuid-rotation"
+            )
+        )
+
+        let sandboxRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hrpbi_sandbox_uuid_test_\(UUID().uuidString)", isDirectory: true)
+        let containerV1 = sandboxRoot
+            .appendingPathComponent("Containers/Data/Application/11111111-AAAA-4111-8111-111111111111/Library/Application Support/HRPBI_Attendance", isDirectory: true)
+        let containerV2 = sandboxRoot
+            .appendingPathComponent("Containers/Data/Application/22222222-BBBB-4222-8222-222222222222/Library/Application Support/HRPBI_Attendance", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: sandboxRoot) }
+
+        var checkInShouldSucceed = false
+        var uploadedMultipartTexts: [String] = []
+        var uploadedBodyByteCounts: [Int] = []
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/attendance/check-in" {
+                let bodyBytes = req.httpBody ?? Data()
+                uploadedBodyByteCounts.append(bodyBytes.count)
+                uploadedMultipartTexts.append(String(decoding: bodyBytes, as: UTF8.self))
+                if checkInShouldSucceed {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "checkin": {
+                            "checkin_id": "9901912",
+                            "server_received_at": "2026-12-21T09:35:00.000Z",
+                            "employee_display_name": "Hoàng Văn Quyết"
+                          }
+                        }
+                        """
+                    )
+                } else {
+                    return Self.makeJsonResponse(req, statusCode: 504, json: #"{"ok":false,"code":"GATEWAY_TIMEOUT"}"#)
+                }
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[],"data":{}}"#)
+        }
+
+        // 1. Offline check-in in containerV1 (16:15:42 - 19/12/2026) -> stores absolute path inside containerV1
+        let serviceV1 = AttendanceOutboxService(
+            httpClient: client,
+            timeAnchorManager: anchorManager,
+            customStorageDirectory: containerV1
+        )
+        let testPhoto = try makeSolidTestJpeg(color: .systemBlue, size: CGSize(width: 320, height: 320))
+        let submitRes = await serviceV1.submitCheckIn(
+            userKey: "quyet.hv",
+            lat: 21.0285,
+            lng: 105.8542,
+            accuracyM: 12.5,
+            locationCapturedAt: nil,
+            photoData: testPhoto,
+            note: "Ca chiều 19/12"
+        )
+        let originalItem = submitRes.item
+        let originalCapturedAt = originalItem.clientCapturedAt
+        let originalSha256 = originalItem.photoSha256
+        let oldV1PhotoPath = try XCTUnwrap(originalItem.photoLocalPath)
+        XCTAssertTrue(oldV1PhotoPath.contains("11111111-AAAA-4111-8111-111111111111"))
+        XCTAssertEqual(originalItem.status, AttendanceContract.statusFailedRetryable)
+
+        // Simulate older build having misflagged this record as FAILED_PERMANENT with nil lastErrorCode and missing-photo message,
+        // plus two control records:
+        // (a) truly missing photo file (deleted from disk) -> MUST remain FAILED_PERMANENT
+        // (b) server-rejected 422 ATTENDANCE_SYNC_WINDOW_EXPIRED (whose local photo still exists) -> MUST remain FAILED_PERMANENT
+        var misflaggedItem = originalItem
+        misflaggedItem.status = AttendanceContract.statusFailedPermanent
+        misflaggedItem.lastErrorCode = nil
+        misflaggedItem.lastErrorMessage = "Không tìm thấy tệp ảnh gốc để tải lên. Vui lòng chụp lại."
+
+        let trulyMissingItem = AttendanceOutboxItem(
+            localId: "truly-missing-photo-001",
+            userKey: "quyet.hv",
+            idempotencyKey: "truly-missing-photo-001",
+            clientCapturedAt: "2026-12-18T08:00:00.000+07:00",
+            timeSource: AttendanceTimeContract.sourceServerAnchored,
+            lat: 21.0285,
+            lng: 105.8542,
+            accuracyM: 15.0,
+            photoLocalPath: containerV1.appendingPathComponent("photos/truly-missing-photo-001.jpg").path,
+            photoSha256: "missing-sha",
+            photoSizeBytes: 1024,
+            status: AttendanceContract.statusFailedPermanent,
+            attemptCount: 1,
+            lastErrorCode: nil,
+            lastErrorMessage: "Không tìm thấy tệp ảnh gốc để tải lên. Vui lòng chụp lại.",
+            createdAtEpochMs: 1_766_019_600_000
+        )
+
+        let serverRejectedLocalId = "server-rejected-422-001"
+        let serverRejectedV1PhotoUrl = containerV1.appendingPathComponent("photos/\(serverRejectedLocalId).jpg")
+        try testPhoto.write(to: serverRejectedV1PhotoUrl, options: .atomic)
+        let serverRejectedItem = AttendanceOutboxItem(
+            localId: serverRejectedLocalId,
+            userKey: "quyet.hv",
+            idempotencyKey: serverRejectedLocalId,
+            clientCapturedAt: "2026-12-10T08:00:00.000+07:00",
+            timeSource: AttendanceTimeContract.sourceServerAnchored,
+            lat: 21.0285,
+            lng: 105.8542,
+            accuracyM: 15.0,
+            photoLocalPath: serverRejectedV1PhotoUrl.path,
+            photoSha256: originalSha256,
+            photoSizeBytes: Int64(testPhoto.count),
+            status: AttendanceContract.statusFailedPermanent,
+            attemptCount: 2,
+            lastErrorCode: "ATTENDANCE_SYNC_WINDOW_EXPIRED",
+            lastErrorMessage: "Quá thời hạn gửi bù chấm công cho phép.",
+            createdAtEpochMs: 1_765_328_400_000
+        )
+
+        let v1JsonUrl = containerV1.appendingPathComponent("attendance_outbox_v1.json")
+        try JSONEncoder().encode([misflaggedItem, trulyMissingItem, serverRejectedItem]).write(to: v1JsonUrl, options: .atomic)
+
+        // 2. Simulate iOS Sandbox UUID rotation on TestFlight update: move entire directory containerV1 -> containerV2 and delete containerV1
+        try FileManager.default.createDirectory(at: containerV2.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: containerV1, to: containerV2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldV1PhotoPath), "Old containerV1 path must no longer exist")
+
+        // 3. Initialize AttendanceOutboxService on containerV2 -> auto-heals photoLocalPath & unlocks misflagged record ONLY
+        let serviceV2 = AttendanceOutboxService(
+            httpClient: client,
+            timeAnchorManager: anchorManager,
+            customStorageDirectory: containerV2
+        )
+        let itemsAfterInit = serviceV2.listItemsForUser(userKey: "quyet.hv")
+        let recovered = try XCTUnwrap(itemsAfterInit.first(where: { $0.localId == originalItem.localId }))
+        XCTAssertEqual(recovered.status, AttendanceContract.statusFailedRetryable)
+        XCTAssertNil(recovered.lastErrorCode)
+        XCTAssertNil(recovered.lastErrorMessage)
+        let expectedV2PhotoPath = containerV2.appendingPathComponent("photos/\(originalItem.localId).jpg").path
+        XCTAssertEqual(recovered.photoLocalPath, expectedV2PhotoPath)
+        XCTAssertNotNil(serviceV2.loadLocalPhotoData(for: recovered))
+
+        // Control (a): truly missing photo MUST stay FAILED_PERMANENT, and direct processing sets lastErrorCode = MISSING_LOCAL_PHOTO
+        let stillMissing = try XCTUnwrap(itemsAfterInit.first(where: { $0.localId == trulyMissingItem.localId }))
+        XCTAssertEqual(stillMissing.status, AttendanceContract.statusFailedPermanent)
+        let missingProcessRes = await serviceV2.processSingleOutboxItem(localId: trulyMissingItem.localId)
+        if case .failure(_, _, let errCode, _) = missingProcessRes {
+            XCTAssertEqual(errCode, AttendanceOutboxService.missingLocalPhotoErrorCode)
+        } else {
+            XCTFail("Expected MISSING_LOCAL_PHOTO failure when photo is genuinely absent")
+        }
+        let updatedMissing = try XCTUnwrap(serviceV2.listItemsForUser(userKey: "quyet.hv").first(where: { $0.localId == trulyMissingItem.localId }))
+        XCTAssertEqual(updatedMissing.status, AttendanceContract.statusFailedPermanent)
+        XCTAssertEqual(updatedMissing.lastErrorCode, AttendanceOutboxService.missingLocalPhotoErrorCode)
+        XCTAssertEqual(updatedMissing.lastErrorMessage, AttendanceOutboxService.missingLocalPhotoErrorMessage)
+
+        // Control (b): server-rejected 422 item heals its photo path for viewing, but MUST stay FAILED_PERMANENT
+        let stillRejected422 = try XCTUnwrap(itemsAfterInit.first(where: { $0.localId == serverRejectedLocalId }))
+        XCTAssertEqual(stillRejected422.status, AttendanceContract.statusFailedPermanent)
+        XCTAssertEqual(stillRejected422.lastErrorCode, "ATTENDANCE_SYNC_WINDOW_EXPIRED")
+        XCTAssertEqual(
+            stillRejected422.photoLocalPath,
+            containerV2.appendingPathComponent("photos/\(serverRejectedLocalId).jpg").path
+        )
+
+        // Removing a rejected item after container rotation deletes the rebased photo file leaving 0 orphans
+        serviceV2.removeRejectedItem(localId: serverRejectedLocalId)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: containerV2.appendingPathComponent("photos/\(serverRejectedLocalId).jpg").path)
+        )
+
+        // 4. Flush via flushRetryableOutboxWithSummary -> uploads 200 OK SYNCED preserving original client_captured_at & photo_sha256
+        checkInShouldSucceed = true
+        uploadedMultipartTexts.removeAll()
+        uploadedBodyByteCounts.removeAll()
+
+        let flushSummary = await serviceV2.flushRetryableOutboxWithSummary(userKey: "quyet.hv")
+        XCTAssertEqual(flushSummary.processedCount, 1)
+        XCTAssertEqual(flushSummary.syncedCount, 1)
+        XCTAssertEqual(flushSummary.remainingRetryableCount, 0)
+
+        let syncedItems = serviceV2.listItemsForUser(userKey: "quyet.hv")
+        let syncedRecord = try XCTUnwrap(syncedItems.first(where: { $0.localId == originalItem.localId }))
+        XCTAssertEqual(syncedRecord.status, AttendanceContract.statusSynced)
+        XCTAssertEqual(syncedRecord.serverCheckinId, "9901912")
+        XCTAssertEqual(uploadedMultipartTexts.count, 1)
+        XCTAssertGreaterThan(uploadedBodyByteCounts.first ?? 0, 500)
+        let multipartPayload = try XCTUnwrap(uploadedMultipartTexts.first)
+        XCTAssertTrue(multipartPayload.contains("\"client_captured_at\":\"\(originalCapturedAt)\""))
+        XCTAssertTrue(multipartPayload.contains("\"photo_sha256\":\"\(originalSha256)\""))
+    }
 }

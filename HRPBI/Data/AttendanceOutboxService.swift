@@ -587,6 +587,8 @@ public struct AttendanceOutboxFlushSummary: Equatable {
 
 public final class AttendanceOutboxService {
     public static let shared = AttendanceOutboxService()
+    public static let missingLocalPhotoErrorCode = "MISSING_LOCAL_PHOTO"
+    public static let missingLocalPhotoErrorMessage = "Không tìm thấy tệp ảnh gốc để tải lên. Vui lòng chụp lại."
 
     private let httpClient: BackendHttpClient
     private let timeAnchorManager: AttendanceTimeAnchorManager
@@ -879,13 +881,21 @@ public final class AttendanceOutboxService {
         item.attemptCount += 1
         upsertItem(item)
 
-        guard let localPath = item.photoLocalPath,
-              let photoData = try? Data(contentsOf: URL(fileURLWithPath: localPath)),
+        guard let resolvedUrl = resolveLocalPhotoUrl(for: item),
+              let photoData = try? Data(contentsOf: resolvedUrl),
               !photoData.isEmpty else {
             item.status = AttendanceContract.statusFailedPermanent
-            item.lastErrorMessage = "Không tìm thấy tệp ảnh gốc để tải lên. Vui lòng chụp lại."
+            item.lastErrorCode = Self.missingLocalPhotoErrorCode
+            item.lastErrorMessage = Self.missingLocalPhotoErrorMessage
             upsertItem(item)
-            return .failure(message: item.lastErrorMessage ?? "Thiếu tệp ảnh.", errorCode: "MISSING_LOCAL_PHOTO")
+            return .failure(
+                message: Self.missingLocalPhotoErrorMessage,
+                errorCode: Self.missingLocalPhotoErrorCode
+            )
+        }
+        if item.photoLocalPath != resolvedUrl.path {
+            item.photoLocalPath = resolvedUrl.path
+            upsertItem(item)
         }
 
         let cleanIdempotencyKey = Self.normalizedIdempotencyKey(item.idempotencyKey)
@@ -1200,7 +1210,22 @@ public final class AttendanceOutboxService {
     public func removeRejectedItem(localId: String) {
         lock.lock()
         if let idx = items.firstIndex(where: { $0.localId == localId }) {
-            if let path = items[idx].photoLocalPath {
+            let item = items[idx]
+            var candidatePaths: Set<String> = [
+                photosDirectory.appendingPathComponent("\(localId).jpg").path
+            ]
+            if let resolvedUrl = resolveLocalPhotoUrl(for: item) {
+                candidatePaths.insert(resolvedUrl.path)
+            }
+            if let rawPath = item.photoLocalPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawPath.isEmpty {
+                candidatePaths.insert(rawPath)
+                let fileName = URL(fileURLWithPath: rawPath).lastPathComponent
+                if !fileName.isEmpty, fileName != "/" && fileName != "." && fileName != ".." {
+                    candidatePaths.insert(photosDirectory.appendingPathComponent(fileName).path)
+                }
+            }
+            for path in candidatePaths {
                 try? FileManager.default.removeItem(atPath: path)
             }
             items.remove(at: idx)
@@ -1212,25 +1237,49 @@ public final class AttendanceOutboxService {
 
     // MARK: - Attendance Photo Loading (Local Outbox File + Server `/api/attendance/checkins/{checkinId}/photo`)
 
-    public func loadLocalPhotoData(for item: AttendanceOutboxItem) -> Data? {
-        if let rawPath = item.photoLocalPath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty {
-            if let data = try? Data(contentsOf: URL(fileURLWithPath: rawPath)), !data.isEmpty {
-                return data
+    private static func isNonEmptyLocalFile(_ url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let fileType = attrs[.type] as? FileAttributeType,
+              fileType == .typeRegular,
+              let fileSize = (attrs[.size] as? NSNumber)?.int64Value else {
+            return false
+        }
+        return fileSize > 0
+    }
+
+    public func resolveLocalPhotoUrl(for item: AttendanceOutboxItem) -> URL? {
+        if let rawPath = item.photoLocalPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawPath.isEmpty {
+            let rawUrl = URL(fileURLWithPath: rawPath)
+            if Self.isNonEmptyLocalFile(rawUrl) {
+                return rawUrl
             }
-            // Fallback to current container's photosDirectory in case the iOS sandbox UUID changed after an app update
-            let fileName = URL(fileURLWithPath: rawPath).lastPathComponent
-            if !fileName.isEmpty {
+            // Fallback to current container's photosDirectory when iOS Sandbox UUID rotates after an app/TestFlight update
+            let fileName = rawUrl.lastPathComponent
+            if !fileName.isEmpty, fileName != "/" && fileName != "." && fileName != ".." {
                 let rebasedUrl = photosDirectory.appendingPathComponent(fileName)
-                if let data = try? Data(contentsOf: rebasedUrl), !data.isEmpty {
-                    return data
+                if Self.isNonEmptyLocalFile(rebasedUrl) {
+                    return rebasedUrl
                 }
             }
         }
-        let byLocalIdUrl = photosDirectory.appendingPathComponent("\(item.localId).jpg")
-        if let data = try? Data(contentsOf: byLocalIdUrl), !data.isEmpty {
-            return data
+        let cleanLocalId = item.localId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanLocalId.isEmpty {
+            let byLocalIdUrl = photosDirectory.appendingPathComponent("\(cleanLocalId).jpg")
+            if Self.isNonEmptyLocalFile(byLocalIdUrl) {
+                return byLocalIdUrl
+            }
         }
         return nil
+    }
+
+    public func loadLocalPhotoData(for item: AttendanceOutboxItem) -> Data? {
+        guard let resolvedUrl = resolveLocalPhotoUrl(for: item),
+              let data = try? Data(contentsOf: resolvedUrl),
+              !data.isEmpty else {
+            return nil
+        }
+        return data
     }
 
     public static func resolveRemotePhotoPath(for item: AttendanceOutboxItem) -> String? {
@@ -1431,6 +1480,16 @@ public final class AttendanceOutboxService {
         return result
     }
 
+    private static func isMissingLocalPhotoFailure(_ item: AttendanceOutboxItem) -> Bool {
+        if item.lastErrorCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == missingLocalPhotoErrorCode {
+            return true
+        }
+        if item.lastErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines) == missingLocalPhotoErrorMessage {
+            return true
+        }
+        return false
+    }
+
     public func recoverInterruptedUploads() {
         lock.lock()
         var changed = false
@@ -1438,6 +1497,20 @@ public final class AttendanceOutboxService {
             if items[i].status == AttendanceContract.statusUploading && !inFlightLocalIds.contains(items[i].localId) {
                 items[i].status = AttendanceContract.statusFailedRetryable
                 changed = true
+            }
+            if let resolvedUrl = resolveLocalPhotoUrl(for: items[i]) {
+                if items[i].photoLocalPath != resolvedUrl.path {
+                    items[i].photoLocalPath = resolvedUrl.path
+                    changed = true
+                }
+                if items[i].status == AttendanceContract.statusFailedPermanent,
+                   !inFlightLocalIds.contains(items[i].localId),
+                   Self.isMissingLocalPhotoFailure(items[i]) {
+                    items[i].status = AttendanceContract.statusFailedRetryable
+                    items[i].lastErrorCode = nil
+                    items[i].lastErrorMessage = nil
+                    changed = true
+                }
             }
         }
         if changed {
