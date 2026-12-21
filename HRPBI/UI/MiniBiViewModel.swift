@@ -2330,7 +2330,12 @@ public final class MiniBiViewModel: ObservableObject {
             newWorkerDraftRows = [NewWorkerEntryDraft()]
         }
         if newWorkerDraftRows.count == 1 && !hasMeaningfulDraftContent(newWorkerDraftRows[0]) {
-            let restored = DirectEntryDraftStore.load(forUserId: user.id, defaults: draftStoreDefaults)
+            var restored = DirectEntryDraftStore.load(forUserId: user.id, defaults: draftStoreDefaults)
+            if !DirectEntryService.temporaryLoanIntakeEnabled {
+                for idx in restored.indices {
+                    Self.sanitizeDraftAssignmentIfDisabled(&restored[idx])
+                }
+            }
             if !restored.isEmpty {
                 newWorkerDraftRows = restored
             }
@@ -3753,11 +3758,18 @@ public final class MiniBiViewModel: ObservableObject {
         persistDraftRowsIfAuthenticated()
     }
 
+    private static func sanitizeDraftAssignmentIfDisabled(_ draft: inout NewWorkerEntryDraft) {
+        guard !DirectEntryService.temporaryLoanIntakeEnabled else { return }
+        draft.assignmentKind = "STANDARD"
+        draft.loanHomeEntryId = nil
+    }
+
     public func updateNewWorkerDraftRow(rowId: String, mutate: (inout NewWorkerEntryDraft) -> Void) {
         guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return }
         var copy = newWorkerDraftRows[idx]
         let prevCccd = copy.soCccd
         mutate(&copy)
+        Self.sanitizeDraftAssignmentIfDisabled(&copy)
         newWorkerDraftRows[idx] = copy
         directEntryRowErrors.removeValue(forKey: rowId)
         persistDraftRowsIfAuthenticated()
@@ -3938,6 +3950,7 @@ public final class MiniBiViewModel: ObservableObject {
             copy.profileVersion = nil
             copy.lookupProfile = nil
             copy.reconciliationMessage = nil
+            Self.sanitizeDraftAssignmentIfDisabled(&copy)
             let digitsCount = rawCccd.filter { $0.isASCII && $0.isNumber }.count
             copy.lookupErrorMessage = digitsCount == 12
                 ? (BackendHttpClient.codeMessagesVi["WORKER_NATIONAL_ID_INVALID"]
@@ -4028,6 +4041,10 @@ public final class MiniBiViewModel: ObservableObject {
                 if updated.attachIdempotencyKey == nil {
                     updated.attachIdempotencyKey = UUID().uuidString.lowercased()
                 }
+                if intakeProfileEditRowId == rowId,
+                   (lookupResult.profile?.allowedActions.canIntakeEdit == false || lookupResult.profile?.piiRedacted == true) {
+                    closeIntakeProfileEdit()
+                }
             case .notFound:
                 updated.lookupStatus = .notFound
                 updated.lookupProfile = nil
@@ -4036,6 +4053,8 @@ public final class MiniBiViewModel: ObservableObject {
                 updated.profileVersion = nil
                 updated.lookupErrorMessage = nil
                 updated.reconciliationMessage = nil
+                updated.assignmentKind = "STANDARD"
+                updated.loanHomeEntryId = nil
                 if updated.createIdempotencyKey == nil {
                     updated.createIdempotencyKey = UUID().uuidString.lowercased()
                 }
@@ -4074,11 +4093,17 @@ public final class MiniBiViewModel: ObservableObject {
                 updated.reconciliationMessage = nil
             }
         }
+        Self.sanitizeDraftAssignmentIfDisabled(&updated)
         newWorkerDraftRows[currentIdx] = updated
         persistDraftRowsIfAuthenticated()
     }
 
     public func openIntakeProfileEdit(rowId: String) {
+        guard let row = newWorkerDraftRows.first(where: { $0.rowId == rowId }),
+              row.lookupProfile?.allowedActions.canIntakeEdit != false,
+              row.lookupProfile?.piiRedacted != true else {
+            return
+        }
         intakeProfileEditRowId = rowId
         intakeProfileEditError = nil
         intakeProfileEditConflictBanner = nil
@@ -4156,6 +4181,12 @@ public final class MiniBiViewModel: ObservableObject {
         guard !intakeProfileEditSaving else { return false }
         guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return false }
         let row = newWorkerDraftRows[idx]
+        guard row.lookupProfile?.allowedActions.canIntakeEdit != false,
+              row.lookupProfile?.piiRedacted != true else {
+            intakeProfileEditError = BackendHttpClient.codeMessagesVi["WORKER_PROFILE_ACCESS_DENIED"]
+                ?? "Hồ sơ gốc này thuộc dự án khác nên bạn chưa thể xem chi tiết hoặc chỉnh sửa thông tin cá nhân tại bước này. Hãy gắn người lao động vào dự án trước rồi cập nhật sau nếu cần."
+            return false
+        }
         guard let workerId = row.workerId?.trimmingCharacters(in: .whitespacesAndNewlines), !workerId.isEmpty else {
             intakeProfileEditError = "Không tìm thấy mã hồ sơ gốc để cập nhật."
             return false
@@ -4318,7 +4349,8 @@ public final class MiniBiViewModel: ObservableObject {
                         allowedActions: refreshed.allowedActions,
                         episodeCount: refreshed.episodeCount,
                         activeEpisodes: refreshed.episodes,
-                        loanHomeCandidates: refreshed.loanHomeCandidates
+                        loanHomeCandidates: refreshed.loanHomeCandidates,
+                        piiRedacted: refreshed.piiRedacted
                     )
                     updated.patchIdempotencyKey = nil
                     newWorkerDraftRows[curIdx] = updated
@@ -4556,6 +4588,16 @@ public final class MiniBiViewModel: ObservableObject {
         if directEntryService.isWorkerIdentityUnavailable {
             isWorkerIdentityLegacyFallback = true
         }
+        if !DirectEntryService.temporaryLoanIntakeEnabled {
+            var didSanitize = false
+            for idx in newWorkerDraftRows.indices where newWorkerDraftRows[idx].assignmentKind != "STANDARD" || newWorkerDraftRows[idx].loanHomeEntryId != nil {
+                Self.sanitizeDraftAssignmentIfDisabled(&newWorkerDraftRows[idx])
+                didSanitize = true
+            }
+            if didSanitize {
+                persistDraftRowsIfAuthenticated()
+            }
+        }
         let validRows = newWorkerDraftRows.filter { $0.isReadyForIntake(isLegacyMode: effectiveLegacyMode) }
         if validRows.isEmpty {
             let firstErr = newWorkerDraftRows.lazy
@@ -4733,8 +4775,10 @@ public final class MiniBiViewModel: ObservableObject {
             }()
             let resolvedPayment = buildAttachPaymentInput(for: row)
 
-            let resolvedAssignmentKind = row.assignmentKind.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let resolvedLoanHomeEntryId: String? = row.isTemporaryLoan
+            let resolvedAssignmentKind = DirectEntryService.temporaryLoanIntakeEnabled
+                ? row.assignmentKind.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                : "STANDARD"
+            let resolvedLoanHomeEntryId: String? = (DirectEntryService.temporaryLoanIntakeEnabled && row.isTemporaryLoan)
                 ? row.loanHomeEntryId?.trimmingCharacters(in: .whitespacesAndNewlines)
                 : nil
             let attachFingerprint = [
@@ -7269,6 +7313,7 @@ public final class MiniBiViewModel: ObservableObject {
         if !isManual && !canAttemptOutboxAutoFlush() {
             return emptySummary
         }
+        attendanceOutboxService.recoverInterruptedUploads()
         guard attendanceOutboxService.pendingCountForUser(userKey: userKey) > 0 else {
             return emptySummary
         }
@@ -7398,6 +7443,7 @@ public final class MiniBiViewModel: ObservableObject {
                 guard !Task.isCancelled, self.isSessionValid(token) else { return }
 
                 if timeOk, let userKey = self.currentUser?.username.trimmingCharacters(in: .whitespacesAndNewlines), !userKey.isEmpty {
+                    self.attendanceOutboxService.recoverInterruptedUploads()
                     if self.attendanceOutboxService.pendingCountForUser(userKey: userKey) > 0 {
                         let flushSummary = await self.flushAttendanceOutboxOnly(isManual: false)
                         guard !Task.isCancelled, self.isSessionValid(token) else { return }
@@ -7476,6 +7522,7 @@ public final class MiniBiViewModel: ObservableObject {
               !userKey.isEmpty else { return }
         guard !isSyncingAttendance && !isSubmittingAttendance else { return }
 
+        attendanceOutboxService.recoverInterruptedUploads()
         if attendanceOutboxService.pendingCountForUser(userKey: userKey) > 0 {
             let summary = await flushAttendanceOutboxOnly(isManual: true)
             if summary.syncedCount > 0 {

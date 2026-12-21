@@ -12371,7 +12371,8 @@ final class HRPBTests: XCTestCase {
                 workerCode: "NLD-2026-000101",
                 displayName: "Nguyễn Văn Khác",
                 phone: "0912345678",
-                version: 2
+                version: 2,
+                allowedActions: WorkerIdentityAllowedActions(canIntakeEdit: true, canAttachProject: true)
             )
         )
         let editRowId = editRow.rowId
@@ -20133,5 +20134,664 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(renamePatch["is_borrowed_id"] as? Bool, true)
         XCTAssertEqual(renamePatch["borrowed_holder_full_name"] as? String, "Nguyễn Văn A2")
         XCTAssertNil(renamePatch["borrowed_holder_cccd"])
+    }
+
+    @MainActor
+    func testCrossProjectWorkerIntakePiiRedactedAndEditBlocked() async throws {
+        let expectedAccessDeniedMessage = "Hồ sơ gốc này thuộc dự án khác nên bạn chưa thể xem chi tiết hoặc chỉnh sửa thông tin cá nhân tại bước này. Hãy gắn người lao động vào dự án trước rồi cập nhật sau nếu cần."
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["WORKER_PROFILE_ACCESS_DENIED"],
+            expectedAccessDeniedMessage
+        )
+
+        // 1. Codable (JSONDecoder / JSONEncoder) & DirectEntryService dictionary parsers for pii_redacted = true / false / omitted
+        let codableTrueJson = #"{"workerId":"w-1","workerCode":"NLD-01","displayName":"Nguyễn Văn A","pii_redacted":true}"#
+        let codableFalseJson = #"{"workerId":"w-2","workerCode":"NLD-02","displayName":"Nguyễn Văn B","pii_redacted":false}"#
+        let codableOmittedJson = #"{"workerId":"w-3","workerCode":"NLD-03","displayName":"Nguyễn Văn C"}"#
+
+        let decodedTrue = try JSONDecoder().decode(WorkerProfileSummary.self, from: Data(codableTrueJson.utf8))
+        let decodedFalse = try JSONDecoder().decode(WorkerProfileSummary.self, from: Data(codableFalseJson.utf8))
+        let decodedOmitted = try JSONDecoder().decode(WorkerProfileSummary.self, from: Data(codableOmittedJson.utf8))
+        XCTAssertTrue(decodedTrue.piiRedacted)
+        XCTAssertFalse(decodedFalse.piiRedacted)
+        XCTAssertFalse(decodedOmitted.piiRedacted)
+
+        let reencodedData = try JSONEncoder().encode(decodedTrue)
+        let reencodedJson = try XCTUnwrap(String(data: reencodedData, encoding: .utf8))
+        XCTAssertTrue(reencodedJson.contains("\"pii_redacted\":true"))
+        let roundTripped = try JSONDecoder().decode(WorkerProfileSummary.self, from: reencodedData)
+        XCTAssertEqual(roundTripped, decodedTrue)
+        XCTAssertTrue(roundTripped.piiRedacted)
+
+        let parsedSummaryTrue = DirectEntryService.parseWorkerProfileSummary([
+            "worker_id": "w-1",
+            "display_name": "Nguyễn Văn A",
+            "pii_redacted": true,
+            "allowed_actions": ["can_intake_edit": false, "can_attach_project": true]
+        ])
+        let parsedSummaryFalse = DirectEntryService.parseWorkerProfileSummary([
+            "worker_id": "w-2",
+            "display_name": "Nguyễn Văn B",
+            "pii_redacted": false,
+            "allowed_actions": ["can_intake_edit": true, "can_attach_project": true]
+        ])
+        let parsedSummaryOmitted = DirectEntryService.parseWorkerProfileSummary([
+            "worker_id": "w-3",
+            "display_name": "Nguyễn Văn C"
+        ])
+        XCTAssertTrue(parsedSummaryTrue.piiRedacted)
+        XCTAssertFalse(parsedSummaryTrue.allowedActions.canIntakeEdit)
+        XCTAssertTrue(parsedSummaryTrue.allowedActions.canAttachProject)
+        XCTAssertFalse(parsedSummaryFalse.piiRedacted)
+        XCTAssertTrue(parsedSummaryFalse.allowedActions.canIntakeEdit)
+        XCTAssertFalse(parsedSummaryOmitted.piiRedacted)
+
+        let parsedDetailTrue = DirectEntryService.parseWorkerProfileDetail([
+            "profile": ["worker_id": "w-1", "pii_redacted": true]
+        ])
+        let parsedDetailFalse = DirectEntryService.parseWorkerProfileDetail([
+            "profile": ["worker_id": "w-2", "pii_redacted": false]
+        ])
+        let parsedDetailOmitted = DirectEntryService.parseWorkerProfileDetail([
+            "profile": ["worker_id": "w-3"]
+        ])
+        XCTAssertTrue(parsedDetailTrue.piiRedacted)
+        XCTAssertFalse(parsedDetailFalse.piiRedacted)
+        XCTAssertFalse(parsedDetailOmitted.piiRedacted)
+
+        // 2. ViewModel guards: cross-project lookup (can_intake_edit = false, pii_redacted = true) blocks edit & PATCH, while allowing can_intake_edit = true
+        let crossWorkerId = "11111111-1111-4111-8111-000000000701"
+        let inScopeWorkerId = "22222222-2222-4222-8222-000000000702"
+        let recruiterUuid = "33333333-3333-4333-8333-000000000703"
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/worker-profiles/lookup" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "status": "EXISTING_PROFILE",
+                      "cccd_ref": "ref_cross_701",
+                      "national_id": "001234567890",
+                      "national_id_masked": "0012****7890",
+                      "profile": {
+                        "worker_id": "\(crossWorkerId)",
+                        "worker_code": "NLD-2026-000701",
+                        "display_name": "Trần Văn Dự Án Khác",
+                        "date_of_birth": null,
+                        "gender": "MALE",
+                        "phone": "091***678",
+                        "phone_masked": true,
+                        "address": null,
+                        "national_id": "001234567890",
+                        "national_id_issued_at": null,
+                        "national_id_issued_place": null,
+                        "version": 2,
+                        "pii_redacted": true,
+                        "allowed_actions": {
+                          "can_intake_edit": false,
+                          "can_attach_project": true
+                        },
+                        "episode_count": 1,
+                        "active_episodes": [
+                          {
+                            "entry_id": "ent-other-1",
+                            "employee_code": "hrp-1226-000701",
+                            "project_id": "proj-other",
+                            "project_name": "Dự án Beta",
+                            "first_work_date": "2026-11-01",
+                            "employment_status": "ON"
+                          }
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/direct-entry/worker-profiles/\(inScopeWorkerId)" && method == "PATCH" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "worker_id": "\(inScopeWorkerId)",
+                      "version": 2,
+                      "changed_fields": ["phone"],
+                      "profile": {
+                        "worker_id": "\(inScopeWorkerId)",
+                        "worker_code": "NLD-2026-000702",
+                        "display_name": "Lê Thị Trong Phạm Vi",
+                        "phone": "0988777666",
+                        "version": 2,
+                        "pii_redacted": false,
+                        "allowed_actions": {
+                          "can_intake_edit": true,
+                          "can_attach_project": true
+                        }
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/direct-entry/worker-profiles/\(crossWorkerId)/projects" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "worker_id": "\(crossWorkerId)",
+                      "worker_code": "NLD-2026-000701",
+                      "entry_id": "ent-attached-701",
+                      "employee_code": "hrp-1226-000799",
+                      "submission_state": "SUBMITTED",
+                      "project_id": "proj-1",
+                      "first_work_date": "2026-12-21",
+                      "visible": true
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "phase4.cross.project.intake")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-qlda-cross",
+            username: "qlda.alpha",
+            fullName: "QLDA Alpha",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["managed", "recruited"]
+        )
+        vm.isAuthenticated = true
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Alpha")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: recruiterUuid, displayName: "NVTD Một", providerType: "hrp")],
+            catalogLaborTypes: [DirectEntryCatalogLaborType(laborTypeKey: "SEASONAL", displayName: "Thời vụ", sortOrder: 10)]
+        )
+
+        let crossDraft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            laborTypeKey: "SEASONAL",
+            ngayVaoLam: "21/12/2026",
+            nguoiTuyen: "NVTD Một",
+            nganhNghe: "Thời vụ"
+        )
+        let crossRowId = crossDraft.rowId
+
+        let inScopeDraft = NewWorkerEntryDraft(
+            hoTen: "Lê Thị Trong Phạm Vi",
+            soCccd: "001999888777",
+            sdt: "0912345678",
+            workerId: inScopeWorkerId,
+            workerCode: "NLD-2026-000702",
+            profileVersion: 1,
+            lookupStatus: .existing,
+            lookupProfile: WorkerProfileSummary(
+                workerId: inScopeWorkerId,
+                workerCode: "NLD-2026-000702",
+                displayName: "Lê Thị Trong Phạm Vi",
+                phone: "0912345678",
+                version: 1,
+                allowedActions: WorkerIdentityAllowedActions(canIntakeEdit: true, canAttachProject: true),
+                piiRedacted: false
+            )
+        )
+        let inScopeRowId = inScopeDraft.rowId
+        vm.newWorkerDraftRows = [crossDraft, inScopeDraft]
+
+        await vm.lookupDirectEntryDraftCccd(rowId: crossRowId, force: true)
+        let lookedUpCross = try XCTUnwrap(vm.newWorkerDraftRows.first(where: { $0.rowId == crossRowId }))
+        XCTAssertEqual(lookedUpCross.lookupStatus, .existing)
+        XCTAssertEqual(lookedUpCross.lookupProfile?.piiRedacted, true)
+        XCTAssertEqual(lookedUpCross.lookupProfile?.allowedActions.canIntakeEdit, false)
+        XCTAssertEqual(lookedUpCross.lookupProfile?.allowedActions.canAttachProject, true)
+
+        // openIntakeProfileEdit & patchIntakeWorkerProfile MUST block cross-project row without sending PATCH
+        MockURLProtocol.resetRecordedUrls()
+        vm.openIntakeProfileEdit(rowId: crossRowId)
+        XCTAssertNil(vm.intakeProfileEditRowId)
+
+        let blockedPatchOk = await vm.patchIntakeWorkerProfile(
+            rowId: crossRowId,
+            input: WorkerProfilePersonalEditInput(displayName: "Trần Văn Sửa Trái Phép", phone: "0988111222")
+        )
+        XCTAssertFalse(blockedPatchOk)
+        XCTAssertEqual(vm.intakeProfileEditError, expectedAccessDeniedMessage)
+        XCTAssertTrue(
+            MockURLProtocol.recordedRequests().filter { $0.method == "PATCH" }.isEmpty,
+            "Cross-project row with can_intake_edit == false MUST NEVER send PATCH /worker-profiles/{id}"
+        )
+
+        // Older server / multi-episode case (can_intake_edit == false, pii_redacted == false) is ALSO blocked
+        let nonRedactedLockedRow = NewWorkerEntryDraft(
+            hoTen: "Phạm Văn Đa Đợt",
+            soCccd: "001555666777",
+            workerId: crossWorkerId,
+            workerCode: "NLD-2026-000701",
+            profileVersion: 2,
+            lookupStatus: .existing,
+            lookupProfile: WorkerProfileSummary(
+                workerId: crossWorkerId,
+                workerCode: "NLD-2026-000701",
+                displayName: "Phạm Văn Đa Đợt",
+                version: 2,
+                allowedActions: WorkerIdentityAllowedActions(canIntakeEdit: false, canAttachProject: true),
+                piiRedacted: false
+            )
+        )
+        vm.newWorkerDraftRows.append(nonRedactedLockedRow)
+        vm.openIntakeProfileEdit(rowId: nonRedactedLockedRow.rowId)
+        XCTAssertNil(vm.intakeProfileEditRowId)
+        let lockedPatchOk = await vm.patchIntakeWorkerProfile(
+            rowId: nonRedactedLockedRow.rowId,
+            input: WorkerProfilePersonalEditInput(displayName: "Phạm Văn Đổi", phone: "0988333444")
+        )
+        XCTAssertFalse(lockedPatchOk)
+        XCTAssertTrue(MockURLProtocol.recordedRequests().filter { $0.method == "PATCH" }.isEmpty)
+
+        // In-scope row (can_intake_edit == true, pii_redacted == false) STILL opens & sends PATCH
+        vm.openIntakeProfileEdit(rowId: inScopeRowId)
+        XCTAssertEqual(vm.intakeProfileEditRowId, inScopeRowId)
+        let allowedPatchOk = await vm.patchIntakeWorkerProfile(
+            rowId: inScopeRowId,
+            input: WorkerProfilePersonalEditInput(displayName: "Lê Thị Trong Phạm Vi", phone: "0988777666")
+        )
+        XCTAssertTrue(allowedPatchOk)
+        XCTAssertEqual(MockURLProtocol.recordedRequests().filter { $0.method == "PATCH" }.count, 1)
+        vm.closeIntakeProfileEdit()
+
+        // Step 2 attach succeeds for cross-project redacted row with ZERO PATCH or Step 1 create requests
+        vm.newWorkerDraftRows = [lookedUpCross]
+        XCTAssertNil(lookedUpCross.validateIntakeError(isLegacyMode: false))
+        MockURLProtocol.resetRecordedUrls()
+        await vm.submitNewWorkerDraftBatch()
+        let postSubmitRequests = MockURLProtocol.recordedRequests()
+        XCTAssertTrue(postSubmitRequests.filter { $0.method == "PATCH" }.isEmpty)
+        XCTAssertTrue(postSubmitRequests.filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles") && $0.method == "POST" }.isEmpty)
+        XCTAssertEqual(
+            postSubmitRequests.filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles/\(crossWorkerId)/projects") && $0.method == "POST" }.count,
+            1
+        )
+    }
+
+    @MainActor
+    func testTemporaryLoanIntakeDisabledGuardsAndAssignmentKindInvalidMessage() async throws {
+        XCTAssertFalse(DirectEntryService.temporaryLoanIntakeEnabled)
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["ASSIGNMENT_KIND_INVALID"],
+            "Hình thức điều động không hợp lệ hoặc tính năng điều động tăng cường đang tạm ẩn."
+        )
+
+        let workerId = "11111111-1111-4111-8111-000000000801"
+        let recruiterUuid = "33333333-3333-4333-8333-000000000803"
+        let homeEntryId = "44444444-4444-4444-8444-000000000804"
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/worker-profiles/lookup" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "status": "EXISTING_PROFILE",
+                      "cccd_ref": "ref_loan_801",
+                      "national_id": "001234567890",
+                      "national_id_masked": "0012****7890",
+                      "profile": {
+                        "worker_id": "\(workerId)",
+                        "worker_code": "NLD-2026-000801",
+                        "display_name": "Nguyễn Văn Điều Động",
+                        "version": 1,
+                        "allowed_actions": {
+                          "can_intake_edit": true,
+                          "can_attach_project": true
+                        },
+                        "loan_home_candidates": [
+                          {
+                            "entry_id": "\(homeEntryId)",
+                            "employee_code": "hrp-1226-000801",
+                            "project_id": "proj-home",
+                            "project_name": "Dự án Gốc",
+                            "first_work_date": "2026-11-01"
+                          }
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/direct-entry/worker-profiles/\(workerId)/projects" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "worker_id": "\(workerId)",
+                      "worker_code": "NLD-2026-000801",
+                      "entry_id": "ent-std-801",
+                      "employee_code": "hrp-1226-000899",
+                      "submission_state": "SUBMITTED",
+                      "project_id": "proj-1",
+                      "first_work_date": "2026-12-21",
+                      "visible": true
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "phase4.temp.loan.disabled")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        let user = MiniBiUser(
+            id: "u-qlda-loan-disabled",
+            username: "qlda.loan",
+            fullName: "QLDA Loan",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["managed", "recruited"]
+        )
+
+        // 1. Persisted draft with TEMPORARY_LOAN restored on session establish MUST sanitize to STANDARD / nil
+        let persistedLoanDraft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "Nguyễn Văn Điều Động",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            laborTypeKey: "SEASONAL",
+            ngayVaoLam: "21/12/2026",
+            nguoiTuyen: "NVTD Một",
+            nganhNghe: "Thời vụ",
+            workerId: workerId,
+            workerCode: "NLD-2026-000801",
+            profileVersion: 1,
+            lookupStatus: .existing,
+            assignmentKind: "TEMPORARY_LOAN",
+            loanHomeEntryId: homeEntryId
+        )
+        DirectEntryDraftStore.save([persistedLoanDraft], forUserId: user.id, defaults: ctx.testDefaults)
+        vm.onAuthenticatedSessionEstablished(user: user)
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.assignmentKind, "STANDARD")
+        XCTAssertNil(vm.newWorkerDraftRows.first?.loanHomeEntryId)
+
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Alpha")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: recruiterUuid, displayName: "NVTD Một", providerType: "hrp")],
+            catalogLaborTypes: [DirectEntryCatalogLaborType(laborTypeKey: "SEASONAL", displayName: "Thời vụ", sortOrder: 10)]
+        )
+
+        // 2. Lookup EXISTING_PROFILE (even with loan_home_candidates) & updateNewWorkerDraftRow attempting TEMPORARY_LOAN stay STANDARD / nil
+        let rowId = try XCTUnwrap(vm.newWorkerDraftRows.first?.rowId)
+        await vm.lookupDirectEntryDraftCccd(rowId: rowId, force: true)
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.lookupStatus, .existing)
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.lookupProfile?.loanHomeCandidates.count, 1)
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.assignmentKind, "STANDARD")
+        XCTAssertNil(vm.newWorkerDraftRows.first?.loanHomeEntryId)
+
+        let candidate = WorkerLoanHomeCandidate(
+            entryId: homeEntryId,
+            employeeCode: "hrp-1226-000801",
+            projectId: "proj-home",
+            projectName: "Dự án Gốc",
+            firstWorkDate: "2026-11-01"
+        )
+        vm.updateNewWorkerDraftRow(rowId: rowId) { row in
+            row.applyTemporaryLoan(loanCandidates: [candidate])
+        }
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.assignmentKind, "STANDARD")
+        XCTAssertNil(vm.newWorkerDraftRows.first?.loanHomeEntryId)
+
+        // 3. Even a directly-assigned draft carrying TEMPORARY_LOAN submits Step 2 attach as STANDARD without loan_home_entry_id
+        vm.newWorkerDraftRows = [persistedLoanDraft]
+        MockURLProtocol.resetRecordedUrls()
+        await vm.submitNewWorkerDraftBatch()
+        let attachReq = try XCTUnwrap(
+            MockURLProtocol.recordedRequests().first(where: {
+                $0.url.hasSuffix("/api/direct-entry/worker-profiles/\(workerId)/projects") && $0.method == "POST"
+            })
+        )
+        let attachBody = try XCTUnwrap(Self.parseJsonDictionary(attachReq.bodyString))
+        XCTAssertEqual(attachBody["assignment_kind"] as? String, "STANDARD")
+        XCTAssertNil(attachBody["loan_home_entry_id"])
+
+        await vm.performLogout()
+    }
+
+    @MainActor
+    func testAttendanceOutboxSandboxUuidRotationAutoRecoversMisflaggedMissingPhotoAndPreservesRealFailures() async throws {
+        final class FixedClock: MonotonicClockProviding {
+            var monoMs: Int64 = 100_000
+            var wallMs: Int64 = 1_766_135_742_000 // 2026-12-19T16:15:42+07:00
+            func elapsedRealtimeMs() -> Int64 { monoMs }
+            func currentEpochMs() -> Int64 { wallMs }
+            func bootSessionId() -> String { "boot-sandbox-uuid-rotation" }
+        }
+
+        let clock = FixedClock()
+        let client = makeMockHttpClient()
+        let keychain = KeychainStore(serviceName: "com.aistudio.minibi.outbox.sandbox.\(UUID().uuidString)")
+        let anchorManager = AttendanceTimeAnchorManager(httpClient: client, keychain: keychain, clock: clock)
+        anchorManager.seedAnchorForTesting(
+            ServerTimeAnchor(
+                serverEpochMsAtSync: 1_766_135_700_000,
+                serverNowIso: "2026-12-19T16:15:00.000+07:00",
+                syncedElapsedRealtimeMs: 58_000,
+                syncedDeviceEpochMs: 1_766_135_700_000,
+                timeToken: "tok-hoang-van-quyet-1912",
+                expiresAtEpochMs: 1_766_135_700_000 + 3_600_000,
+                bootSessionId: "boot-sandbox-uuid-rotation"
+            )
+        )
+
+        let sandboxRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hrpbi_sandbox_uuid_test_\(UUID().uuidString)", isDirectory: true)
+        let containerV1 = sandboxRoot
+            .appendingPathComponent("Containers/Data/Application/11111111-AAAA-4111-8111-111111111111/Library/Application Support/HRPBI_Attendance", isDirectory: true)
+        let containerV2 = sandboxRoot
+            .appendingPathComponent("Containers/Data/Application/22222222-BBBB-4222-8222-222222222222/Library/Application Support/HRPBI_Attendance", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: sandboxRoot) }
+
+        var checkInShouldSucceed = false
+        var uploadedMultipartTexts: [String] = []
+        var uploadedBodyByteCounts: [Int] = []
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/attendance/check-in" {
+                let bodyBytes = req.httpBody ?? Data()
+                uploadedBodyByteCounts.append(bodyBytes.count)
+                uploadedMultipartTexts.append(String(decoding: bodyBytes, as: UTF8.self))
+                if checkInShouldSucceed {
+                    return Self.makeJsonResponse(
+                        req,
+                        statusCode: 200,
+                        json: """
+                        {
+                          "ok": true,
+                          "checkin": {
+                            "checkin_id": "9901912",
+                            "server_received_at": "2026-12-21T09:35:00.000Z",
+                            "employee_display_name": "Hoàng Văn Quyết"
+                          }
+                        }
+                        """
+                    )
+                } else {
+                    return Self.makeJsonResponse(req, statusCode: 504, json: #"{"ok":false,"code":"GATEWAY_TIMEOUT"}"#)
+                }
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[],"data":{}}"#)
+        }
+
+        // 1. Offline check-in in containerV1 (16:15:42 - 19/12/2026) -> stores absolute path inside containerV1
+        let serviceV1 = AttendanceOutboxService(
+            httpClient: client,
+            timeAnchorManager: anchorManager,
+            customStorageDirectory: containerV1
+        )
+        let testPhoto = try makeSolidTestJpeg(color: .systemBlue, size: CGSize(width: 320, height: 320))
+        let submitRes = await serviceV1.submitCheckIn(
+            userKey: "quyet.hv",
+            lat: 21.0285,
+            lng: 105.8542,
+            accuracyM: 12.5,
+            locationCapturedAt: nil,
+            photoData: testPhoto,
+            note: "Ca chiều 19/12"
+        )
+        let originalItem = submitRes.item
+        let originalCapturedAt = originalItem.clientCapturedAt
+        let originalSha256 = originalItem.photoSha256
+        let oldV1PhotoPath = try XCTUnwrap(originalItem.photoLocalPath)
+        XCTAssertTrue(oldV1PhotoPath.contains("11111111-AAAA-4111-8111-111111111111"))
+        XCTAssertEqual(originalItem.status, AttendanceContract.statusFailedRetryable)
+
+        // Simulate older build having misflagged this record as FAILED_PERMANENT with nil lastErrorCode and missing-photo message,
+        // plus two control records:
+        // (a) truly missing photo file (deleted from disk) -> MUST remain FAILED_PERMANENT
+        // (b) server-rejected 422 ATTENDANCE_SYNC_WINDOW_EXPIRED (whose local photo still exists) -> MUST remain FAILED_PERMANENT
+        var misflaggedItem = originalItem
+        misflaggedItem.status = AttendanceContract.statusFailedPermanent
+        misflaggedItem.lastErrorCode = nil
+        misflaggedItem.lastErrorMessage = "Không tìm thấy tệp ảnh gốc để tải lên. Vui lòng chụp lại."
+
+        let trulyMissingItem = AttendanceOutboxItem(
+            localId: "truly-missing-photo-001",
+            userKey: "quyet.hv",
+            idempotencyKey: "truly-missing-photo-001",
+            clientCapturedAt: "2026-12-18T08:00:00.000+07:00",
+            timeSource: AttendanceTimeContract.sourceServerAnchored,
+            lat: 21.0285,
+            lng: 105.8542,
+            accuracyM: 15.0,
+            photoLocalPath: containerV1.appendingPathComponent("photos/truly-missing-photo-001.jpg").path,
+            photoSha256: "missing-sha",
+            photoSizeBytes: 1024,
+            status: AttendanceContract.statusFailedPermanent,
+            attemptCount: 1,
+            lastErrorCode: nil,
+            lastErrorMessage: "Không tìm thấy tệp ảnh gốc để tải lên. Vui lòng chụp lại.",
+            createdAtEpochMs: 1_766_019_600_000
+        )
+
+        let serverRejectedLocalId = "server-rejected-422-001"
+        let serverRejectedV1PhotoUrl = containerV1.appendingPathComponent("photos/\(serverRejectedLocalId).jpg")
+        try testPhoto.write(to: serverRejectedV1PhotoUrl, options: .atomic)
+        let serverRejectedItem = AttendanceOutboxItem(
+            localId: serverRejectedLocalId,
+            userKey: "quyet.hv",
+            idempotencyKey: serverRejectedLocalId,
+            clientCapturedAt: "2026-12-10T08:00:00.000+07:00",
+            timeSource: AttendanceTimeContract.sourceServerAnchored,
+            lat: 21.0285,
+            lng: 105.8542,
+            accuracyM: 15.0,
+            photoLocalPath: serverRejectedV1PhotoUrl.path,
+            photoSha256: originalSha256,
+            photoSizeBytes: Int64(testPhoto.count),
+            status: AttendanceContract.statusFailedPermanent,
+            attemptCount: 2,
+            lastErrorCode: "ATTENDANCE_SYNC_WINDOW_EXPIRED",
+            lastErrorMessage: "Quá thời hạn gửi bù chấm công cho phép.",
+            createdAtEpochMs: 1_765_328_400_000
+        )
+
+        let v1JsonUrl = containerV1.appendingPathComponent("attendance_outbox_v1.json")
+        try JSONEncoder().encode([misflaggedItem, trulyMissingItem, serverRejectedItem]).write(to: v1JsonUrl, options: .atomic)
+
+        // 2. Simulate iOS Sandbox UUID rotation on TestFlight update: move entire directory containerV1 -> containerV2 and delete containerV1
+        try FileManager.default.createDirectory(at: containerV2.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: containerV1, to: containerV2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldV1PhotoPath), "Old containerV1 path must no longer exist")
+
+        // 3. Initialize AttendanceOutboxService on containerV2 -> auto-heals photoLocalPath & unlocks misflagged record ONLY
+        let serviceV2 = AttendanceOutboxService(
+            httpClient: client,
+            timeAnchorManager: anchorManager,
+            customStorageDirectory: containerV2
+        )
+        let itemsAfterInit = serviceV2.listItemsForUser(userKey: "quyet.hv")
+        let recovered = try XCTUnwrap(itemsAfterInit.first(where: { $0.localId == originalItem.localId }))
+        XCTAssertEqual(recovered.status, AttendanceContract.statusFailedRetryable)
+        XCTAssertNil(recovered.lastErrorCode)
+        XCTAssertNil(recovered.lastErrorMessage)
+        let expectedV2PhotoPath = containerV2.appendingPathComponent("photos/\(originalItem.localId).jpg").path
+        XCTAssertEqual(recovered.photoLocalPath, expectedV2PhotoPath)
+        XCTAssertNotNil(serviceV2.loadLocalPhotoData(for: recovered))
+
+        // Control (a): truly missing photo MUST stay FAILED_PERMANENT, and direct processing sets lastErrorCode = MISSING_LOCAL_PHOTO
+        let stillMissing = try XCTUnwrap(itemsAfterInit.first(where: { $0.localId == trulyMissingItem.localId }))
+        XCTAssertEqual(stillMissing.status, AttendanceContract.statusFailedPermanent)
+        let missingProcessRes = await serviceV2.processSingleOutboxItem(localId: trulyMissingItem.localId)
+        if case .failure(_, _, let errCode, _) = missingProcessRes {
+            XCTAssertEqual(errCode, AttendanceOutboxService.missingLocalPhotoErrorCode)
+        } else {
+            XCTFail("Expected MISSING_LOCAL_PHOTO failure when photo is genuinely absent")
+        }
+        let updatedMissing = try XCTUnwrap(serviceV2.listItemsForUser(userKey: "quyet.hv").first(where: { $0.localId == trulyMissingItem.localId }))
+        XCTAssertEqual(updatedMissing.status, AttendanceContract.statusFailedPermanent)
+        XCTAssertEqual(updatedMissing.lastErrorCode, AttendanceOutboxService.missingLocalPhotoErrorCode)
+        XCTAssertEqual(updatedMissing.lastErrorMessage, AttendanceOutboxService.missingLocalPhotoErrorMessage)
+
+        // Control (b): server-rejected 422 item heals its photo path for viewing, but MUST stay FAILED_PERMANENT
+        let stillRejected422 = try XCTUnwrap(itemsAfterInit.first(where: { $0.localId == serverRejectedLocalId }))
+        XCTAssertEqual(stillRejected422.status, AttendanceContract.statusFailedPermanent)
+        XCTAssertEqual(stillRejected422.lastErrorCode, "ATTENDANCE_SYNC_WINDOW_EXPIRED")
+        XCTAssertEqual(
+            stillRejected422.photoLocalPath,
+            containerV2.appendingPathComponent("photos/\(serverRejectedLocalId).jpg").path
+        )
+
+        // Removing a rejected item after container rotation deletes the rebased photo file leaving 0 orphans
+        serviceV2.removeRejectedItem(localId: serverRejectedLocalId)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: containerV2.appendingPathComponent("photos/\(serverRejectedLocalId).jpg").path)
+        )
+
+        // 4. Flush via flushRetryableOutboxWithSummary -> uploads 200 OK SYNCED preserving original client_captured_at & photo_sha256
+        checkInShouldSucceed = true
+        uploadedMultipartTexts.removeAll()
+        uploadedBodyByteCounts.removeAll()
+
+        let flushSummary = await serviceV2.flushRetryableOutboxWithSummary(userKey: "quyet.hv")
+        XCTAssertEqual(flushSummary.processedCount, 1)
+        XCTAssertEqual(flushSummary.syncedCount, 1)
+        XCTAssertEqual(flushSummary.remainingRetryableCount, 0)
+
+        let syncedItems = serviceV2.listItemsForUser(userKey: "quyet.hv")
+        let syncedRecord = try XCTUnwrap(syncedItems.first(where: { $0.localId == originalItem.localId }))
+        XCTAssertEqual(syncedRecord.status, AttendanceContract.statusSynced)
+        XCTAssertEqual(syncedRecord.serverCheckinId, "9901912")
+        XCTAssertEqual(uploadedMultipartTexts.count, 1)
+        XCTAssertGreaterThan(uploadedBodyByteCounts.first ?? 0, 500)
+        let multipartPayload = try XCTUnwrap(uploadedMultipartTexts.first)
+        XCTAssertTrue(multipartPayload.contains("\"client_captured_at\":\"\(originalCapturedAt)\""))
+        XCTAssertTrue(multipartPayload.contains("\"photo_sha256\":\"\(originalSha256)\""))
     }
 }
