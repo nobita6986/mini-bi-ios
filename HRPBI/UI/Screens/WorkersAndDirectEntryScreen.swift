@@ -614,7 +614,8 @@ struct NewWorkerDraftRowCard: View {
                 )
 
                 // PR #101 Temporary Loan ("Tăng cường tạm thời") choice when worker has eligible home candidates
-                if !isLegacyMode,
+                if DirectEntryService.temporaryLoanIntakeEnabled,
+                   !isLegacyMode,
                    draft.lookupStatus == .existing,
                    let loanCandidates = draft.lookupProfile?.loanHomeCandidates,
                    !loanCandidates.isEmpty {
@@ -1546,8 +1547,8 @@ struct NewWorkerDraftRowCard: View {
             let displayName = profile?.displayName ?? draft.hoTen
             let displayCccd = profile?.nationalId ?? profile?.nationalIdMasked ?? draft.soCccd
             let displayDob = HrpDateFormatting.isoToDisplay(isPiiRedacted ? profile?.dateOfBirth : (profile?.dateOfBirth ?? draft.ngaySinh))
-            let displayGender = MiniBiViewModel.workerIdentityGenderToUi(profile?.gender ?? draft.gioiTinh)
-            let rawPhone = profile?.phone ?? (draft.phoneMasked ? draft.maskedPhoneDisplay : draft.sdt)
+            let displayGender = MiniBiViewModel.workerIdentityGenderToUi(isPiiRedacted ? profile?.gender : (profile?.gender ?? draft.gioiTinh))
+            let rawPhone = profile?.phone ?? (draft.phoneMasked ? draft.maskedPhoneDisplay : (isPiiRedacted ? nil : draft.sdt))
             let isPhoneMasked = HrpMaskedPhone.isMasked(
                 rawPhone,
                 phoneMaskedFlag: (profile?.phoneMasked == true) || draft.phoneMasked

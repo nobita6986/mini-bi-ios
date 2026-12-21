@@ -20429,4 +20429,157 @@ final class HRPBTests: XCTestCase {
             1
         )
     }
+
+    @MainActor
+    func testTemporaryLoanIntakeDisabledGuardsAndAssignmentKindInvalidMessage() async throws {
+        XCTAssertFalse(DirectEntryService.temporaryLoanIntakeEnabled)
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["ASSIGNMENT_KIND_INVALID"],
+            "Hình thức điều động không hợp lệ hoặc tính năng điều động tăng cường đang tạm ẩn."
+        )
+
+        let workerId = "11111111-1111-4111-8111-000000000801"
+        let recruiterUuid = "33333333-3333-4333-8333-000000000803"
+        let homeEntryId = "44444444-4444-4444-8444-000000000804"
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/worker-profiles/lookup" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "status": "EXISTING_PROFILE",
+                      "cccd_ref": "ref_loan_801",
+                      "national_id": "001234567890",
+                      "national_id_masked": "0012****7890",
+                      "profile": {
+                        "worker_id": "\(workerId)",
+                        "worker_code": "NLD-2026-000801",
+                        "display_name": "Nguyễn Văn Điều Động",
+                        "version": 1,
+                        "allowed_actions": {
+                          "can_intake_edit": true,
+                          "can_attach_project": true
+                        },
+                        "loan_home_candidates": [
+                          {
+                            "entry_id": "\(homeEntryId)",
+                            "employee_code": "hrp-1226-000801",
+                            "project_id": "proj-home",
+                            "project_name": "Dự án Gốc",
+                            "first_work_date": "2026-11-01"
+                          }
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/direct-entry/worker-profiles/\(workerId)/projects" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "worker_id": "\(workerId)",
+                      "worker_code": "NLD-2026-000801",
+                      "entry_id": "ent-std-801",
+                      "employee_code": "hrp-1226-000899",
+                      "submission_state": "SUBMITTED",
+                      "project_id": "proj-1",
+                      "first_work_date": "2026-12-21",
+                      "visible": true
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "phase4.temp.loan.disabled")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        let user = MiniBiUser(
+            id: "u-qlda-loan-disabled",
+            username: "qlda.loan",
+            fullName: "QLDA Loan",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["managed", "recruited"]
+        )
+
+        // 1. Persisted draft with TEMPORARY_LOAN restored on session establish MUST sanitize to STANDARD / nil
+        let persistedLoanDraft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            hoTen: "Nguyễn Văn Điều Động",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            laborTypeKey: "SEASONAL",
+            ngayVaoLam: "21/12/2026",
+            nguoiTuyen: "NVTD Một",
+            nganhNghe: "Thời vụ",
+            workerId: workerId,
+            workerCode: "NLD-2026-000801",
+            profileVersion: 1,
+            lookupStatus: .existing,
+            assignmentKind: "TEMPORARY_LOAN",
+            loanHomeEntryId: homeEntryId
+        )
+        DirectEntryDraftStore.save([persistedLoanDraft], forUserId: user.id, defaults: ctx.testDefaults)
+        vm.onAuthenticatedSessionEstablished(user: user)
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.assignmentKind, "STANDARD")
+        XCTAssertNil(vm.newWorkerDraftRows.first?.loanHomeEntryId)
+
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Alpha")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: recruiterUuid, displayName: "NVTD Một", providerType: "hrp")],
+            catalogLaborTypes: [DirectEntryCatalogLaborType(laborTypeKey: "SEASONAL", displayName: "Thời vụ", sortOrder: 10)]
+        )
+
+        // 2. Lookup EXISTING_PROFILE (even with loan_home_candidates) & updateNewWorkerDraftRow attempting TEMPORARY_LOAN stay STANDARD / nil
+        let rowId = try XCTUnwrap(vm.newWorkerDraftRows.first?.rowId)
+        await vm.lookupDirectEntryDraftCccd(rowId: rowId, force: true)
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.lookupStatus, .existing)
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.lookupProfile?.loanHomeCandidates.count, 1)
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.assignmentKind, "STANDARD")
+        XCTAssertNil(vm.newWorkerDraftRows.first?.loanHomeEntryId)
+
+        let candidate = WorkerLoanHomeCandidate(
+            entryId: homeEntryId,
+            employeeCode: "hrp-1226-000801",
+            projectId: "proj-home",
+            projectName: "Dự án Gốc",
+            firstWorkDate: "2026-11-01"
+        )
+        vm.updateNewWorkerDraftRow(rowId: rowId) { row in
+            row.applyTemporaryLoan(loanCandidates: [candidate])
+        }
+        XCTAssertEqual(vm.newWorkerDraftRows.first?.assignmentKind, "STANDARD")
+        XCTAssertNil(vm.newWorkerDraftRows.first?.loanHomeEntryId)
+
+        // 3. Even a directly-assigned draft carrying TEMPORARY_LOAN submits Step 2 attach as STANDARD without loan_home_entry_id
+        vm.newWorkerDraftRows = [persistedLoanDraft]
+        MockURLProtocol.resetRecordedUrls()
+        await vm.submitNewWorkerDraftBatch()
+        let attachReq = try XCTUnwrap(
+            MockURLProtocol.recordedRequests().first(where: {
+                $0.url.hasSuffix("/api/direct-entry/worker-profiles/\(workerId)/projects") && $0.method == "POST"
+            })
+        )
+        let attachBody = try XCTUnwrap(Self.parseJsonDictionary(attachReq.bodyString))
+        XCTAssertEqual(attachBody["assignment_kind"] as? String, "STANDARD")
+        XCTAssertNil(attachBody["loan_home_entry_id"])
+
+        await vm.performLogout()
+    }
 }

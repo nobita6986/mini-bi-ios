@@ -479,6 +479,8 @@ public struct TemporaryLoanDecisionResult: Equatable, Sendable {
 
 public final class DirectEntryService: @unchecked Sendable {
     public static let shared = DirectEntryService()
+    /// Synced with BI PR #134 `DIRECT_ENTRY_TEMPORARY_LOAN_ENABLED` (default `false`): hides Temporary Loan selection during new intake while keeping historical badges & `TemporaryLoanDecisionSheet` intact.
+    public static let temporaryLoanIntakeEnabled: Bool = false
 
     private let httpClient: BackendHttpClient
     private let capabilityCache: WorkerIdentityCapabilityCache
@@ -3321,7 +3323,7 @@ public final class DirectEntryService: @unchecked Sendable {
         if let kind = normalizedAssignmentKind, kind != "STANDARD" && kind != "TEMPORARY_LOAN" {
             return .failure(
                 message: BackendHttpClient.codeMessagesVi["ASSIGNMENT_KIND_INVALID"]
-                    ?? "Loại điều động hồ sơ không hợp lệ.",
+                    ?? "Hình thức điều động không hợp lệ hoặc tính năng điều động tăng cường đang tạm ẩn.",
                 httpStatus: 400,
                 errorCode: "ASSIGNMENT_KIND_INVALID"
             )

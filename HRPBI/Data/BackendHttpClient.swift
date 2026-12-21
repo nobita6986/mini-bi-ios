@@ -271,7 +271,7 @@ public final class BackendHttpClient: @unchecked Sendable {
         "INVALID_QUERY": "Tham số lọc hoặc tìm kiếm không hợp lệ. Vui lòng kiểm tra lại.",
         // Masked Phone & Temporary Loan PR #101
         "WORKER_PHONE_INVALID": "Số điện thoại người lao động chưa hợp lệ. Vui lòng nhập đúng SĐT Việt Nam hoặc để trống để giữ nguyên.",
-        "ASSIGNMENT_KIND_INVALID": "Loại điều động hồ sơ không hợp lệ.",
+        "ASSIGNMENT_KIND_INVALID": "Hình thức điều động không hợp lệ hoặc tính năng điều động tăng cường đang tạm ẩn.",
         "LOAN_HOME_ENTRY_INVALID": "Hồ sơ dự án gốc dùng để mượn tạm không hợp lệ.",
         "LOAN_INTERNAL_HRP_ONLY": "Mượn tạm chỉ áp dụng cho người lao động nội bộ HRP.",
         "LOAN_REQUIRES_ACTIVE_STATUS": "Chỉ có thể tạo đợt mượn tạm khi người lao động đang ở trạng thái Đang làm.",
