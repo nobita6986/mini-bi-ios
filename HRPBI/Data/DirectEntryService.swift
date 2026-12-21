@@ -3878,7 +3878,8 @@ public final class DirectEntryService: @unchecked Sendable {
             allowedActions: allowedActions,
             episodeCount: obj.optInt("episode_count", defaultValue: activeEpisodes.count),
             activeEpisodes: activeEpisodes,
-            loanHomeCandidates: loanHomeCandidates
+            loanHomeCandidates: loanHomeCandidates,
+            piiRedacted: obj.optBool("pii_redacted", "piiRedacted", defaultValue: false)
         )
     }
 
@@ -3965,7 +3966,8 @@ public final class DirectEntryService: @unchecked Sendable {
             episodeCount: obj.optInt("episode_count", defaultValue: episodes.count),
             episodes: episodes,
             revisions: revisions,
-            loanHomeCandidates: loanHomeCandidates
+            loanHomeCandidates: loanHomeCandidates,
+            piiRedacted: obj.optBool("pii_redacted", "piiRedacted", defaultValue: false)
         )
     }
 

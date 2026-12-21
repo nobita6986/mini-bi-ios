@@ -4028,6 +4028,10 @@ public final class MiniBiViewModel: ObservableObject {
                 if updated.attachIdempotencyKey == nil {
                     updated.attachIdempotencyKey = UUID().uuidString.lowercased()
                 }
+                if intakeProfileEditRowId == rowId,
+                   (lookupResult.profile?.allowedActions.canIntakeEdit == false || lookupResult.profile?.piiRedacted == true) {
+                    closeIntakeProfileEdit()
+                }
             case .notFound:
                 updated.lookupStatus = .notFound
                 updated.lookupProfile = nil
@@ -4079,6 +4083,11 @@ public final class MiniBiViewModel: ObservableObject {
     }
 
     public func openIntakeProfileEdit(rowId: String) {
+        guard let row = newWorkerDraftRows.first(where: { $0.rowId == rowId }),
+              row.lookupProfile?.allowedActions.canIntakeEdit != false,
+              row.lookupProfile?.piiRedacted != true else {
+            return
+        }
         intakeProfileEditRowId = rowId
         intakeProfileEditError = nil
         intakeProfileEditConflictBanner = nil
@@ -4156,6 +4165,12 @@ public final class MiniBiViewModel: ObservableObject {
         guard !intakeProfileEditSaving else { return false }
         guard let idx = newWorkerDraftRows.firstIndex(where: { $0.rowId == rowId }) else { return false }
         let row = newWorkerDraftRows[idx]
+        guard row.lookupProfile?.allowedActions.canIntakeEdit != false,
+              row.lookupProfile?.piiRedacted != true else {
+            intakeProfileEditError = BackendHttpClient.codeMessagesVi["WORKER_PROFILE_ACCESS_DENIED"]
+                ?? "Hồ sơ gốc này thuộc dự án khác nên bạn chưa thể xem chi tiết hoặc chỉnh sửa thông tin cá nhân tại bước này. Hãy gắn người lao động vào dự án trước rồi cập nhật sau nếu cần."
+            return false
+        }
         guard let workerId = row.workerId?.trimmingCharacters(in: .whitespacesAndNewlines), !workerId.isEmpty else {
             intakeProfileEditError = "Không tìm thấy mã hồ sơ gốc để cập nhật."
             return false
@@ -4318,7 +4333,8 @@ public final class MiniBiViewModel: ObservableObject {
                         allowedActions: refreshed.allowedActions,
                         episodeCount: refreshed.episodeCount,
                         activeEpisodes: refreshed.episodes,
-                        loanHomeCandidates: refreshed.loanHomeCandidates
+                        loanHomeCandidates: refreshed.loanHomeCandidates,
+                        piiRedacted: refreshed.piiRedacted
                     )
                     updated.patchIdempotencyKey = nil
                     newWorkerDraftRows[curIdx] = updated

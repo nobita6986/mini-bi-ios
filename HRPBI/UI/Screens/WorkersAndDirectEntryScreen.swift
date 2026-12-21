@@ -1541,10 +1541,11 @@ struct NewWorkerDraftRowCard: View {
 
         case .existing:
             let profile = draft.lookupProfile
+            let isPiiRedacted = profile?.piiRedacted == true
             let displayCode = profile?.workerCode ?? draft.workerCode ?? ""
             let displayName = profile?.displayName ?? draft.hoTen
             let displayCccd = profile?.nationalId ?? profile?.nationalIdMasked ?? draft.soCccd
-            let displayDob = HrpDateFormatting.isoToDisplay(profile?.dateOfBirth ?? draft.ngaySinh)
+            let displayDob = HrpDateFormatting.isoToDisplay(isPiiRedacted ? profile?.dateOfBirth : (profile?.dateOfBirth ?? draft.ngaySinh))
             let displayGender = MiniBiViewModel.workerIdentityGenderToUi(profile?.gender ?? draft.gioiTinh)
             let rawPhone = profile?.phone ?? (draft.phoneMasked ? draft.maskedPhoneDisplay : draft.sdt)
             let isPhoneMasked = HrpMaskedPhone.isMasked(
@@ -1555,9 +1556,9 @@ struct NewWorkerDraftRowCard: View {
             let displayPhone = trimmedRawPhone.isEmpty
                 ? ""
                 : HrpMaskedPhone.readOnlyDisplay(trimmedRawPhone, phoneMaskedFlag: isPhoneMasked)
-            let displayAddress = profile?.address ?? draft.queQuan
-            let displayIssued = HrpDateFormatting.isoToDisplay(profile?.nationalIdIssuedAt ?? draft.ngayCap)
-            let displayPlace = profile?.nationalIdIssuedPlace ?? draft.noiCapCccd
+            let displayAddress = isPiiRedacted ? (profile?.address ?? "") : (profile?.address ?? draft.queQuan)
+            let displayIssued = HrpDateFormatting.isoToDisplay(isPiiRedacted ? profile?.nationalIdIssuedAt : (profile?.nationalIdIssuedAt ?? draft.ngayCap))
+            let displayPlace = isPiiRedacted ? (profile?.nationalIdIssuedPlace ?? "") : (profile?.nationalIdIssuedPlace ?? draft.noiCapCccd)
             let activeEpisodes = profile?.activeEpisodes ?? []
 
             VStack(alignment: .leading, spacing: 8) {
@@ -1629,7 +1630,28 @@ struct NewWorkerDraftRowCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
 
-                if profile?.allowedActions.canIntakeEdit != false {
+                if isPiiRedacted || profile?.allowedActions.canIntakeEdit == false {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.caption2)
+                            .foregroundColor(SemanticColors.warningText)
+                        Text("Hồ sơ đã có tại dự án khác — thông tin cá nhân đang ẩn để bảo mật và được giữ nguyên từ hồ sơ gốc. Hãy tiếp tục gắn vào dự án trước, sau đó có thể xem đầy đủ và cập nhật trong chi tiết NLĐ.")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(SemanticColors.warningText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(SemanticColors.warningBg)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(SemanticColors.warningBorder, lineWidth: 0.8)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .accessibilityIdentifier("intake_cross_project_redacted_notice_\(draft.rowId)")
+                }
+
+                if profile?.allowedActions.canIntakeEdit != false && !isPiiRedacted {
                     Button {
                         HapticsManager.selection()
                         KeyboardDismissal.dismiss()

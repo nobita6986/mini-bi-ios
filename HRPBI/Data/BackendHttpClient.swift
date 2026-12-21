@@ -232,7 +232,7 @@ public final class BackendHttpClient: @unchecked Sendable {
         "WORKER_NATIONAL_ID_INVALID": "Số CCCD không hợp lệ (phải gồm đúng 12 chữ số hợp lệ).",
         "BORROWED_HOLDER_NAME_REQUIRED": "Vui lòng nhập họ tên người cho mượn CCCD.",
         "BORROWED_HOLDER_CCCD_INVALID": "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu).",
-        "WORKER_PROFILE_ACCESS_DENIED": "Bạn không có quyền truy cập hồ sơ gốc người lao động này.",
+        "WORKER_PROFILE_ACCESS_DENIED": "Hồ sơ gốc này thuộc dự án khác nên bạn chưa thể xem chi tiết hoặc chỉnh sửa thông tin cá nhân tại bước này. Hãy gắn người lao động vào dự án trước rồi cập nhật sau nếu cần.",
         "WORKER_IDENTITY_ACCESS_DENIED": "Tài khoản không có quyền tra cứu định danh người lao động.",
         "WORKER_IDENTITY_INTAKE_DENIED": "Tài khoản không có quyền tạo hoặc cập nhật hồ sơ gốc trong luồng cấp mới.",
         "WORKER_IDENTITY_REVIEW_REQUIRED": "Hồ sơ CCCD này đang cần rà soát/đối soát trước khi tiếp tục.",

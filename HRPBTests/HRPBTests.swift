@@ -12371,7 +12371,8 @@ final class HRPBTests: XCTestCase {
                 workerCode: "NLD-2026-000101",
                 displayName: "Nguyễn Văn Khác",
                 phone: "0912345678",
-                version: 2
+                version: 2,
+                allowedActions: WorkerIdentityAllowedActions(canIntakeEdit: true, canAttachProject: true)
             )
         )
         let editRowId = editRow.rowId
@@ -20133,5 +20134,299 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(renamePatch["is_borrowed_id"] as? Bool, true)
         XCTAssertEqual(renamePatch["borrowed_holder_full_name"] as? String, "Nguyễn Văn A2")
         XCTAssertNil(renamePatch["borrowed_holder_cccd"])
+    }
+
+    @MainActor
+    func testCrossProjectWorkerIntakePiiRedactedAndEditBlocked() async throws {
+        let expectedAccessDeniedMessage = "Hồ sơ gốc này thuộc dự án khác nên bạn chưa thể xem chi tiết hoặc chỉnh sửa thông tin cá nhân tại bước này. Hãy gắn người lao động vào dự án trước rồi cập nhật sau nếu cần."
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["WORKER_PROFILE_ACCESS_DENIED"],
+            expectedAccessDeniedMessage
+        )
+
+        // 1. Codable (JSONDecoder / JSONEncoder) & DirectEntryService dictionary parsers for pii_redacted = true / false / omitted
+        let codableTrueJson = #"{"workerId":"w-1","workerCode":"NLD-01","displayName":"Nguyễn Văn A","pii_redacted":true}"#
+        let codableFalseJson = #"{"workerId":"w-2","workerCode":"NLD-02","displayName":"Nguyễn Văn B","pii_redacted":false}"#
+        let codableOmittedJson = #"{"workerId":"w-3","workerCode":"NLD-03","displayName":"Nguyễn Văn C"}"#
+
+        let decodedTrue = try JSONDecoder().decode(WorkerProfileSummary.self, from: Data(codableTrueJson.utf8))
+        let decodedFalse = try JSONDecoder().decode(WorkerProfileSummary.self, from: Data(codableFalseJson.utf8))
+        let decodedOmitted = try JSONDecoder().decode(WorkerProfileSummary.self, from: Data(codableOmittedJson.utf8))
+        XCTAssertTrue(decodedTrue.piiRedacted)
+        XCTAssertFalse(decodedFalse.piiRedacted)
+        XCTAssertFalse(decodedOmitted.piiRedacted)
+
+        let reencodedData = try JSONEncoder().encode(decodedTrue)
+        let reencodedJson = try XCTUnwrap(String(data: reencodedData, encoding: .utf8))
+        XCTAssertTrue(reencodedJson.contains("\"pii_redacted\":true"))
+        let roundTripped = try JSONDecoder().decode(WorkerProfileSummary.self, from: reencodedData)
+        XCTAssertEqual(roundTripped, decodedTrue)
+        XCTAssertTrue(roundTripped.piiRedacted)
+
+        let parsedSummaryTrue = DirectEntryService.parseWorkerProfileSummary([
+            "worker_id": "w-1",
+            "display_name": "Nguyễn Văn A",
+            "pii_redacted": true,
+            "allowed_actions": ["can_intake_edit": false, "can_attach_project": true]
+        ])
+        let parsedSummaryFalse = DirectEntryService.parseWorkerProfileSummary([
+            "worker_id": "w-2",
+            "display_name": "Nguyễn Văn B",
+            "pii_redacted": false,
+            "allowed_actions": ["can_intake_edit": true, "can_attach_project": true]
+        ])
+        let parsedSummaryOmitted = DirectEntryService.parseWorkerProfileSummary([
+            "worker_id": "w-3",
+            "display_name": "Nguyễn Văn C"
+        ])
+        XCTAssertTrue(parsedSummaryTrue.piiRedacted)
+        XCTAssertFalse(parsedSummaryTrue.allowedActions.canIntakeEdit)
+        XCTAssertTrue(parsedSummaryTrue.allowedActions.canAttachProject)
+        XCTAssertFalse(parsedSummaryFalse.piiRedacted)
+        XCTAssertTrue(parsedSummaryFalse.allowedActions.canIntakeEdit)
+        XCTAssertFalse(parsedSummaryOmitted.piiRedacted)
+
+        let parsedDetailTrue = DirectEntryService.parseWorkerProfileDetail([
+            "profile": ["worker_id": "w-1", "pii_redacted": true]
+        ])
+        let parsedDetailFalse = DirectEntryService.parseWorkerProfileDetail([
+            "profile": ["worker_id": "w-2", "pii_redacted": false]
+        ])
+        let parsedDetailOmitted = DirectEntryService.parseWorkerProfileDetail([
+            "profile": ["worker_id": "w-3"]
+        ])
+        XCTAssertTrue(parsedDetailTrue.piiRedacted)
+        XCTAssertFalse(parsedDetailFalse.piiRedacted)
+        XCTAssertFalse(parsedDetailOmitted.piiRedacted)
+
+        // 2. ViewModel guards: cross-project lookup (can_intake_edit = false, pii_redacted = true) blocks edit & PATCH, while allowing can_intake_edit = true
+        let crossWorkerId = "11111111-1111-4111-8111-000000000701"
+        let inScopeWorkerId = "22222222-2222-4222-8222-000000000702"
+        let recruiterUuid = "33333333-3333-4333-8333-000000000703"
+
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/worker-profiles/lookup" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "status": "EXISTING_PROFILE",
+                      "cccd_ref": "ref_cross_701",
+                      "national_id": "001234567890",
+                      "national_id_masked": "0012****7890",
+                      "profile": {
+                        "worker_id": "\(crossWorkerId)",
+                        "worker_code": "NLD-2026-000701",
+                        "display_name": "Trần Văn Dự Án Khác",
+                        "date_of_birth": null,
+                        "gender": "MALE",
+                        "phone": "091***678",
+                        "phone_masked": true,
+                        "address": null,
+                        "national_id": "001234567890",
+                        "national_id_issued_at": null,
+                        "national_id_issued_place": null,
+                        "version": 2,
+                        "pii_redacted": true,
+                        "allowed_actions": {
+                          "can_intake_edit": false,
+                          "can_attach_project": true
+                        },
+                        "episode_count": 1,
+                        "active_episodes": [
+                          {
+                            "entry_id": "ent-other-1",
+                            "employee_code": "hrp-1226-000701",
+                            "project_id": "proj-other",
+                            "project_name": "Dự án Beta",
+                            "first_work_date": "2026-11-01",
+                            "employment_status": "ON"
+                          }
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/direct-entry/worker-profiles/\(inScopeWorkerId)" && method == "PATCH" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "worker_id": "\(inScopeWorkerId)",
+                      "version": 2,
+                      "changed_fields": ["phone"],
+                      "profile": {
+                        "worker_id": "\(inScopeWorkerId)",
+                        "worker_code": "NLD-2026-000702",
+                        "display_name": "Lê Thị Trong Phạm Vi",
+                        "phone": "0988777666",
+                        "version": 2,
+                        "pii_redacted": false,
+                        "allowed_actions": {
+                          "can_intake_edit": true,
+                          "can_attach_project": true
+                        }
+                      }
+                    }
+                    """
+                )
+            }
+            if path == "/api/direct-entry/worker-profiles/\(crossWorkerId)/projects" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {
+                      "ok": true,
+                      "outcome": "CREATED",
+                      "created": true,
+                      "replayed": false,
+                      "worker_id": "\(crossWorkerId)",
+                      "worker_code": "NLD-2026-000701",
+                      "entry_id": "ent-attached-701",
+                      "employee_code": "hrp-1226-000799",
+                      "submission_state": "SUBMITTED",
+                      "project_id": "proj-1",
+                      "first_work_date": "2026-12-21",
+                      "visible": true
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"items":[]}"#)
+        }
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "phase4.cross.project.intake")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(
+            id: "u-qlda-cross",
+            username: "qlda.alpha",
+            fullName: "QLDA Alpha",
+            permissions: ["submission_create", "entry_create", "entry_read"],
+            allowedWorkerTabs: ["managed", "recruited"]
+        )
+        vm.isAuthenticated = true
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-1", displayName: "Dự án Alpha")],
+            catalogRecruiters: [DirectEntryCatalogRecruiter(recruiterId: recruiterUuid, displayName: "NVTD Một", providerType: "hrp")],
+            catalogLaborTypes: [DirectEntryCatalogLaborType(laborTypeKey: "SEASONAL", displayName: "Thời vụ", sortOrder: 10)]
+        )
+
+        let crossDraft = NewWorkerEntryDraft(
+            projectId: "proj-1",
+            soCccd: "001234567890",
+            duAn: "Dự án Alpha",
+            providerType: "hrp",
+            sourceMode: .hrpDirect,
+            recruiterId: recruiterUuid,
+            laborTypeKey: "SEASONAL",
+            ngayVaoLam: "21/12/2026",
+            nguoiTuyen: "NVTD Một",
+            nganhNghe: "Thời vụ"
+        )
+        let crossRowId = crossDraft.rowId
+
+        let inScopeDraft = NewWorkerEntryDraft(
+            hoTen: "Lê Thị Trong Phạm Vi",
+            soCccd: "001999888777",
+            sdt: "0912345678",
+            workerId: inScopeWorkerId,
+            workerCode: "NLD-2026-000702",
+            profileVersion: 1,
+            lookupStatus: .existing,
+            lookupProfile: WorkerProfileSummary(
+                workerId: inScopeWorkerId,
+                workerCode: "NLD-2026-000702",
+                displayName: "Lê Thị Trong Phạm Vi",
+                phone: "0912345678",
+                version: 1,
+                allowedActions: WorkerIdentityAllowedActions(canIntakeEdit: true, canAttachProject: true),
+                piiRedacted: false
+            )
+        )
+        let inScopeRowId = inScopeDraft.rowId
+        vm.newWorkerDraftRows = [crossDraft, inScopeDraft]
+
+        await vm.lookupDirectEntryDraftCccd(rowId: crossRowId, force: true)
+        let lookedUpCross = try XCTUnwrap(vm.newWorkerDraftRows.first(where: { $0.rowId == crossRowId }))
+        XCTAssertEqual(lookedUpCross.lookupStatus, .existing)
+        XCTAssertEqual(lookedUpCross.lookupProfile?.piiRedacted, true)
+        XCTAssertEqual(lookedUpCross.lookupProfile?.allowedActions.canIntakeEdit, false)
+        XCTAssertEqual(lookedUpCross.lookupProfile?.allowedActions.canAttachProject, true)
+
+        // openIntakeProfileEdit & patchIntakeWorkerProfile MUST block cross-project row without sending PATCH
+        MockURLProtocol.resetRecordedUrls()
+        vm.openIntakeProfileEdit(rowId: crossRowId)
+        XCTAssertNil(vm.intakeProfileEditRowId)
+
+        let blockedPatchOk = await vm.patchIntakeWorkerProfile(
+            rowId: crossRowId,
+            input: WorkerProfilePersonalEditInput(displayName: "Trần Văn Sửa Trái Phép", phone: "0988111222")
+        )
+        XCTAssertFalse(blockedPatchOk)
+        XCTAssertEqual(vm.intakeProfileEditError, expectedAccessDeniedMessage)
+        XCTAssertTrue(
+            MockURLProtocol.recordedRequests().filter { $0.method == "PATCH" }.isEmpty,
+            "Cross-project row with can_intake_edit == false MUST NEVER send PATCH /worker-profiles/{id}"
+        )
+
+        // Older server / multi-episode case (can_intake_edit == false, pii_redacted == false) is ALSO blocked
+        let nonRedactedLockedRow = NewWorkerEntryDraft(
+            hoTen: "Phạm Văn Đa Đợt",
+            soCccd: "001555666777",
+            workerId: crossWorkerId,
+            workerCode: "NLD-2026-000701",
+            profileVersion: 2,
+            lookupStatus: .existing,
+            lookupProfile: WorkerProfileSummary(
+                workerId: crossWorkerId,
+                workerCode: "NLD-2026-000701",
+                displayName: "Phạm Văn Đa Đợt",
+                version: 2,
+                allowedActions: WorkerIdentityAllowedActions(canIntakeEdit: false, canAttachProject: true),
+                piiRedacted: false
+            )
+        )
+        vm.newWorkerDraftRows.append(nonRedactedLockedRow)
+        vm.openIntakeProfileEdit(rowId: nonRedactedLockedRow.rowId)
+        XCTAssertNil(vm.intakeProfileEditRowId)
+        let lockedPatchOk = await vm.patchIntakeWorkerProfile(
+            rowId: nonRedactedLockedRow.rowId,
+            input: WorkerProfilePersonalEditInput(displayName: "Phạm Văn Đổi", phone: "0988333444")
+        )
+        XCTAssertFalse(lockedPatchOk)
+        XCTAssertTrue(MockURLProtocol.recordedRequests().filter { $0.method == "PATCH" }.isEmpty)
+
+        // In-scope row (can_intake_edit == true, pii_redacted == false) STILL opens & sends PATCH
+        vm.openIntakeProfileEdit(rowId: inScopeRowId)
+        XCTAssertEqual(vm.intakeProfileEditRowId, inScopeRowId)
+        let allowedPatchOk = await vm.patchIntakeWorkerProfile(
+            rowId: inScopeRowId,
+            input: WorkerProfilePersonalEditInput(displayName: "Lê Thị Trong Phạm Vi", phone: "0988777666")
+        )
+        XCTAssertTrue(allowedPatchOk)
+        XCTAssertEqual(MockURLProtocol.recordedRequests().filter { $0.method == "PATCH" }.count, 1)
+        vm.closeIntakeProfileEdit()
+
+        // Step 2 attach succeeds for cross-project redacted row with ZERO PATCH or Step 1 create requests
+        vm.newWorkerDraftRows = [lookedUpCross]
+        XCTAssertNil(lookedUpCross.validateIntakeError(isLegacyMode: false))
+        MockURLProtocol.resetRecordedUrls()
+        await vm.submitNewWorkerDraftBatch()
+        let postSubmitRequests = MockURLProtocol.recordedRequests()
+        XCTAssertTrue(postSubmitRequests.filter { $0.method == "PATCH" }.isEmpty)
+        XCTAssertTrue(postSubmitRequests.filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles") && $0.method == "POST" }.isEmpty)
+        XCTAssertEqual(
+            postSubmitRequests.filter { $0.url.hasSuffix("/api/direct-entry/worker-profiles/\(crossWorkerId)/projects") && $0.method == "POST" }.count,
+            1
+        )
     }
 }

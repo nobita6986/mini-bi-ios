@@ -2057,12 +2057,15 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
     public let episodeCount: Int
     public let activeEpisodes: [WorkerProfileEpisodeSummary]
     public let loanHomeCandidates: [WorkerLoanHomeCandidate]
+    public let piiRedacted: Bool
 
     private enum CodingKeys: String, CodingKey {
         case workerId, workerCode, identityStatus, displayName, dateOfBirth, gender
         case phone, phoneMasked, address, nationalIdKind, nationalId, nationalIdMasked
         case cccdRef, nationalIdIssuedAt, nationalIdIssuedPlace, version, cccdLocked
         case createdAt, updatedAt, allowedActions, episodeCount, activeEpisodes, loanHomeCandidates
+        case piiRedacted = "pii_redacted"
+        case piiRedactedCamel = "piiRedacted"
     }
 
     public init(from decoder: Decoder) throws {
@@ -2090,6 +2093,37 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         self.episodeCount = try c.decodeIfPresent(Int.self, forKey: .episodeCount) ?? 0
         self.activeEpisodes = try c.decodeIfPresent([WorkerProfileEpisodeSummary].self, forKey: .activeEpisodes) ?? []
         self.loanHomeCandidates = try c.decodeIfPresent([WorkerLoanHomeCandidate].self, forKey: .loanHomeCandidates) ?? []
+        self.piiRedacted = try c.decodeIfPresent(Bool.self, forKey: .piiRedacted)
+            ?? c.decodeIfPresent(Bool.self, forKey: .piiRedactedCamel)
+            ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(workerId, forKey: .workerId)
+        try c.encode(workerCode, forKey: .workerCode)
+        try c.encode(identityStatus, forKey: .identityStatus)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encodeIfPresent(dateOfBirth, forKey: .dateOfBirth)
+        try c.encodeIfPresent(gender, forKey: .gender)
+        try c.encodeIfPresent(phone, forKey: .phone)
+        try c.encode(phoneMasked, forKey: .phoneMasked)
+        try c.encodeIfPresent(address, forKey: .address)
+        try c.encodeIfPresent(nationalIdKind, forKey: .nationalIdKind)
+        try c.encodeIfPresent(nationalId, forKey: .nationalId)
+        try c.encodeIfPresent(nationalIdMasked, forKey: .nationalIdMasked)
+        try c.encodeIfPresent(cccdRef, forKey: .cccdRef)
+        try c.encodeIfPresent(nationalIdIssuedAt, forKey: .nationalIdIssuedAt)
+        try c.encodeIfPresent(nationalIdIssuedPlace, forKey: .nationalIdIssuedPlace)
+        try c.encode(version, forKey: .version)
+        try c.encode(cccdLocked, forKey: .cccdLocked)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(allowedActions, forKey: .allowedActions)
+        try c.encode(episodeCount, forKey: .episodeCount)
+        try c.encode(activeEpisodes, forKey: .activeEpisodes)
+        try c.encode(loanHomeCandidates, forKey: .loanHomeCandidates)
+        try c.encode(piiRedacted, forKey: .piiRedacted)
     }
 
     public init(
@@ -2115,7 +2149,8 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         allowedActions: WorkerIdentityAllowedActions = WorkerIdentityAllowedActions(),
         episodeCount: Int = 0,
         activeEpisodes: [WorkerProfileEpisodeSummary] = [],
-        loanHomeCandidates: [WorkerLoanHomeCandidate] = []
+        loanHomeCandidates: [WorkerLoanHomeCandidate] = [],
+        piiRedacted: Bool = false
     ) {
         self.workerId = workerId
         self.workerCode = workerCode
@@ -2140,6 +2175,7 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         self.episodeCount = episodeCount
         self.activeEpisodes = activeEpisodes
         self.loanHomeCandidates = loanHomeCandidates
+        self.piiRedacted = piiRedacted
     }
 }
 
@@ -2259,6 +2295,7 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
     public let episodes: [WorkerProfileEpisodeSummary]
     public let revisions: [WorkerProfileRevision]?
     public let loanHomeCandidates: [WorkerLoanHomeCandidate]
+    public let piiRedacted: Bool
 
     public init(
         workerId: String,
@@ -2286,7 +2323,8 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
         episodeCount: Int = 0,
         episodes: [WorkerProfileEpisodeSummary] = [],
         revisions: [WorkerProfileRevision]? = nil,
-        loanHomeCandidates: [WorkerLoanHomeCandidate] = []
+        loanHomeCandidates: [WorkerLoanHomeCandidate] = [],
+        piiRedacted: Bool = false
     ) {
         self.workerId = workerId
         self.requestedWorkerId = requestedWorkerId ?? workerId
@@ -2314,6 +2352,7 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
         self.episodes = episodes
         self.revisions = revisions
         self.loanHomeCandidates = loanHomeCandidates
+        self.piiRedacted = piiRedacted
     }
 }
 
