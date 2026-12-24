@@ -21306,7 +21306,7 @@ final class HRPBTests: XCTestCase {
         )
         XCTAssertEqual(
             CrmContract.formatLeadSourceTimelineSubtitle(detail.leadSources[1]),
-            "Trang: Fanpage Tuyển Dụng Hải Phòng · Bình luận Ads · Quảng cáo #9988776655443322"
+            "Trang: Fanpage Tuyển Dụng Hải Phòng · Bình luận Ads · Quảng cáo: Quảng cáo #9988776655443322"
         )
 
         let headerAttr = CrmContract.resolveLeadDetailHeaderAttribution(
