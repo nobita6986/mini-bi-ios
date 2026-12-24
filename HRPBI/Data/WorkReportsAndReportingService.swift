@@ -5238,15 +5238,10 @@ public final class WorkReportsAndReportingService {
             .ifEmpty(dataRoot.optString("assignee_display_name", "subject_display_name", "assignee_name", "employee_display_name"))
             .ifEmpty(fallback?.assigneeDisplayName ?? "")
 
-        let schemaRaw: Any? = obObj["schema_json"]
-            ?? obObj["schema"]
-            ?? obObj["form_schema"]
-            ?? templateObj?["schema_json"]
-            ?? templateObj?["schema"]
-            ?? templateObj?["form_schema"]
-            ?? dataRoot["schema_json"]
-            ?? dataRoot["schema"]
-            ?? dataRoot["form_schema"]
+        let obSchema: Any? = obObj["schema_json"] ?? obObj["schema"] ?? obObj["form_schema"]
+        let tmplSchema: Any? = templateObj?["schema_json"] ?? templateObj?["schema"] ?? templateObj?["form_schema"]
+        let rootSchema: Any? = dataRoot["schema_json"] ?? dataRoot["schema"] ?? dataRoot["form_schema"]
+        let schemaRaw: Any? = obSchema ?? tmplSchema ?? rootSchema
         let parsedSections = WorkReportsContract.parseDynamicSections(schemaRaw)
         let sections = parsedSections.isEmpty ? (fallback?.sections ?? []) : parsedSections
 
@@ -5259,18 +5254,18 @@ public final class WorkReportsAndReportingService {
                 ?? (bestRev?["payload"] as? [String: Any])
         }()
 
-        let rawPayloadDict = (submissionObj?["draft_payload_json"] as? [String: Any])
+        let subPayload1: [String: Any]? = (submissionObj?["draft_payload_json"] as? [String: Any])
             ?? (submissionObj?["payload_json"] as? [String: Any])
             ?? (submissionObj?["form_payload"] as? [String: Any])
-            ?? (submissionObj?["payload"] as? [String: Any])
+        let subPayload2: [String: Any]? = (submissionObj?["payload"] as? [String: Any])
             ?? (submissionObj?["answers"] as? [String: Any])
             ?? latestRevisionPayload
-            ?? (obObj["draft_payload_json"] as? [String: Any])
+        let obPayload1: [String: Any]? = (obObj["draft_payload_json"] as? [String: Any])
             ?? (obObj["payload_json"] as? [String: Any])
             ?? (obObj["form_payload"] as? [String: Any])
-            ?? (obObj["payload"] as? [String: Any])
+        let obPayload2: [String: Any]? = (obObj["payload"] as? [String: Any])
             ?? (obObj["answers"] as? [String: Any])
-            ?? [:]
+        let rawPayloadDict: [String: Any] = subPayload1 ?? subPayload2 ?? obPayload1 ?? obPayload2 ?? [:]
 
         var formPayload = Self.extractFormPayloadStrings(rawPayloadDict)
         if formPayload.isEmpty, let fbPayload = fallback?.formPayload, !fbPayload.isEmpty {
@@ -5420,28 +5415,24 @@ public final class WorkReportsAndReportingService {
                 ?? 1
         )
 
-        let schemaRaw: Any? = templateObj?["schema_json"]
-            ?? templateObj?["schema"]
-            ?? templateObj?["form_schema"]
-            ?? obObj["schema_json"]
-            ?? obObj["schema"]
-            ?? obObj["form_schema"]
-            ?? dataRoot["schema_json"]
-            ?? dataRoot["schema"]
+        let tmplSchema: Any? = templateObj?["schema_json"] ?? templateObj?["schema"] ?? templateObj?["form_schema"]
+        let obSchema: Any? = obObj["schema_json"] ?? obObj["schema"] ?? obObj["form_schema"]
+        let rootSchema: Any? = dataRoot["schema_json"] ?? dataRoot["schema"]
+        let schemaRaw: Any? = tmplSchema ?? obSchema ?? rootSchema
         let parsedSections = WorkReportsContract.parseDynamicSections(schemaRaw)
         let sections = parsedSections.isEmpty ? (fallback?.sections ?? []) : parsedSections
 
         let firstRevisionPayload = (revisionsArr.first?["payload_json"] as? [String: Any])
             ?? (revisionsArr.first?["payload"] as? [String: Any])
-        let rawPayloadDict = (currentRevisionObj?["payload_json"] as? [String: Any])
+        let revPayload: [String: Any]? = (currentRevisionObj?["payload_json"] as? [String: Any])
             ?? (currentRevisionObj?["payload"] as? [String: Any])
             ?? firstRevisionPayload
-            ?? (submissionObj?["payload_json"] as? [String: Any])
+        let subPayload: [String: Any]? = (submissionObj?["payload_json"] as? [String: Any])
             ?? (submissionObj?["draft_payload_json"] as? [String: Any])
             ?? (submissionObj?["form_payload"] as? [String: Any])
-            ?? (obObj["payload_json"] as? [String: Any])
+        let fallbackPayload: [String: Any]? = (obObj["payload_json"] as? [String: Any])
             ?? (dataRoot["payload_json"] as? [String: Any])
-            ?? [:]
+        let rawPayloadDict: [String: Any] = revPayload ?? subPayload ?? fallbackPayload ?? [:]
         var formPayload = Self.extractFormPayloadStrings(rawPayloadDict)
         if formPayload.isEmpty, let fbPayload = fallback?.formPayload, !fbPayload.isEmpty {
             formPayload = fbPayload
