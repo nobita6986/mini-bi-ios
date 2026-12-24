@@ -20823,7 +20823,7 @@ final class HRPBTests: XCTestCase {
             "subsequent_episode_first_work_date": "2026-10-20",
             "subsequent_episode_project_name": "Canon Quế Võ"
         ]
-        let parsedWorker = NotificationService.parseWorkerItem(rawEntryJson)
+        let parsedWorker = MiniBiRepository.parseWorkerItem(rawEntryJson)
         XCTAssertEqual(parsedWorker.suggestedOffDate, "2026-10-19")
         XCTAssertEqual(parsedWorker.subsequentEpisodeFirstWorkDate, "2026-10-20")
         XCTAssertEqual(parsedWorker.subsequentEpisodeProjectName, "Canon Quế Võ")
@@ -20945,19 +20945,21 @@ final class HRPBTests: XCTestCase {
         let cycleId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
         let baseUrl = "https://pr139-crm-step4-\(UUID().uuidString.prefix(8).lowercased()).test"
 
-        MockURLProtocol.setHandler(forBaseUrl: baseUrl) { req in
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
             let url = req.url?.absoluteString ?? ""
             if url.contains("/convert-tier1") {
                 return Self.makeJsonResponse(
-                    req: req,
+                    req,
+                    statusCode: 200,
                     json: """
                     {"ok":true,"data":{"worker_id":"w-new-01","worker_code":"NLD-0009999","created_new_worker":true,"conversion":{"conversion_id":"conv-01","status":"WAITING_ENTRY","target_project_id":"\(projectId)"}}}
                     """
                 )
             }
-            return Self.makeJsonResponse(req: req, statusCode: 404, json: #"{"ok":false}"#)
+            return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false}"#)
         }
-        defer { MockURLProtocol.removeHandler(forBaseUrl: baseUrl) }
+        defer { MockURLProtocol.requestHandler = nil }
 
         let client = makeMockHttpClientForHost(baseUrl)
         let crm = CrmService(httpClient: client)
