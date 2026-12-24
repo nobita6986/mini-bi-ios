@@ -1431,7 +1431,12 @@ public final class MiniBiRepository {
             pendingLoanTargetProjectName: pendingLoanTargetProjectName,
             isBorrowedId: isBorrowedId,
             borrowedHolderFullName: borrowedHolderFullName,
-            borrowedHolderCccdMasked: borrowedHolderCccdMasked
+            borrowedHolderCccdMasked: borrowedHolderCccdMasked,
+            suggestedOffDate: DirectEntryContract.normalizeValidCalendarIsoDate(obj.optNullableString("suggested_off_date")),
+            subsequentEpisodeFirstWorkDate: DirectEntryContract.normalizeValidCalendarIsoDate(obj.optNullableString("subsequent_episode_first_work_date")),
+            subsequentEpisodeProjectName: obj.optNullableString("subsequent_episode_project_name"),
+            createdByDisplayName: obj.optNullableString("created_by_display_name"),
+            createdAt: obj.optNullableString("created_at")
         )
     }
 }

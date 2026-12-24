@@ -14289,12 +14289,24 @@ final class HRPBTests: XCTestCase {
         XCTAssertNil(linkedBody["idempotency_key"])
 
         MockURLProtocol.resetRecordedUrls()
-        let manualRes = await crm.convertTier1(careCycleId: cycleId, targetProjectId: projectId, useLinkedWorkerCccd: false, cccd: "001234567890", displayName: "Nguyễn Leading Zero")
+        let manualRes = await crm.convertTier1(
+            careCycleId: cycleId,
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "001234567890",
+            displayName: "Nguyễn Leading Zero",
+            dateOfBirth: "1998-05-15",
+            gender: "MALE"
+        )
         if case .failure(let msg, _, _, _) = manualRes { XCTFail("Manual convert-tier1 failed: \(msg)") }
-        let manualBody = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last).bodyString))
+        let manualReq = try XCTUnwrap(Self.recordedRequests(forBaseUrl: cat5BaseUrl).last)
+        let manualBody = try XCTUnwrap(Self.parseJsonDictionary(manualReq.bodyString))
         XCTAssertEqual(manualBody["cccd"] as? String, "001234567890", "Leading-0 12-digit CCCD must be preserved")
         XCTAssertEqual(manualBody["display_name"] as? String, "Nguyễn Leading Zero")
-        XCTAssertNil(manualBody["idempotency_key"])
+        XCTAssertEqual(manualBody["date_of_birth"] as? String, "1998-05-15")
+        XCTAssertEqual(manualBody["gender"] as? String, "MALE")
+        XCTAssertTrue(manualBody["phone"] is NSNull)
+        XCTAssertEqual(manualBody["idempotency_key"] as? String, Self.headerValue(manualReq.headers, name: "Idempotency-Key"))
 
         // 3. POST-only /appointments (no PATCH!), create omits appointment_id, update requires appointment_id + expected_version >= 1
         MockURLProtocol.resetRecordedUrls()
@@ -20793,5 +20805,535 @@ final class HRPBTests: XCTestCase {
         let multipartPayload = try XCTUnwrap(uploadedMultipartTexts.first)
         XCTAssertTrue(multipartPayload.contains("\"client_captured_at\":\"\(originalCapturedAt)\""))
         XCTAssertTrue(multipartPayload.contains("\"photo_sha256\":\"\(originalSha256)\""))
+    }
+
+    // MARK: - BI Production PR #139 & PR #140 Sync Tests (4 Features)
+
+    @MainActor
+    func testPr139_140_SmartOffDateGuidanceAndTransferNotificationDecoding() throws {
+        // 1. Decode 3 additive fields on GET /api/direct-entry/workers & GET /api/direct-entry/entries/{entryId}
+        let rawEntryJson: [String: Any] = [
+            "entry_id": "11111111-1111-4111-8111-111111111111",
+            "employee_code": "hrp-1026-000111",
+            "first_work_date": "2026-10-01",
+            "project_id": "proj-old",
+            "project_display": "Luxshare Vân Trung",
+            "employment_status": ["status": "ON", "effective_date": "2026-10-01"],
+            "suggested_off_date": "2026-10-19",
+            "subsequent_episode_first_work_date": "2026-10-20",
+            "subsequent_episode_project_name": "Canon Quế Võ"
+        ]
+        let parsedWorker = NotificationService.parseWorkerItem(rawEntryJson)
+        XCTAssertEqual(parsedWorker.suggestedOffDate, "2026-10-19")
+        XCTAssertEqual(parsedWorker.subsequentEpisodeFirstWorkDate, "2026-10-20")
+        XCTAssertEqual(parsedWorker.subsequentEpisodeProjectName, "Canon Quế Võ")
+
+        let parsedDetail = DirectEntryService.parseWorkerEntryDetail(["entry": rawEntryJson])
+        XCTAssertEqual(parsedDetail.suggestedOffDate, "2026-10-19")
+        XCTAssertEqual(parsedDetail.subsequentEpisodeFirstWorkDate, "2026-10-20")
+        XCTAssertEqual(parsedDetail.subsequentEpisodeProjectName, "Canon Quế Võ")
+
+        // Forward-compatible defaults when absent / null
+        let legacyDetail = DirectEntryService.parseWorkerEntryDetail([
+            "entry_id": "22222222-2222-4222-8222-222222222222",
+            "first_work_date": "2026-10-05"
+        ])
+        XCTAssertNil(legacyDetail.suggestedOffDate)
+        XCTAssertNil(legacyDetail.subsequentEpisodeFirstWorkDate)
+        XCTAssertNil(legacyDetail.subsequentEpisodeProjectName)
+
+        // 2. Decode target_first_work_date on transfer notification (both Dictionary parser and Codable)
+        let rawNotifDict: [String: Any] = [
+            "notification_id": "notif-tr-001",
+            "worker_id": "worker-001",
+            "worker_display_name": "Trần Thị B",
+            "source_entry_id": "22222222-2222-4222-8222-222222222222",
+            "source_project_id": "proj-old",
+            "source_project_name": "Luxshare Vân Trung",
+            "target_entry_id": "33333333-3333-4333-8333-333333333333",
+            "target_project_id": "proj-goertek",
+            "target_first_work_date": "2026-10-18",
+            "created_at": "2026-10-19T02:00:00Z"
+        ]
+        let parsedNotif = DirectEntryService.parseWorkerTransferNotificationItem(rawNotifDict)
+        XCTAssertEqual(parsedNotif.targetFirstWorkDate, "2026-10-18")
+        XCTAssertNil(parsedNotif.targetProjectName)
+
+        let notifJsonData = try JSONSerialization.data(withJSONObject: rawNotifDict)
+        let codableNotif = try JSONDecoder().decode(WorkerTransferNotificationItem.self, from: notifJsonData)
+        XCTAssertEqual(codableNotif.targetFirstWorkDate, "2026-10-18")
+
+        // 3. Priority 1: suggestedOffDate wins + maxDate clamped to min(todayVN, nextStart) + minDate clamped to firstWorkDate + project banner
+        let g1 = DirectEntryContract.resolveSmartOffDateGuidance(
+            firstWorkDate: "2026-10-01",
+            suggestedOffDate: "2026-10-19",
+            subsequentEpisodeFirstWorkDate: "2026-10-20",
+            subsequentEpisodeProjectName: "Canon Quế Võ",
+            todayVN: "2026-10-25"
+        )
+        XCTAssertEqual(g1.defaultEffectiveDateIso, "2026-10-19")
+        XCTAssertEqual(g1.defaultEffectiveDateUi, "19/10/2026")
+        XCTAssertEqual(g1.minDateIso, "2026-10-01")
+        XCTAssertEqual(g1.maxDateIso, "2026-10-20")
+        XCTAssertEqual(
+            g1.helperBannerText,
+            "NLĐ đã sang dự án Canon Quế Võ từ 20/10/2026. Hệ thống gợi ý ngày nghỉ 19/10/2026 để không trùng đợt làm việc (có thể chọn ngày sớm hơn nếu NLĐ nghỉ trước đó)."
+        )
+
+        // 4. Priority 2: Transfer notification targetFirstWorkDate fallback -> max(firstWorkDate, min(todayVN, targetFirstWorkDate)) & banner without project name
+        let g2 = DirectEntryContract.resolveSmartOffDateGuidance(
+            firstWorkDate: "2026-10-05",
+            suggestedOffDate: nil,
+            targetFirstWorkDate: "2026-10-18",
+            targetProjectName: nil,
+            todayVN: "2026-10-25"
+        )
+        XCTAssertEqual(g2.defaultEffectiveDateIso, "2026-10-18")
+        XCTAssertEqual(g2.minDateIso, "2026-10-05")
+        XCTAssertEqual(g2.maxDateIso, "2026-10-18")
+        XCTAssertEqual(
+            g2.helperBannerText,
+            "NLĐ đã có đợt làm việc mới từ 18/10/2026. Hệ thống gợi ý ngày nghỉ 18/10/2026 để không trùng đợt làm việc (có thể chọn ngày sớm hơn nếu NLĐ nghỉ trước đó)."
+        )
+
+        // When firstWorkDate is nil/empty, default is min(todayVN, targetFirstWorkDate)
+        let g2NoStart = DirectEntryContract.resolveSmartOffDateGuidance(
+            firstWorkDate: nil,
+            suggestedOffDate: nil,
+            targetFirstWorkDate: "2026-10-18",
+            todayVN: "2026-10-16"
+        )
+        XCTAssertEqual(g2NoStart.defaultEffectiveDateIso, "2026-10-16")
+        XCTAssertNil(g2NoStart.minDateIso)
+        XCTAssertEqual(g2NoStart.maxDateIso, "2026-10-16")
+
+        // 5. Priority 3: No subsequent episode or transfer notification -> fallback todayVN & nil banner
+        let g3 = DirectEntryContract.resolveSmartOffDateGuidance(
+            firstWorkDate: "2026-10-01",
+            todayVN: "2026-10-25"
+        )
+        XCTAssertEqual(g3.defaultEffectiveDateIso, "2026-10-25")
+        XCTAssertEqual(g3.minDateIso, "2026-10-01")
+        XCTAssertEqual(g3.maxDateIso, "2026-10-25")
+        XCTAssertNil(g3.helperBannerText)
+
+        // 6. ViewModel matching transfer notification by sourceEntryId + resolving project display name from catalog
+        let ctx = makeIsolatedAppContext(
+            scopePrefix: "pr139.offdate.vm",
+            baseUrl: "https://pr139-offdate-\(UUID().uuidString.prefix(8).lowercased()).test"
+        )
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.directEntryOptions = DirectEntryAssigneeOptions(
+            catalogProjects: [DirectEntryCatalogProject(projectId: "proj-goertek", displayName: "Goertek Quế Võ")]
+        )
+        vm.transferNotifications = [parsedNotif]
+
+        let vmGuidance = vm.resolveSmartOffDateGuidance(for: legacyDetail, todayVN: "2026-10-25")
+        XCTAssertEqual(vmGuidance.defaultEffectiveDateIso, "2026-10-18")
+        XCTAssertEqual(vmGuidance.maxDateIso, "2026-10-18")
+        XCTAssertEqual(vmGuidance.nextProjectName, "Goertek Quế Võ")
+        XCTAssertEqual(
+            vmGuidance.helperBannerText,
+            "NLĐ đã sang dự án Goertek Quế Võ từ 18/10/2026. Hệ thống gợi ý ngày nghỉ 18/10/2026 để không trùng đợt làm việc (có thể chọn ngày sớm hơn nếu NLĐ nghỉ trước đó)."
+        )
+    }
+
+    @MainActor
+    func testPr139_140_CrmStep4ConvertTier1RequiredRootProfileFieldsAndPhoneNullEncoding() async throws {
+        let projectId = "proj-canon-qv"
+        let cycleId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        let baseUrl = "https://pr139-crm-step4-\(UUID().uuidString.prefix(8).lowercased()).test"
+
+        MockURLProtocol.setHandler(forBaseUrl: baseUrl) { req in
+            let url = req.url?.absoluteString ?? ""
+            if url.contains("/convert-tier1") {
+                return Self.makeJsonResponse(
+                    req: req,
+                    json: """
+                    {"ok":true,"data":{"worker_id":"w-new-01","worker_code":"NLD-0009999","created_new_worker":true,"conversion":{"conversion_id":"conv-01","status":"WAITING_ENTRY","target_project_id":"\(projectId)"}}}
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req: req, statusCode: 404, json: #"{"ok":false}"#)
+        }
+        defer { MockURLProtocol.removeHandler(forBaseUrl: baseUrl) }
+
+        let client = makeMockHttpClientForHost(baseUrl)
+        let crm = CrmService(httpClient: client)
+
+        // 1. Validation failures when !hasLinkedCccd12 (useLinkedWorkerCccd: false)
+        if case .success = CrmContract.buildConvertTier1Payload(
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "000000000000",
+            displayName: "Nguyễn Văn A",
+            dateOfBirth: "1999-04-12",
+            gender: "MALE"
+        ) {
+            XCTFail("All-zero CCCD 000000000000 must be rejected")
+        }
+
+        if case .success = CrmContract.buildConvertTier1Payload(
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "0340-1234-5678",
+            displayName: "Nguyễn Văn A",
+            dateOfBirth: "1999-04-12",
+            gender: "MALE"
+        ) {
+            XCTFail("Non-digit characters in CCCD must be rejected")
+        }
+
+        let missingDob = CrmContract.buildConvertTier1Payload(
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "034099001234",
+            displayName: "Nguyễn Văn A",
+            dateOfBirth: "",
+            gender: "MALE"
+        )
+        guard case .failure(let dobErr) = missingDob else { XCTFail("Missing date_of_birth must fail"); return }
+        XCTAssertEqual(dobErr.code, "WORKER_DOB_REQUIRED")
+
+        let missingGender = CrmContract.buildConvertTier1Payload(
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "034099001234",
+            displayName: "Nguyễn Văn A",
+            dateOfBirth: "1999-04-12",
+            gender: "   "
+        )
+        guard case .failure(let genderErr) = missingGender else { XCTFail("Missing gender must fail"); return }
+        XCTAssertEqual(genderErr.code, "WORKER_GENDER_REQUIRED")
+
+        let maskedPhoneErr = CrmContract.buildConvertTier1Payload(
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "034099001234",
+            displayName: "Nguyễn Văn A",
+            dateOfBirth: "1999-04-12",
+            gender: "FEMALE",
+            phone: "098***5678"
+        )
+        guard case .failure(let phoneErr) = maskedPhoneErr else { XCTFail("Masked *** phone must never be sent"); return }
+        XCTAssertEqual(phoneErr.code, "WORKER_PHONE_INVALID")
+
+        // 2. Gender normalization & primary phone notice formatting
+        XCTAssertEqual(CrmContract.normalizeStep4Gender("Nam"), "MALE")
+        XCTAssertEqual(CrmContract.normalizeStep4Gender("Nữ"), "FEMALE")
+        XCTAssertEqual(CrmContract.normalizeStep4Gender("nu"), "FEMALE")
+        XCTAssertEqual(CrmContract.normalizeStep4Gender("Khác"), "OTHER")
+        XCTAssertEqual(CrmContract.normalizeStep4Gender("khac"), "OTHER")
+        XCTAssertNil(CrmContract.normalizeStep4Gender("unknown"))
+
+        XCTAssertEqual(
+            CrmContract.formatStep4PrimaryPhoneNotice(primaryPhone: "0912345678", phoneMasked: false),
+            "Mặc định dùng SĐT hiện có (0912345678)"
+        )
+        XCTAssertEqual(
+            CrmContract.formatStep4PrimaryPhoneNotice(primaryPhone: "091***5678", phoneMasked: true),
+            "Mặc định dùng SĐT chính đang lưu trên hồ sơ CRM"
+        )
+        XCTAssertEqual(
+            CrmContract.formatStep4PrimaryPhoneNotice(primaryPhone: nil, phoneMasked: false),
+            "Mặc định dùng SĐT chính đang lưu trên hồ sơ CRM"
+        )
+
+        // 3. Blank secondary phone -> explicit JSON `"phone": null`, exact 9 required/nullable keys
+        MockURLProtocol.resetRecordedUrls()
+        let blankPhoneRes = await crm.convertTier1(
+            careCycleId: cycleId,
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "034099001234",
+            displayName: "  Trần Thị Hương  ",
+            dateOfBirth: "2001-08-20",
+            gender: "Nữ",
+            phone: "   ",
+            address: nil,
+            note: "",
+            idempotencyKey: "step4-idem-null-phone"
+        )
+        if case .failure(let msg, _, _, _) = blankPhoneRes { XCTFail("Expected success, got: \(msg)") }
+        let reqNullPhone = try XCTUnwrap(Self.recordedRequests(forBaseUrl: baseUrl).last)
+        XCTAssertEqual(Self.headerValue(reqNullPhone.headers, name: "Idempotency-Key"), "step4-idem-null-phone")
+        let bodyNullPhone = try XCTUnwrap(Self.parseJsonDictionary(reqNullPhone.bodyString))
+        XCTAssertEqual(
+            Set(bodyNullPhone.keys),
+            Set(["cccd", "display_name", "date_of_birth", "gender", "phone", "address", "target_project_id", "note", "idempotency_key"])
+        )
+        XCTAssertEqual(bodyNullPhone["cccd"] as? String, "034099001234")
+        XCTAssertEqual(bodyNullPhone["display_name"] as? String, "Trần Thị Hương")
+        XCTAssertEqual(bodyNullPhone["date_of_birth"] as? String, "2001-08-20")
+        XCTAssertEqual(bodyNullPhone["gender"] as? String, "FEMALE")
+        XCTAssertTrue(bodyNullPhone["phone"] is NSNull, "Blank secondary phone MUST encode explicit JSON null")
+        XCTAssertTrue(bodyNullPhone["address"] is NSNull)
+        XCTAssertTrue(bodyNullPhone["note"] is NSNull)
+        XCTAssertEqual(bodyNullPhone["target_project_id"] as? String, projectId)
+        XCTAssertEqual(bodyNullPhone["idempotency_key"] as? String, "step4-idem-null-phone")
+
+        // 4. Filled secondary phone -> trimmed string
+        MockURLProtocol.resetRecordedUrls()
+        let secPhoneRes = await crm.convertTier1(
+            careCycleId: cycleId,
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "034099001234",
+            displayName: "Trần Thị Hương",
+            dateOfBirth: "2001-08-20",
+            gender: "Khác",
+            phone: "  0977888999  ",
+            address: " Yên Phong, Bắc Ninh ",
+            note: " Nhận việc ca sáng ",
+            idempotencyKey: "step4-idem-sec-phone"
+        )
+        if case .failure(let msg, _, _, _) = secPhoneRes { XCTFail("Expected success, got: \(msg)") }
+        let bodySecPhone = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: baseUrl).last).bodyString))
+        XCTAssertEqual(bodySecPhone["gender"] as? String, "OTHER")
+        XCTAssertEqual(bodySecPhone["phone"] as? String, "0977888999")
+        XCTAssertEqual(bodySecPhone["address"] as? String, "Yên Phong, Bắc Ninh")
+        XCTAssertEqual(bodySecPhone["note"] as? String, "Nhận việc ca sáng")
+    }
+
+    func testPr139_140_RootWorkerProfileCreatorAndVietnamTimestampFormatting() throws {
+        // 1. Dictionary parser on GET /api/direct-entry/worker-profiles/{workerId}
+        let detailJson: [String: Any] = [
+            "profile": [
+                "worker_id": "w-4272",
+                "worker_code": "NLD-0004272",
+                "display_name": "Lê Văn Gốc",
+                "created_by_display_name": "Nguyễn Thị Tuyển Dụng",
+                "created_at": "2026-10-28T07:35:10.450Z",
+                "updated_at": "2026-10-28T07:35:10.450Z",
+                "episode_count": 0,
+                "episodes": []
+            ]
+        ]
+        let detail = DirectEntryService.parseWorkerProfileDetail(detailJson)
+        XCTAssertEqual(detail.workerCode, "NLD-0004272")
+        XCTAssertEqual(detail.createdByDisplayName, "Nguyễn Thị Tuyển Dụng")
+        XCTAssertEqual(DirectEntryContract.formatProfileCreatedByVi(detail.createdByDisplayName), "Nguyễn Thị Tuyển Dụng")
+        XCTAssertEqual(DirectEntryContract.formatProfileCreatedAtVi(detail.createdAt), "28/10/2026 14:35")
+
+        // 2. WorkerProfileSummary dictionary parser & Codable snake_case + camelCase compatibility
+        let summaryObj = detailJson["profile"] as! [String: Any]
+        let summary = DirectEntryService.parseWorkerProfileSummary(summaryObj)
+        XCTAssertEqual(summary.createdByDisplayName, "Nguyễn Thị Tuyển Dụng")
+
+        let summaryData = try JSONSerialization.data(withJSONObject: summaryObj)
+        let decodedSnake = try JSONDecoder().decode(WorkerProfileSummary.self, from: summaryData)
+        XCTAssertEqual(decodedSnake.createdByDisplayName, "Nguyễn Thị Tuyển Dụng")
+        XCTAssertEqual(DirectEntryContract.formatProfileCreatedAtVi(decodedSnake.createdAt), "28/10/2026 14:35")
+
+        let reencoded = try JSONEncoder().encode(decodedSnake)
+        let roundtripped = try JSONDecoder().decode(WorkerProfileSummary.self, from: reencoded)
+        XCTAssertEqual(roundtripped.createdByDisplayName, "Nguyễn Thị Tuyển Dụng")
+
+        // 3. Missing / null fallbacks -> "Chưa ghi nhận" + Postgres timestamp format
+        let legacyDetail = DirectEntryService.parseWorkerProfileDetail([
+            "worker_id": "w-legacy",
+            "worker_code": "NLD-0000001"
+        ])
+        XCTAssertNil(legacyDetail.createdByDisplayName)
+        XCTAssertEqual(DirectEntryContract.formatProfileCreatedByVi(legacyDetail.createdByDisplayName), "Chưa ghi nhận")
+        XCTAssertEqual(DirectEntryContract.formatProfileCreatedByVi("   "), "Chưa ghi nhận")
+        XCTAssertEqual(DirectEntryContract.formatProfileCreatedAtVi(legacyDetail.createdAt), "Chưa ghi nhận")
+        XCTAssertEqual(DirectEntryContract.formatProfileCreatedAtVi(nil), "Chưa ghi nhận")
+        XCTAssertEqual(DirectEntryContract.formatProfileCreatedAtVi("2026-10-28 23:05:00+07"), "28/10/2026 23:05")
+    }
+
+    func testPr139_140_CrmMultiFanpageFiltersCatalogsAndAdsAttributionParity() throws {
+        // 1. GET /api/crm/catalogs branches & channels decoding + forward-compat empty defaults
+        let emptyCatalogs = CrmContract.parseCatalogs(["ok": true, "data": [:]])
+        XCTAssertTrue(emptyCatalogs.branches.isEmpty)
+        XCTAssertTrue(emptyCatalogs.channels.isEmpty)
+
+        let catalogs = CrmContract.parseCatalogs([
+            "ok": true,
+            "data": [
+                "branches": [
+                    ["branch_id": "br-bn", "branch_code": "CN-BN", "display_name": "Chi nhánh Bắc Ninh"]
+                ],
+                "channels": [
+                    [
+                        "channel_account_id": "ch-fb-bn1",
+                        "display_name": "Việc làm HRP Bắc Ninh",
+                        "branch_code": "CN-BN",
+                        "channel_kind": "FACEBOOK_PAGE",
+                        "active": true
+                    ],
+                    [
+                        "channel_account_id": "ch-zalo-hq",
+                        "display_name": "Zalo OA HRPartner",
+                        "channel_kind": "ZALO_OA",
+                        "active": true
+                    ]
+                ]
+            ]
+        ])
+        XCTAssertEqual(catalogs.branches.count, 1)
+        XCTAssertEqual(catalogs.branches[0].pickerLabel, "Chi nhánh Bắc Ninh (CN-BN)")
+        XCTAssertEqual(catalogs.channels.count, 2)
+        XCTAssertEqual(catalogs.channels[0].pickerLabel, "Việc làm HRP Bắc Ninh · CN-BN")
+        XCTAssertEqual(catalogs.channels[1].pickerLabel, "Zalo OA HRPartner")
+
+        // 2. GET /api/crm/leads query params source_branch_id & source_channel_account_id
+        let query = CrmLeadsQuery(
+            sourceBranchId: "br-bn",
+            sourceChannelAccountId: "ch-fb-bn1"
+        )
+        let queryItems = CrmContract.buildLeadsQueryItems(query, isAgentOnly: false)
+        let queryMap = Dictionary(uniqueKeysWithValues: queryItems.map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(queryMap["source_branch_id"], "br-bn")
+        XCTAssertEqual(queryMap["source_channel_account_id"], "ch-fb-bn1")
+
+        // 3. formatCrmAdsSummary parity with Web BI (entryTypeLabel, campaign + adName dedup, numeric/string adId fallback)
+        let sLeadForm = formatCrmAdsSummary(
+            entryType: "LEAD_FORM",
+            fbCampaignName: "Camp Canon T10",
+            adName: "Tuyển Nữ KCN Quế Võ"
+        )
+        XCTAssertEqual(sLeadForm.entryTypeLabel, "Lead Form")
+        XCTAssertEqual(sLeadForm.headline, "Camp Canon T10 · Tuyển Nữ KCN Quế Võ")
+
+        // Dedup when adName contains campaignName case-insensitively
+        let sDedup = formatCrmAdsSummary(
+            entryType: "CLICK_TO_MESSENGER",
+            fbCampaignName: "Camp Canon T10",
+            adName: "camp canon t10 - nhóm 1"
+        )
+        XCTAssertEqual(sDedup.entryTypeLabel, "Click-to-Messenger")
+        XCTAssertEqual(sDedup.headline, "Camp Canon T10")
+
+        // Fallback to quang_cao and ad_id / quang_cao_id
+        let sQuangCao = formatCrmAdsSummary(entryType: "COMMENT", quangCao: "Bài ghim tuyển thời vụ")
+        XCTAssertEqual(sQuangCao.entryTypeLabel, "Bình luận Ads")
+        XCTAssertEqual(sQuangCao.headline, "Bài ghim tuyển thời vụ")
+
+        let sAdIdOnly = formatCrmAdsSummary(entryType: "ORGANIC_INBOX", quangCaoId: "120214567890123456")
+        XCTAssertEqual(sAdIdOnly.entryTypeLabel, "Nhắn tin tự nhiên")
+        XCTAssertEqual(sAdIdOnly.headline, "Quảng cáo #120214567890123456")
+
+        let sEmpty = formatCrmAdsSummary(entryType: "UNKNOWN_KIND")
+        XCTAssertNil(sEmpty.entryTypeLabel)
+        XCTAssertNil(sEmpty.headline)
+
+        // 4. GET /api/crm/leads additive fields & ORGANIC_INBOX chip omission on Lead List
+        let leadsPage = CrmContract.parseLeadsPage([
+            "ok": true,
+            "data": [
+                "items": [
+                    [
+                        "care_cycle_id": "cycle-ads-1",
+                        "full_name": "Phạm Văn Ads",
+                        "source_channel_account_id": "ch-fb-bn1",
+                        "source_channel_name": "Việc làm HRP Bắc Ninh",
+                        "source_external_account_id": 109988776655,
+                        "source_branch_id": "br-bn",
+                        "source_branch_code": "CN-BN",
+                        "source_branch_name": "Chi nhánh Bắc Ninh",
+                        "unconfigured_facebook_page": true,
+                        "latest_entry_type": "CLICK_TO_MESSENGER",
+                        "latest_ad_id": 1202998877665544,
+                        "latest_ad_name": "Ad Luxshare Ca Ngày",
+                        "latest_fb_campaign_name": "Camp Luxshare T10"
+                    ],
+                    [
+                        "care_cycle_id": "cycle-organic-2",
+                        "full_name": "Hoàng Thị Tự Nhiên",
+                        "source_channel_name": "Việc làm HRP Bắc Ninh",
+                        "latest_entry_type": "ORGANIC_INBOX"
+                    ]
+                ]
+            ]
+        ])
+        XCTAssertEqual(leadsPage.items.count, 2)
+        let adsLead = leadsPage.items[0]
+        XCTAssertEqual(adsLead.fanpageBranchBadgeText, "Việc làm HRP Bắc Ninh · Chi nhánh Bắc Ninh")
+        XCTAssertTrue(adsLead.unconfiguredFacebookPage)
+        XCTAssertEqual(adsLead.sourceExternalAccountId, "109988776655")
+        XCTAssertEqual(adsLead.latestAdId, "1202998877665544")
+        XCTAssertEqual(adsLead.leadListEntryTypeChipLabel, "Click-to-Messenger")
+        XCTAssertEqual(adsLead.adsSummary.headline, "Camp Luxshare T10 · Ad Luxshare Ca Ngày")
+
+        let organicLead = leadsPage.items[1]
+        XCTAssertEqual(organicLead.fanpageBranchBadgeText, "Việc làm HRP Bắc Ninh")
+        XCTAssertNil(organicLead.leadListEntryTypeChipLabel, "Lead List MUST omit entry-type chip for ORGANIC_INBOX")
+
+        // 5. GET /api/crm/leads/{careCycleId} lead_sources[].raw_context (string & numeric values), Header attribution & Timeline subtitle
+        let detail = try XCTUnwrap(CrmContract.parseLeadDetail([
+            "ok": true,
+            "data": [
+                "cycle": [
+                    "care_cycle_id": "cycle-detail-1",
+                    "contact_id": "c-1",
+                    "latest_fb_campaign_name": "Legacy Cycle Campaign"
+                ],
+                "contact": [
+                    "contact_id": "c-1",
+                    "full_name": "Đỗ Văn Chi Tiết"
+                ],
+                "lead_sources": [
+                    [
+                        "lead_source_id": "ls-organic-latest",
+                        "source_channel": "FANPAGE",
+                        "captured_at": "2026-10-28T09:00:00Z",
+                        "raw_context": [
+                            "page_ten": "Fanpage Tuyển Dụng Hải Phòng",
+                            "entry_type": "ORGANIC_INBOX"
+                        ]
+                    ],
+                    [
+                        "lead_source_id": "ls-ad-prev",
+                        "source_channel": "FANPAGE",
+                        "captured_at": "2026-10-27T08:00:00Z",
+                        "raw_context": [
+                            "facebook_page_name": "Fanpage Tuyển Dụng Hải Phòng",
+                            "entry_type": "COMMENT",
+                            "quang_cao_id": 9988776655443322
+                        ]
+                    ]
+                ]
+            ]
+        ]))
+        XCTAssertEqual(detail.leadSources.count, 2)
+        XCTAssertEqual(
+            CrmContract.formatLeadSourceTimelineSubtitle(detail.leadSources[0]),
+            "Trang: Fanpage Tuyển Dụng Hải Phòng · Nhắn tin tự nhiên"
+        )
+        XCTAssertEqual(
+            CrmContract.formatLeadSourceTimelineSubtitle(detail.leadSources[1]),
+            "Trang: Fanpage Tuyển Dụng Hải Phòng · Bình luận Ads · Quảng cáo #9988776655443322"
+        )
+
+        let headerAttr = CrmContract.resolveLeadDetailHeaderAttribution(
+            cycle: detail.cycle,
+            leadSources: detail.leadSources
+        )
+        XCTAssertEqual(headerAttr.fanpageName, "Fanpage Tuyển Dụng Hải Phòng")
+        XCTAssertEqual(headerAttr.adsHeadline, "Quảng cáo #9988776655443322")
+
+        // Fallback to cycle's latestFbCampaignName / latestAdName / latestAdId when leadSources have no ad fields
+        let legacyFallbackDetail = try XCTUnwrap(CrmContract.parseLeadDetail([
+            "ok": true,
+            "data": [
+                "cycle": [
+                    "care_cycle_id": "cycle-legacy-2",
+                    "contact_id": "c-2",
+                    "source_channel_name": "Fanpage Cũ",
+                    "latest_fb_campaign_name": "Chiến Dịch Tháng 9",
+                    "latest_ad_name": "Quảng cáo KCN VSIP"
+                ],
+                "contact": ["contact_id": "c-2", "full_name": "Ứng Viên Cũ"],
+                "lead_sources": []
+            ]
+        ]))
+        let fallbackAttr = CrmContract.resolveLeadDetailHeaderAttribution(
+            cycle: legacyFallbackDetail.cycle,
+            leadSources: legacyFallbackDetail.leadSources
+        )
+        XCTAssertEqual(fallbackAttr.fanpageName, "Fanpage Cũ")
+        XCTAssertEqual(fallbackAttr.adsHeadline, "Chiến Dịch Tháng 9 · Quảng cáo KCN VSIP")
     }
 }

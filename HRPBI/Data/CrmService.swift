@@ -630,6 +630,13 @@ public indirect enum CrmJsonValue: Equatable, Hashable, Sendable, Codable {
             if CFGetTypeID(n) == CFBooleanGetTypeID() {
                 return .bool(n.boolValue)
             }
+            if !CFNumberIsFloatType(n as CFNumber) {
+                let rawDigits = n.stringValue
+                if let exactInt = Int(rawDigits) {
+                    return .int(exactInt)
+                }
+                return .string(rawDigits)
+            }
             let doubleVal = n.doubleValue
             if floor(doubleVal) == doubleVal && doubleVal >= Double(Int.min) && doubleVal <= Double(Int.max) {
                 return .int(n.intValue)
@@ -672,6 +679,24 @@ public indirect enum CrmJsonValue: Equatable, Hashable, Sendable, Codable {
     public var stringValue: String? {
         if case .string(let s) = self { return s }
         return nil
+    }
+
+    /// Safely coerces JSON string or numeric values (e.g., Facebook `ad_id` sent as number or string) into trimmed non-empty text.
+    public var scalarStringValue: String? {
+        switch self {
+        case .string(let s):
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        case .int(let i):
+            return String(i)
+        case .double(let d):
+            if d.isFinite && floor(d) == d {
+                return String(format: "%.0f", d)
+            }
+            return d.isFinite ? String(d) : nil
+        default:
+            return nil
+        }
     }
 
     public var intValue: Int? {
@@ -1562,6 +1587,98 @@ public struct CrmAssignee: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct CrmCatalogBranch: Identifiable, Equatable, Hashable, Sendable, Codable {
+    public var id: String { branchId }
+    public let branchId: String
+    public let branchCode: String
+    public let displayName: String
+
+    public var pickerLabel: String {
+        let code = branchCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = name.isEmpty ? branchId : name
+        return code.isEmpty ? base : "\(base) (\(code))"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case branchId = "branch_id"
+        case branchCode = "branch_code"
+        case displayName = "display_name"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decodeIfPresent(String.self, forKey: .branchId) ?? ""
+        let code = try c.decodeIfPresent(String.self, forKey: .branchCode) ?? ""
+        let name = try c.decodeIfPresent(String.self, forKey: .displayName) ?? id
+        self.init(branchId: id, branchCode: code, displayName: name)
+    }
+
+    public init(branchId: String, branchCode: String = "", displayName: String = "") {
+        self.branchId = branchId
+        self.branchCode = branchCode
+        self.displayName = displayName.isEmpty ? branchId : displayName
+    }
+}
+
+public struct CrmCatalogChannel: Identifiable, Equatable, Hashable, Sendable, Codable {
+    public var id: String { channelAccountId }
+    public let channelAccountId: String
+    public let displayName: String
+    public let branchCode: String?
+    public let channelKind: String?
+    public let active: Bool
+
+    public var pickerLabel: String {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = name.isEmpty ? channelAccountId : name
+        if let code = branchCode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
+            return "\(base) · \(code)"
+        }
+        return base
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case channelAccountId = "channel_account_id"
+        case displayName = "display_name"
+        case branchCode = "branch_code"
+        case channelKind = "channel_kind"
+        case active
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decodeIfPresent(String.self, forKey: .channelAccountId) ?? ""
+        let name = try c.decodeIfPresent(String.self, forKey: .displayName) ?? id
+        let code = try c.decodeIfPresent(String.self, forKey: .branchCode)
+        let kind = try c.decodeIfPresent(String.self, forKey: .channelKind)
+        let active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? true
+        self.init(
+            channelAccountId: id,
+            displayName: name,
+            branchCode: code,
+            channelKind: kind,
+            active: active
+        )
+    }
+
+    public init(
+        channelAccountId: String,
+        displayName: String = "",
+        branchCode: String? = nil,
+        channelKind: String? = nil,
+        active: Bool = true
+    ) {
+        self.channelAccountId = channelAccountId
+        self.displayName = displayName.isEmpty ? channelAccountId : displayName
+        let cleanCode = branchCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.branchCode = (cleanCode?.isEmpty == false) ? cleanCode : nil
+        let cleanKind = channelKind?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.channelKind = (cleanKind?.isEmpty == false) ? cleanKind : nil
+        self.active = active
+    }
+}
+
 public struct CrmCatalogs: Equatable, Sendable {
     public let projects: [CrmReferenceProject]
     public let industrialParks: [CrmReferenceIndustrialPark]
@@ -1569,6 +1686,8 @@ public struct CrmCatalogs: Equatable, Sendable {
     public let activeCampaigns: [CrmCampaignItem]
     public let tags: [CrmCatalogTag]
     public let crmAssignees: [CrmAssignee]
+    public let branches: [CrmCatalogBranch]
+    public let channels: [CrmCatalogChannel]
 
     public static let empty = CrmCatalogs()
 
@@ -1578,7 +1697,9 @@ public struct CrmCatalogs: Equatable, Sendable {
         provinces: [CrmReferenceProvince] = [],
         activeCampaigns: [CrmCampaignItem] = [],
         tags: [CrmCatalogTag] = [],
-        crmAssignees: [CrmAssignee] = []
+        crmAssignees: [CrmAssignee] = [],
+        branches: [CrmCatalogBranch] = [],
+        channels: [CrmCatalogChannel] = []
     ) {
         self.projects = projects
         self.industrialParks = industrialParks
@@ -1586,6 +1707,8 @@ public struct CrmCatalogs: Equatable, Sendable {
         self.activeCampaigns = activeCampaigns
         self.tags = tags
         self.crmAssignees = crmAssignees
+        self.branches = branches
+        self.channels = channels
     }
 }
 
@@ -1822,9 +1945,46 @@ public struct CrmCareCycleItem: Identifiable, Equatable, Hashable, Sendable {
     public let intakeStatus: CrmCycleIntakeStatus?
     /// Forward-compatibility flag for PR #104 Ads Lock (`is_ads_locked`, default `false`).
     public let isAdsLocked: Bool
+    // Multi-Fanpage / Source Branch & Ads Attribution fields (PR #139 / PR #140)
+    public let sourceChannelAccountId: String?
+    public let sourceChannelName: String?
+    public let sourceExternalAccountId: String?
+    public let sourceBranchId: String?
+    public let sourceBranchCode: String?
+    public let sourceBranchName: String?
+    public let unconfiguredFacebookPage: Bool
+    public let latestEntryType: String?
+    public let latestAdId: String?
+    public let latestAdName: String?
+    public let latestFbCampaignName: String?
     public let tags: [CrmTagRef]
     public let version: Int
     public let createdAt: String
+
+    public var fanpageBranchBadgeText: String? {
+        let parts = [sourceChannelName, sourceBranchName]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    public var adsSummary: CrmAdsSummary {
+        formatCrmAdsSummary(
+            entryType: latestEntryType,
+            fbCampaignName: latestFbCampaignName,
+            adName: latestAdName,
+            adId: latestAdId
+        )
+    }
+
+    /// Entry-type chip on Lead List (strictly omits `ORGANIC_INBOX`).
+    public var leadListEntryTypeChipLabel: String? {
+        let normalized = latestEntryType?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if normalized == "ORGANIC_INBOX" {
+            return nil
+        }
+        return adsSummary.entryTypeLabel
+    }
 
     public var hasMismatch: Bool { intakeStatus?.hasMismatch ?? false }
     public var hasOpenDispute: Bool { intakeStatus?.hasOpenDispute ?? false }
@@ -1922,7 +2082,18 @@ public struct CrmCareCycleItem: Identifiable, Equatable, Hashable, Sendable {
             isAdsLocked: isAdsLocked,
             tags: tags,
             version: version,
-            createdAt: createdAt
+            createdAt: createdAt,
+            sourceChannelAccountId: sourceChannelAccountId,
+            sourceChannelName: sourceChannelName,
+            sourceExternalAccountId: sourceExternalAccountId,
+            sourceBranchId: sourceBranchId,
+            sourceBranchCode: sourceBranchCode,
+            sourceBranchName: sourceBranchName,
+            unconfiguredFacebookPage: unconfiguredFacebookPage,
+            latestEntryType: latestEntryType,
+            latestAdId: latestAdId,
+            latestAdName: latestAdName,
+            latestFbCampaignName: latestFbCampaignName
         )
     }
 
@@ -1988,7 +2159,18 @@ public struct CrmCareCycleItem: Identifiable, Equatable, Hashable, Sendable {
         isAdsLocked: Bool = false,
         tags: [CrmTagRef] = [],
         version: Int = 1,
-        createdAt: String = ""
+        createdAt: String = "",
+        sourceChannelAccountId: String? = nil,
+        sourceChannelName: String? = nil,
+        sourceExternalAccountId: String? = nil,
+        sourceBranchId: String? = nil,
+        sourceBranchCode: String? = nil,
+        sourceBranchName: String? = nil,
+        unconfiguredFacebookPage: Bool = false,
+        latestEntryType: String? = nil,
+        latestAdId: String? = nil,
+        latestAdName: String? = nil,
+        latestFbCampaignName: String? = nil
     ) {
         self.careCycleId = careCycleId
         self.contactId = contactId
@@ -2049,6 +2231,17 @@ public struct CrmCareCycleItem: Identifiable, Equatable, Hashable, Sendable {
         self.linkedWorkerProfile = linkedWorkerProfile
         self.intakeStatus = intakeStatus
         self.isAdsLocked = isAdsLocked
+        self.sourceChannelAccountId = sourceChannelAccountId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceChannelAccountId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceChannelName = sourceChannelName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceChannelName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceExternalAccountId = sourceExternalAccountId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceExternalAccountId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceBranchId = sourceBranchId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceBranchId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceBranchCode = sourceBranchCode?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceBranchCode?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceBranchName = sourceBranchName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceBranchName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.unconfiguredFacebookPage = unconfiguredFacebookPage
+        self.latestEntryType = latestEntryType?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? latestEntryType?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.latestAdId = latestAdId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? latestAdId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.latestAdName = latestAdName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? latestAdName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.latestFbCampaignName = latestFbCampaignName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? latestFbCampaignName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         self.tags = tags
         self.version = version
         self.createdAt = createdAt
@@ -2094,6 +2287,8 @@ public struct CrmLeadsQuery: Equatable, Hashable, Sendable {
     public var onlyWithPhone: Bool?
     public var onlyStopCareProposed: Bool
     public var stopCareReasonCode: CrmStopCareReasonCode?
+    public var sourceBranchId: String?
+    public var sourceChannelAccountId: String?
 
     public init(
         queueState: CrmListQueueStateFilter? = nil,
@@ -2117,7 +2312,9 @@ public struct CrmLeadsQuery: Equatable, Hashable, Sendable {
         minOffDays: Int? = nil,
         onlyWithPhone: Bool? = nil,
         onlyStopCareProposed: Bool = false,
-        stopCareReasonCode: CrmStopCareReasonCode? = nil
+        stopCareReasonCode: CrmStopCareReasonCode? = nil,
+        sourceBranchId: String? = nil,
+        sourceChannelAccountId: String? = nil
     ) {
         self.queueState = queueState
         self.stage = stage
@@ -2141,6 +2338,8 @@ public struct CrmLeadsQuery: Equatable, Hashable, Sendable {
         self.onlyWithPhone = onlyWithPhone
         self.onlyStopCareProposed = onlyStopCareProposed
         self.stopCareReasonCode = stopCareReasonCode
+        self.sourceBranchId = sourceBranchId
+        self.sourceChannelAccountId = sourceChannelAccountId
     }
 }
 
@@ -2359,6 +2558,164 @@ public struct CrmContactPhone: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct CrmLeadSourceRawContext: Equatable, Hashable, Sendable, Codable {
+    public let fbCampaignName: String?
+    public let adName: String?
+    public let quangCao: String?
+    public let adId: String?
+    public let quangCaoId: String?
+    public let facebookPageName: String?
+    public let pageTen: String?
+    public let entryType: String?
+
+    public var resolvedPageName: String? {
+        facebookPageName ?? pageTen
+    }
+
+    public var hasAdsAttributionFields: Bool {
+        fbCampaignName != nil || adName != nil || quangCao != nil || adId != nil || quangCaoId != nil
+    }
+
+    public init(
+        fbCampaignName: String? = nil,
+        adName: String? = nil,
+        quangCao: String? = nil,
+        adId: String? = nil,
+        quangCaoId: String? = nil,
+        facebookPageName: String? = nil,
+        pageTen: String? = nil,
+        entryType: String? = nil
+    ) {
+        func clean(_ val: String?) -> String? {
+            let t = val?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return t.isEmpty ? nil : t
+        }
+        self.fbCampaignName = clean(fbCampaignName)
+        self.adName = clean(adName)
+        self.quangCao = clean(quangCao)
+        self.adId = clean(adId)
+        self.quangCaoId = clean(quangCaoId)
+        self.facebookPageName = clean(facebookPageName)
+        self.pageTen = clean(pageTen)
+        self.entryType = clean(entryType)
+    }
+
+    public init(rawContext: [String: CrmJsonValue]) {
+        self.init(
+            fbCampaignName: rawContext["fb_campaign_name"]?.scalarStringValue,
+            adName: rawContext["ad_name"]?.scalarStringValue,
+            quangCao: rawContext["quang_cao"]?.scalarStringValue,
+            adId: rawContext["ad_id"]?.scalarStringValue,
+            quangCaoId: rawContext["quang_cao_id"]?.scalarStringValue,
+            facebookPageName: rawContext["facebook_page_name"]?.scalarStringValue,
+            pageTen: rawContext["page_ten"]?.scalarStringValue,
+            entryType: rawContext["entry_type"]?.scalarStringValue
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fbCampaignName = "fb_campaign_name"
+        case adName = "ad_name"
+        case quangCao = "quang_cao"
+        case adId = "ad_id"
+        case quangCaoId = "quang_cao_id"
+        case facebookPageName = "facebook_page_name"
+        case pageTen = "page_ten"
+        case entryType = "entry_type"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func decodeScalar(_ key: CodingKeys) -> String? {
+            (try? c.decodeIfPresent(CrmJsonValue.self, forKey: key))?.scalarStringValue
+        }
+        self.init(
+            fbCampaignName: decodeScalar(.fbCampaignName),
+            adName: decodeScalar(.adName),
+            quangCao: decodeScalar(.quangCao),
+            adId: decodeScalar(.adId),
+            quangCaoId: decodeScalar(.quangCaoId),
+            facebookPageName: decodeScalar(.facebookPageName),
+            pageTen: decodeScalar(.pageTen),
+            entryType: decodeScalar(.entryType)
+        )
+    }
+}
+
+public struct CrmAdsSummary: Equatable, Hashable, Sendable {
+    public let entryType: String?
+    public let entryTypeLabel: String?
+    public let headline: String?
+
+    public init(entryType: String? = nil, entryTypeLabel: String? = nil, headline: String? = nil) {
+        self.entryType = entryType
+        self.entryTypeLabel = entryTypeLabel
+        self.headline = headline
+    }
+}
+
+/// Shared Facebook / Fanpage Ads attribution formatter (100% parity with Web BI `formatCrmAdsSummary`).
+public func formatCrmAdsSummary(
+    entryType: String? = nil,
+    fbCampaignName: String? = nil,
+    adName: String? = nil,
+    quangCao: String? = nil,
+    adId: String? = nil,
+    quangCaoId: String? = nil
+) -> CrmAdsSummary {
+    func nonEmpty(_ s: String?) -> String? {
+        let t = s?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return t.isEmpty ? nil : t
+    }
+
+    let normalizedEntryType = nonEmpty(entryType)?.uppercased()
+    let entryTypeLabel: String? = {
+        switch normalizedEntryType {
+        case "LEAD_FORM":
+            return "Lead Form"
+        case "CLICK_TO_MESSENGER":
+            return "Click-to-Messenger"
+        case "COMMENT":
+            return "Bình luận Ads"
+        case "ORGANIC_INBOX":
+            return "Nhắn tin tự nhiên"
+        default:
+            return nil
+        }
+    }()
+
+    let campaignName = nonEmpty(fbCampaignName)
+    let resolvedAdName = nonEmpty(adName) ?? nonEmpty(quangCao)
+    let resolvedAdId = nonEmpty(adId) ?? nonEmpty(quangCaoId)
+
+    var headlineParts: [String] = []
+    if let campaignName {
+        headlineParts.append(campaignName)
+    }
+    if let resolvedAdName {
+        if let campaignName, resolvedAdName.localizedCaseInsensitiveContains(campaignName) {
+            // Omit adName when it already contains campaignName
+        } else {
+            headlineParts.append(resolvedAdName)
+        }
+    }
+
+    let headline: String?
+    if !headlineParts.isEmpty {
+        headline = headlineParts.joined(separator: " · ")
+    } else if let resolvedAdId {
+        headline = "Quảng cáo #\(resolvedAdId)"
+    } else {
+        headline = nil
+    }
+
+    return CrmAdsSummary(
+        entryType: normalizedEntryType,
+        entryTypeLabel: entryTypeLabel,
+        headline: headline
+    )
+}
+
 public struct CrmLeadSource: Identifiable, Equatable, Hashable, Sendable {
     public var id: String { leadSourceId }
     public let leadSourceId: String
@@ -2371,7 +2728,19 @@ public struct CrmLeadSource: Identifiable, Equatable, Hashable, Sendable {
     public let offboardingEntryId: String?
     public let externalRef: String?
     public let rawContext: [String: CrmJsonValue]
+    public let parsedContext: CrmLeadSourceRawContext
     public let capturedAt: String
+
+    public var adsSummary: CrmAdsSummary {
+        formatCrmAdsSummary(
+            entryType: parsedContext.entryType,
+            fbCampaignName: parsedContext.fbCampaignName,
+            adName: parsedContext.adName,
+            quangCao: parsedContext.quangCao,
+            adId: parsedContext.adId,
+            quangCaoId: parsedContext.quangCaoId
+        )
+    }
 
     public init(
         leadSourceId: String,
@@ -2396,6 +2765,7 @@ public struct CrmLeadSource: Identifiable, Equatable, Hashable, Sendable {
         self.offboardingEntryId = offboardingEntryId
         self.externalRef = externalRef
         self.rawContext = rawContext
+        self.parsedContext = CrmLeadSourceRawContext(rawContext: rawContext)
         self.capturedAt = capturedAt
     }
 }
@@ -2595,6 +2965,18 @@ public struct CrmCareCycleDetailCycle: Equatable, Hashable, Sendable {
     public let stopCareReasonCode: CrmStopCareReasonCode?
     public let stopCareNote: String?
     public let isAdsLocked: Bool
+    // Multi-Fanpage / Source Branch & Ads Attribution fields (PR #139 / PR #140)
+    public let sourceChannelAccountId: String?
+    public let sourceChannelName: String?
+    public let sourceExternalAccountId: String?
+    public let sourceBranchId: String?
+    public let sourceBranchCode: String?
+    public let sourceBranchName: String?
+    public let unconfiguredFacebookPage: Bool
+    public let latestEntryType: String?
+    public let latestAdId: String?
+    public let latestAdName: String?
+    public let latestFbCampaignName: String?
     public let version: Int
     public let createdAt: String
     public let updatedAt: String
@@ -2658,7 +3040,18 @@ public struct CrmCareCycleDetailCycle: Equatable, Hashable, Sendable {
         isAdsLocked: Bool = false,
         version: Int = 1,
         createdAt: String = "",
-        updatedAt: String = ""
+        updatedAt: String = "",
+        sourceChannelAccountId: String? = nil,
+        sourceChannelName: String? = nil,
+        sourceExternalAccountId: String? = nil,
+        sourceBranchId: String? = nil,
+        sourceBranchCode: String? = nil,
+        sourceBranchName: String? = nil,
+        unconfiguredFacebookPage: Bool = false,
+        latestEntryType: String? = nil,
+        latestAdId: String? = nil,
+        latestAdName: String? = nil,
+        latestFbCampaignName: String? = nil
     ) {
         self.careCycleId = careCycleId
         self.contactId = contactId
@@ -2711,6 +3104,17 @@ public struct CrmCareCycleDetailCycle: Equatable, Hashable, Sendable {
         self.stopCareReasonCode = stopCareReasonCode
         self.stopCareNote = stopCareNote
         self.isAdsLocked = isAdsLocked
+        self.sourceChannelAccountId = sourceChannelAccountId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceChannelAccountId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceChannelName = sourceChannelName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceChannelName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceExternalAccountId = sourceExternalAccountId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceExternalAccountId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceBranchId = sourceBranchId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceBranchId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceBranchCode = sourceBranchCode?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceBranchCode?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.sourceBranchName = sourceBranchName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? sourceBranchName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.unconfiguredFacebookPage = unconfiguredFacebookPage
+        self.latestEntryType = latestEntryType?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? latestEntryType?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.latestAdId = latestAdId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? latestAdId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.latestAdName = latestAdName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? latestAdName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        self.latestFbCampaignName = latestFbCampaignName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? latestFbCampaignName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         self.version = version
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -2813,7 +3217,18 @@ public struct CrmCareCycleDetail: Equatable, Sendable {
             isAdsLocked: cycle.isAdsLocked,
             version: cycle.version,
             createdAt: cycle.createdAt,
-            updatedAt: cycle.updatedAt
+            updatedAt: cycle.updatedAt,
+            sourceChannelAccountId: cycle.sourceChannelAccountId,
+            sourceChannelName: cycle.sourceChannelName,
+            sourceExternalAccountId: cycle.sourceExternalAccountId,
+            sourceBranchId: cycle.sourceBranchId,
+            sourceBranchCode: cycle.sourceBranchCode,
+            sourceBranchName: cycle.sourceBranchName,
+            unconfiguredFacebookPage: cycle.unconfiguredFacebookPage,
+            latestEntryType: cycle.latestEntryType,
+            latestAdId: cycle.latestAdId,
+            latestAdName: cycle.latestAdName,
+            latestFbCampaignName: cycle.latestFbCampaignName
         )
         return CrmCareCycleDetail(
             cycle: cleanCycle,
@@ -4409,6 +4824,12 @@ public enum CrmContract {
         if let stopCareReason = query.stopCareReasonCode {
             items.append(URLQueryItem(name: "stop_care_reason_code", value: stopCareReason.rawValue))
         }
+        if let sourceBranchId = sanitizeSingleLine(query.sourceBranchId, maxLength: 128) {
+            items.append(URLQueryItem(name: "source_branch_id", value: sourceBranchId))
+        }
+        if let sourceChannelAccountId = sanitizeSingleLine(query.sourceChannelAccountId, maxLength: 128) {
+            items.append(URLQueryItem(name: "source_channel_account_id", value: sourceChannelAccountId))
+        }
         return items
     }
 
@@ -4467,8 +4888,110 @@ public enum CrmContract {
         return .success(body)
     }
 
-    /// Strict body for `POST /api/crm/leads/{careCycleId}/convert-tier1` (Header-only `Idempotency-Key`).
-    /// When `useLinkedWorkerCccd == true`, omits `cccd`; otherwise validates 12-digit CCCD (preserving leading zeros) + required `display_name`.
+    /// Validates strict digits-only 12-digit CCCD (`^[0-9]{12}$` and `!= "000000000000"`).
+    public static func normalizeStrictDigitsCccd12(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 12,
+              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+              trimmed != "000000000000" else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Normalizes Vietnamese/English gender input for CRM Step 4 (`MALE` | `FEMALE` | `OTHER`).
+    public static func normalizeStep4Gender(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let folded = trimmed
+            .replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "D")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
+            .uppercased()
+        switch folded {
+        case "MALE", "NAM":
+            return "MALE"
+        case "FEMALE", "NU":
+            return "FEMALE"
+        case "OTHER", "KHAC":
+            return "OTHER"
+        default:
+            return nil
+        }
+    }
+
+    /// Builds Vietnamese notice text for CRM Step 4 phone handling when `!hasLinkedCccd12`.
+    public static func formatStep4PrimaryPhoneNotice(primaryPhone: String?, phoneMasked: Bool) -> String {
+        let trimmed = (primaryPhone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && !HrpMaskedPhone.isMasked(trimmed, phoneMaskedFlag: phoneMasked) {
+            return "Mặc định dùng SĐT hiện có (\(trimmed))"
+        }
+        return "Mặc định dùng SĐT chính đang lưu trên hồ sơ CRM"
+    }
+
+    /// Shared Facebook / Fanpage Ads attribution formatter wrapper on `CrmContract`.
+    public static func formatCrmAdsSummary(
+        entryType: String? = nil,
+        fbCampaignName: String? = nil,
+        adName: String? = nil,
+        quangCao: String? = nil,
+        adId: String? = nil,
+        quangCaoId: String? = nil
+    ) -> CrmAdsSummary {
+        HRPBI.formatCrmAdsSummary(
+            entryType: entryType,
+            fbCampaignName: fbCampaignName,
+            adName: adName,
+            quangCao: quangCao,
+            adId: adId,
+            quangCaoId: quangCaoId
+        )
+    }
+
+    /// Resolves Lead Detail header Fanpage badge & Ads headline (prioritizing latest `leadSources` with fallback to `cycle`).
+    public static func resolveLeadDetailHeaderAttribution(
+        cycle: CrmCareCycleDetailCycle,
+        leadSources: [CrmLeadSource]
+    ) -> (fanpageName: String?, adsHeadline: String?) {
+        let latestPageFromSources = leadSources.lazy.compactMap { $0.parsedContext.resolvedPageName }.first
+        let fanpageName = cycle.sourceChannelName ?? latestPageFromSources
+
+        let latestAdSource = leadSources.first { $0.parsedContext.hasAdsAttributionFields }
+        let adsHeadline: String? = {
+            if let src = latestAdSource, let headline = src.adsSummary.headline {
+                return headline
+            }
+            return HRPBI.formatCrmAdsSummary(
+                entryType: cycle.latestEntryType,
+                fbCampaignName: cycle.latestFbCampaignName,
+                adName: cycle.latestAdName,
+                adId: cycle.latestAdId
+            ).headline
+        }()
+        return (fanpageName, adsHeadline)
+    }
+
+    /// Formats Timeline (`Nguồn`) item subtitle: `Trang: <pageName> · <entryTypeLabel> · Quảng cáo: <headline>`.
+    public static func formatLeadSourceTimelineSubtitle(_ source: CrmLeadSource) -> String? {
+        let summary = source.adsSummary
+        var parts: [String] = []
+        if let pageName = source.parsedContext.resolvedPageName {
+            parts.append("Trang: \(pageName)")
+        }
+        if let entryLabel = summary.entryTypeLabel {
+            parts.append(entryLabel)
+        }
+        if let headline = summary.headline {
+            parts.append("Quảng cáo: \(headline)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Body builder for `POST /api/crm/leads/{careCycleId}/convert-tier1`.
+    /// - When `useLinkedWorkerCccd == true` (`hasLinkedCccd12 == true`): preserves linked-profile contract (`target_project_id`, `use_linked_worker_cccd: true`, optional `note`).
+    /// - When `useLinkedWorkerCccd == false` (`!hasLinkedCccd12`): validates required root profile fields (`cccd`, `display_name`, `date_of_birth`, `gender`, `target_project_id`) and encodes explicit `NSNull()` for blank `phone`, `address`, `note` + `idempotency_key`.
     public static func buildConvertTier1Payload(
         targetProjectId: String,
         useLinkedWorkerCccd: Bool,
@@ -4478,55 +5001,82 @@ public enum CrmContract {
         gender: String? = nil,
         phone: String? = nil,
         address: String? = nil,
-        note: String? = nil
+        note: String? = nil,
+        idempotencyKey: String? = nil
     ) -> Result<[String: Any], CrmValidationFailure> {
         guard let cleanProjectId = normalizeProjectId(targetProjectId) else {
             return .failure(CrmValidationFailure(code: "TARGET_PROJECT_REQUIRED", message: CrmLabels.errorMessage(forCode: "TARGET_PROJECT_REQUIRED")))
         }
 
-        var body: [String: Any] = [
-            "target_project_id": cleanProjectId,
-            "use_linked_worker_cccd": useLinkedWorkerCccd
-        ]
-
         if useLinkedWorkerCccd {
-            // Omit `cccd` so backend reuses linked worker profile's verified 12-digit CCCD.
+            var body: [String: Any] = [
+                "target_project_id": cleanProjectId,
+                "use_linked_worker_cccd": true
+            ]
             if let cleanName = sanitizeSingleLine(displayName, maxLength: 160, collapseSpaces: true) {
                 body["display_name"] = cleanName
             }
+            if let cleanNote = sanitizeMultiline(note, maxLength: 1000) {
+                body["note"] = cleanNote
+            }
+            return .success(body)
+        }
+
+        guard let cleanCccd = normalizeStrictDigitsCccd12(cccd) else {
+            return .failure(CrmValidationFailure(
+                code: "WORKER_CCCD_12_INVALID",
+                message: "Số CCCD phải chỉ gồm chữ số, đúng 12 chữ số và khác 000000000000."
+            ))
+        }
+        guard let cleanName = sanitizeSingleLine(displayName, maxLength: 160, collapseSpaces: true) else {
+            return .failure(CrmValidationFailure(
+                code: "WORKER_DISPLAY_NAME_INVALID",
+                message: CrmLabels.errorMessage(forCode: "WORKER_DISPLAY_NAME_INVALID")
+            ))
+        }
+        let trimmedDob = dateOfBirth?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmedDob.isEmpty,
+              let isoDob = DirectEntryContract.normalizeValidCalendarIsoDate(trimmedDob) else {
+            return .failure(CrmValidationFailure(
+                code: "WORKER_DOB_REQUIRED",
+                message: "Vui lòng chọn ngày sinh hợp lệ."
+            ))
+        }
+        guard let normalizedGender = normalizeStep4Gender(gender) else {
+            return .failure(CrmValidationFailure(
+                code: "WORKER_GENDER_REQUIRED",
+                message: "Vui lòng chọn giới tính (Nam, Nữ hoặc Khác)."
+            ))
+        }
+
+        let trimmedPhone = phone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let phonePayloadValue: Any
+        if trimmedPhone.isEmpty {
+            phonePayloadValue = NSNull()
+        } else if trimmedPhone.contains("*") || containsSingleLineControlChar(trimmedPhone) {
+            return .failure(CrmValidationFailure(
+                code: "WORKER_PHONE_INVALID",
+                message: "Số điện thoại phụ không hợp lệ (không được gửi SĐT đang bị ẩn ***)."
+            ))
         } else {
-            guard let cleanCccd = normalizeCccd12(cccd) else {
-                return .failure(CrmValidationFailure(code: "WORKER_CCCD_12_INVALID", message: CrmLabels.errorMessage(forCode: "WORKER_CCCD_12_INVALID")))
-            }
-            guard let cleanName = sanitizeSingleLine(displayName, maxLength: 160, collapseSpaces: true) else {
-                return .failure(CrmValidationFailure(code: "WORKER_DISPLAY_NAME_INVALID", message: CrmLabels.errorMessage(forCode: "WORKER_DISPLAY_NAME_INVALID")))
-            }
-            body["cccd"] = cleanCccd
-            body["display_name"] = cleanName
+            phonePayloadValue = trimmedPhone
         }
 
-        if let rawDob = dateOfBirth?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDob.isEmpty {
-            guard let isoDob = DirectEntryContract.normalizeIsoDate(rawDob) else {
-                return .failure(CrmValidationFailure(code: "CRM_VALIDATION_ERROR", message: "Ngày sinh chưa đúng định dạng hợp lệ."))
-            }
-            body["date_of_birth"] = isoDob
-        }
-        if let cleanGender = sanitizeSingleLine(gender, maxLength: 32) {
-            body["gender"] = cleanGender
-        }
-        if let rawPhone = phone?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPhone.isEmpty {
-            guard let cleanPhone = normalizePhone(rawPhone) else {
-                return .failure(CrmValidationFailure(code: "CRM_VALIDATION_ERROR", message: "Số điện thoại chưa hợp lệ."))
-            }
-            body["phone"] = cleanPhone
-        }
-        if let cleanAddress = sanitizeSingleLine(address, maxLength: 500) {
-            body["address"] = cleanAddress
-        }
-        if let cleanNote = sanitizeMultiline(note, maxLength: 1000) {
-            body["note"] = cleanNote
-        }
+        let addressPayloadValue: Any = sanitizeSingleLine(address, maxLength: 500) ?? NSNull()
+        let notePayloadValue: Any = sanitizeMultiline(note, maxLength: 1000) ?? NSNull()
+        let resolvedIdemKey = sanitizeIdempotencyKey(idempotencyKey)
 
+        let body: [String: Any] = [
+            "cccd": cleanCccd,
+            "display_name": cleanName,
+            "date_of_birth": isoDob,
+            "gender": normalizedGender,
+            "phone": phonePayloadValue,
+            "address": addressPayloadValue,
+            "target_project_id": cleanProjectId,
+            "note": notePayloadValue,
+            "idempotency_key": resolvedIdemKey
+        ]
         return .success(body)
     }
 
@@ -5145,13 +5695,37 @@ public enum CrmContract {
             )
         }
 
+        let branches: [CrmCatalogBranch] = data.optObjectArray("branches").compactMap { obj in
+            let id = obj.optString("branch_id", "id")
+            guard !id.isEmpty else { return nil }
+            return CrmCatalogBranch(
+                branchId: id,
+                branchCode: obj.optString("branch_code"),
+                displayName: obj.optString("display_name", "name", defaultValue: id)
+            )
+        }
+
+        let channels: [CrmCatalogChannel] = data.optObjectArray("channels").compactMap { obj in
+            let id = obj.optString("channel_account_id", "id")
+            guard !id.isEmpty else { return nil }
+            return CrmCatalogChannel(
+                channelAccountId: id,
+                displayName: obj.optString("display_name", "name", defaultValue: id),
+                branchCode: obj.optNullableString("branch_code"),
+                channelKind: obj.optNullableString("channel_kind"),
+                active: obj.optBool("active", defaultValue: true)
+            )
+        }
+
         return CrmCatalogs(
             projects: projects,
             industrialParks: parks,
             provinces: provinces,
             activeCampaigns: campaigns,
             tags: tags,
-            crmAssignees: assignees
+            crmAssignees: assignees,
+            branches: branches,
+            channels: channels
         )
     }
 
@@ -5275,7 +5849,18 @@ public enum CrmContract {
             isAdsLocked: obj.optBool("is_ads_locked", defaultValue: false),
             tags: tags,
             version: obj.optInt("version", defaultValue: 1),
-            createdAt: obj.optString("created_at")
+            createdAt: obj.optString("created_at"),
+            sourceChannelAccountId: obj.optNullableString("source_channel_account_id"),
+            sourceChannelName: obj.optNullableString("source_channel_name"),
+            sourceExternalAccountId: CrmJsonValue.fromAny(obj["source_external_account_id"]).scalarStringValue,
+            sourceBranchId: obj.optNullableString("source_branch_id"),
+            sourceBranchCode: obj.optNullableString("source_branch_code"),
+            sourceBranchName: obj.optNullableString("source_branch_name"),
+            unconfiguredFacebookPage: obj.optBool("unconfigured_facebook_page", defaultValue: false),
+            latestEntryType: obj.optNullableString("latest_entry_type"),
+            latestAdId: CrmJsonValue.fromAny(obj["latest_ad_id"]).scalarStringValue,
+            latestAdName: obj.optNullableString("latest_ad_name"),
+            latestFbCampaignName: obj.optNullableString("latest_fb_campaign_name")
         )
         return item.sanitizedForRole(isAgentOnly: isAgentOnly)
     }
@@ -5414,7 +5999,18 @@ public enum CrmContract {
             isAdsLocked: cycleObj.optBool("is_ads_locked", defaultValue: false),
             version: cycleObj.optInt("version", defaultValue: 1),
             createdAt: cycleObj.optString("created_at"),
-            updatedAt: cycleObj.optString("updated_at")
+            updatedAt: cycleObj.optString("updated_at"),
+            sourceChannelAccountId: cycleObj.optNullableString("source_channel_account_id"),
+            sourceChannelName: cycleObj.optNullableString("source_channel_name"),
+            sourceExternalAccountId: CrmJsonValue.fromAny(cycleObj["source_external_account_id"]).scalarStringValue,
+            sourceBranchId: cycleObj.optNullableString("source_branch_id"),
+            sourceBranchCode: cycleObj.optNullableString("source_branch_code"),
+            sourceBranchName: cycleObj.optNullableString("source_branch_name"),
+            unconfiguredFacebookPage: cycleObj.optBool("unconfigured_facebook_page", defaultValue: false),
+            latestEntryType: cycleObj.optNullableString("latest_entry_type"),
+            latestAdId: CrmJsonValue.fromAny(cycleObj["latest_ad_id"]).scalarStringValue,
+            latestAdName: cycleObj.optNullableString("latest_ad_name"),
+            latestFbCampaignName: cycleObj.optNullableString("latest_fb_campaign_name")
         )
 
         let contact = CrmContactDetail(
@@ -6370,6 +6966,7 @@ public final class CrmService: @unchecked Sendable {
                 errorCode: "CRM_VALIDATION_ERROR"
             )
         }
+        let resolvedIdemKey = CrmContract.sanitizeIdempotencyKey(idempotencyKey)
         switch CrmContract.buildConvertTier1Payload(
             targetProjectId: targetProjectId,
             useLinkedWorkerCccd: useLinkedWorkerCccd,
@@ -6379,7 +6976,8 @@ public final class CrmService: @unchecked Sendable {
             gender: gender,
             phone: phone,
             address: address,
-            note: note
+            note: note,
+            idempotencyKey: resolvedIdemKey
         ) {
         case .failure(let err):
             return .failure(message: err.message, httpStatus: 400, errorCode: err.code)
@@ -6388,7 +6986,7 @@ public final class CrmService: @unchecked Sendable {
                 method: "POST",
                 path: "/api/crm/leads/\(cleanCycleId)/convert-tier1",
                 jsonBody: body,
-                additionalHeaders: idempotencyHeader(idempotencyKey)
+                additionalHeaders: ["Idempotency-Key": resolvedIdemKey]
             )
             let checked: (root: [String: Any]?, failure: MiniBiApiResult<CrmTier1CccdConvertResult>?) = checkOkEnvelope(response)
             if let failure = checked.failure { return failure }

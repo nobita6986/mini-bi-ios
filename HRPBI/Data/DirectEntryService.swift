@@ -374,6 +374,212 @@ public enum DirectEntryContract {
         }
         return HrpDateFormatting.isoToDisplay(trimmed)
     }
+
+    private static let profileCreatedAtDisplayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = HrpDateFormatting.vietnamTimeZone
+        f.dateFormat = "dd/MM/yyyy HH:mm"
+        return f
+    }()
+
+    private static let vietnamStrictIsoDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = HrpDateFormatting.vietnamTimeZone
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    /// Formats `created_by_display_name` with `"Chưa ghi nhận"` fallback when nil/empty.
+    public static func formatProfileCreatedByVi(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Chưa ghi nhận" : trimmed
+    }
+
+    /// Formats root profile `created_at` in `Asia/Ho_Chi_Minh` as `dd/MM/yyyy HH:mm` (fallback `"Chưa ghi nhận"`).
+    public static func formatProfileCreatedAtVi(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Chưa ghi nhận" }
+
+        let normalizedTimestamp: String = {
+            if trimmed.contains("T") { return trimmed }
+            if trimmed.count > 10, trimmed[trimmed.index(trimmed.startIndex, offsetBy: 10)] == " " {
+                var s = trimmed
+                let spaceIdx = s.index(s.startIndex, offsetBy: 10)
+                s.replaceSubrange(spaceIdx...spaceIdx, with: "T")
+                if s.range(of: #"[+-]\d{2}$"#, options: .regularExpression) != nil {
+                    s += ":00"
+                }
+                return s
+            }
+            return trimmed
+        }()
+
+        if normalizedTimestamp.contains("T") {
+            revisionFormatLock.lock()
+            let parsed = revisionIsoFractionalFormatter.date(from: normalizedTimestamp)
+                ?? revisionIsoStandardFormatter.date(from: normalizedTimestamp)
+            let formatted = parsed.map { profileCreatedAtDisplayFormatter.string(from: $0) }
+            revisionFormatLock.unlock()
+            if let formatted {
+                return formatted
+            }
+        }
+
+        if let dateOnly = parseValidVietnamIsoDate(trimmed) {
+            revisionFormatLock.lock()
+            let formatted = profileCreatedAtDisplayFormatter.string(from: dateOnly)
+            revisionFormatLock.unlock()
+            return formatted
+        }
+        return "Chưa ghi nhận"
+    }
+
+    /// Validates & normalizes `YYYY-MM-DD` (or `dd/MM/yyyy`) as a real Gregorian calendar date in `Asia/Ho_Chi_Minh`.
+    public static func normalizeValidCalendarIsoDate(_ raw: String?) -> String? {
+        guard let candidate = normalizeIsoDate(raw) else { return nil }
+        revisionFormatLock.lock()
+        defer { revisionFormatLock.unlock() }
+        guard let parsed = vietnamStrictIsoDateFormatter.date(from: candidate),
+              vietnamStrictIsoDateFormatter.string(from: parsed) == candidate else {
+            return nil
+        }
+        return candidate
+    }
+
+    /// Parses a valid `YYYY-MM-DD` (or `dd/MM/yyyy`) string into a `Date` anchored at 00:00 in `Asia/Ho_Chi_Minh`.
+    public static func parseValidVietnamIsoDate(_ raw: String?) -> Date? {
+        guard let candidate = normalizeValidCalendarIsoDate(raw) else { return nil }
+        revisionFormatLock.lock()
+        defer { revisionFormatLock.unlock() }
+        return vietnamStrictIsoDateFormatter.date(from: candidate)
+    }
+
+    /// Resolves smart off-date default, `DatePicker` bounds (`minDate...maxDate`), and Vietnamese overlap-prevention helper banner (PR #139 / PR #140).
+    public static func resolveSmartOffDateGuidance(
+        firstWorkDate: String? = nil,
+        suggestedOffDate: String? = nil,
+        subsequentEpisodeFirstWorkDate: String? = nil,
+        subsequentEpisodeProjectName: String? = nil,
+        targetFirstWorkDate: String? = nil,
+        targetProjectName: String? = nil,
+        todayVN: String = LeaveContract.todayVietnamIsoDate()
+    ) -> WorkerSmartOffDateGuidance {
+        let validTodayIso = normalizeValidCalendarIsoDate(todayVN) ?? LeaveContract.todayVietnamIsoDate()
+        let todayDate = parseValidVietnamIsoDate(validTodayIso) ?? Date()
+
+        let validFirstWorkIso = normalizeValidCalendarIsoDate(firstWorkDate)
+        let validSuggestedIso = normalizeValidCalendarIsoDate(suggestedOffDate)
+        let validSubsequentStartIso = normalizeValidCalendarIsoDate(subsequentEpisodeFirstWorkDate)
+        let validTargetStartIso = normalizeValidCalendarIsoDate(targetFirstWorkDate)
+
+        let nextStartIso = validSubsequentStartIso ?? validTargetStartIso
+        let maxDateIso: String = {
+            if let nextStartIso {
+                return min(validTodayIso, nextStartIso)
+            }
+            return validTodayIso
+        }()
+        let maxDate = parseValidVietnamIsoDate(maxDateIso) ?? todayDate
+
+        let minDateIso: String? = {
+            guard let fw = validFirstWorkIso, fw <= maxDateIso else { return nil }
+            return fw
+        }()
+        let minDate = minDateIso.flatMap { parseValidVietnamIsoDate($0) }
+
+        let defaultEffectiveDateIso: String = {
+            if let validSuggestedIso {
+                return validSuggestedIso
+            }
+            if let validTargetStartIso {
+                let capped = min(validTodayIso, validTargetStartIso)
+                if let fw = validFirstWorkIso {
+                    return max(fw, capped)
+                }
+                return capped
+            }
+            if let validSubsequentStartIso {
+                let capped = min(validTodayIso, validSubsequentStartIso)
+                if let fw = validFirstWorkIso {
+                    return max(fw, capped)
+                }
+                return capped
+            }
+            return validTodayIso
+        }()
+        let defaultEffectiveDate = parseValidVietnamIsoDate(defaultEffectiveDateIso) ?? maxDate
+        let defaultEffectiveDateUi = HrpDateFormatting.isoToDisplay(defaultEffectiveDateIso)
+
+        let cleanSubsequentProj = subsequentEpisodeProjectName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanTargetProj = targetProjectName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let nextProjectName: String? = !cleanSubsequentProj.isEmpty
+            ? cleanSubsequentProj
+            : (!cleanTargetProj.isEmpty ? cleanTargetProj : nil)
+
+        let helperBannerText: String? = {
+            guard let nextStartIso else { return nil }
+            let nextStartDisplay = HrpDateFormatting.isoToDisplay(nextStartIso)
+            let suggestedDisplay = defaultEffectiveDateUi
+            if let nextProjectName, !nextProjectName.isEmpty {
+                return "NLĐ đã sang dự án \(nextProjectName) từ \(nextStartDisplay). Hệ thống gợi ý ngày nghỉ \(suggestedDisplay) để không trùng đợt làm việc (có thể chọn ngày sớm hơn nếu NLĐ nghỉ trước đó)."
+            }
+            return "NLĐ đã có đợt làm việc mới từ \(nextStartDisplay). Hệ thống gợi ý ngày nghỉ \(suggestedDisplay) để không trùng đợt làm việc (có thể chọn ngày sớm hơn nếu NLĐ nghỉ trước đó)."
+        }()
+
+        return WorkerSmartOffDateGuidance(
+            defaultEffectiveDateIso: defaultEffectiveDateIso,
+            defaultEffectiveDateUi: defaultEffectiveDateUi,
+            defaultEffectiveDate: defaultEffectiveDate,
+            minDateIso: minDateIso,
+            minDate: minDate,
+            maxDateIso: maxDateIso,
+            maxDate: maxDate,
+            nextStartIso: nextStartIso,
+            nextProjectName: nextProjectName,
+            helperBannerText: helperBannerText
+        )
+    }
+}
+
+public struct WorkerSmartOffDateGuidance: Equatable, Sendable {
+    public let defaultEffectiveDateIso: String
+    public let defaultEffectiveDateUi: String
+    public let defaultEffectiveDate: Date
+    public let minDateIso: String?
+    public let minDate: Date?
+    public let maxDateIso: String
+    public let maxDate: Date
+    public let nextStartIso: String?
+    public let nextProjectName: String?
+    public let helperBannerText: String?
+
+    public init(
+        defaultEffectiveDateIso: String,
+        defaultEffectiveDateUi: String,
+        defaultEffectiveDate: Date,
+        minDateIso: String?,
+        minDate: Date?,
+        maxDateIso: String,
+        maxDate: Date,
+        nextStartIso: String?,
+        nextProjectName: String?,
+        helperBannerText: String?
+    ) {
+        self.defaultEffectiveDateIso = defaultEffectiveDateIso
+        self.defaultEffectiveDateUi = defaultEffectiveDateUi
+        self.defaultEffectiveDate = defaultEffectiveDate
+        self.minDateIso = minDateIso
+        self.minDate = minDate
+        self.maxDateIso = maxDateIso
+        self.maxDate = maxDate
+        self.nextStartIso = nextStartIso
+        self.nextProjectName = nextProjectName
+        self.helperBannerText = helperBannerText
+    }
 }
 
 private extension String {
@@ -1903,7 +2109,10 @@ public final class DirectEntryService: @unchecked Sendable {
             isBorrowedId: isBorrowedId,
             borrowedHolderFullName: borrowedHolderFullName,
             borrowedHolderCccdMasked: borrowedHolderCccdMasked,
-            borrowedHolderCccd: borrowedHolderCccd
+            borrowedHolderCccd: borrowedHolderCccd,
+            suggestedOffDate: DirectEntryContract.normalizeValidCalendarIsoDate(entryObj.optNullableString("suggested_off_date")),
+            subsequentEpisodeFirstWorkDate: DirectEntryContract.normalizeValidCalendarIsoDate(entryObj.optNullableString("subsequent_episode_first_work_date")),
+            subsequentEpisodeProjectName: entryObj.optNullableString("subsequent_episode_project_name")
         )
     }
 
@@ -2416,7 +2625,10 @@ public final class DirectEntryService: @unchecked Sendable {
             isBorrowedId: nextIsBorrowed,
             borrowedHolderFullName: nextBorrowedName,
             borrowedHolderCccdMasked: nextBorrowedMasked,
-            borrowedHolderCccd: nextBorrowedCccd
+            borrowedHolderCccd: nextBorrowedCccd,
+            suggestedOffDate: detail.suggestedOffDate,
+            subsequentEpisodeFirstWorkDate: detail.subsequentEpisodeFirstWorkDate,
+            subsequentEpisodeProjectName: detail.subsequentEpisodeProjectName
         )
     }
 
@@ -3881,7 +4093,8 @@ public final class DirectEntryService: @unchecked Sendable {
             episodeCount: obj.optInt("episode_count", defaultValue: activeEpisodes.count),
             activeEpisodes: activeEpisodes,
             loanHomeCandidates: loanHomeCandidates,
-            piiRedacted: obj.optBool("pii_redacted", "piiRedacted", defaultValue: false)
+            piiRedacted: obj.optBool("pii_redacted", "piiRedacted", defaultValue: false),
+            createdByDisplayName: obj.optNullableString("created_by_display_name", "createdByDisplayName")
         )
     }
 
@@ -3969,7 +4182,8 @@ public final class DirectEntryService: @unchecked Sendable {
             episodes: episodes,
             revisions: revisions,
             loanHomeCandidates: loanHomeCandidates,
-            piiRedacted: obj.optBool("pii_redacted", "piiRedacted", defaultValue: false)
+            piiRedacted: obj.optBool("pii_redacted", "piiRedacted", defaultValue: false),
+            createdByDisplayName: obj.optNullableString("created_by_display_name", "createdByDisplayName")
         )
     }
 
@@ -4029,7 +4243,9 @@ public final class DirectEntryService: @unchecked Sendable {
             resolvedAt: obj.optNullableString("resolved_at"),
             resolutionReason: obj.optNullableString("resolution_reason"),
             createdAt: obj.optString("created_at"),
-            notificationKind: obj.optNullableString("notification_kind")
+            notificationKind: obj.optNullableString("notification_kind"),
+            targetProjectName: obj.optNullableString("target_project_name"),
+            targetFirstWorkDate: DirectEntryContract.normalizeValidCalendarIsoDate(obj.optNullableString("target_first_work_date"))
         )
     }
 
