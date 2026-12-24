@@ -50,7 +50,7 @@ jobs:
     name: "Mode 1 & 2: Build, Unit Test & Upload to TestFlight"
     # Use macos-15-intel (Sequoia + Xcode 16.x) to avoid GitHub-hosted macOS arm64 runner capacity queue timeouts
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 80
 
     env:
       APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
