@@ -2809,11 +2809,11 @@ public final class MiniBiViewModel: ObservableObject {
             let t = (val ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? nil : t
         }
-        let candidateEntryIds = [
+        let candidateEntryIds: [String] = ([
             nonEmpty(detail?.entryId),
             nonEmpty(fallbackWorker?.entryId),
             nonEmpty(fallbackWorker?.maNld)
-        ].compactMap { $0 }
+        ] as [String?]).compactMap { $0 }
 
         let matchedTransferNotification: WorkerTransferNotificationItem? = {
             if let active = activeTransferNotificationContext,
@@ -11780,19 +11780,21 @@ public final class MiniBiViewModel: ObservableObject {
               let token = captureSessionToken() else {
             return false
         }
-        let intent = [
+        let c1: String = cccd ?? ""
+        let c2: String = displayName ?? ""
+        let c3: String = dateOfBirth ?? ""
+        let c4: String = gender ?? ""
+        let c5: String = phone ?? ""
+        let c6: String = address ?? ""
+        let c7: String = note ?? ""
+        let intentParts: [String] = [
             "convert",
             careCycleId,
             targetProjectId,
-            String(useLinkedWorkerCccd),
-            cccd ?? "",
-            displayName ?? "",
-            dateOfBirth ?? "",
-            gender ?? "",
-            phone ?? "",
-            address ?? "",
-            note ?? ""
-        ].joined(separator: "|")
+            useLinkedWorkerCccd ? "true" : "false",
+            c1, c2, c3, c4, c5, c6, c7
+        ]
+        let intent = intentParts.joined(separator: "|")
         let idemKey = resolveCrmIdempotencyKey(intent: intent)
         crmMutationBusy = true
         crmMutationError = nil
