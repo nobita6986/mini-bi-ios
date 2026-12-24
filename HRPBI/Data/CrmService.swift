@@ -4950,26 +4950,28 @@ public enum CrmContract {
         )
     }
 
-    /// Resolves Lead Detail header Fanpage badge & Ads headline (prioritizing latest `leadSources` with fallback to `cycle`).
+    /// Resolves Lead Detail header Fanpage badge & Ads headline (sorting `leadSources` newest-first by `capturedAt`, skipping empty headlines, with fallback to `cycle`).
     public static func resolveLeadDetailHeaderAttribution(
         cycle: CrmCareCycleDetailCycle,
         leadSources: [CrmLeadSource]
     ) -> (fanpageName: String?, adsHeadline: String?) {
-        let latestPageFromSources = leadSources.lazy.compactMap { $0.parsedContext.resolvedPageName }.first
-        let fanpageName = cycle.sourceChannelName ?? latestPageFromSources
+        let sorted: [CrmLeadSource] = leadSources.sorted { $0.capturedAt > $1.capturedAt }
+        let cycleChannelTrimmed: String = (cycle.sourceChannelName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cycleChannelFallback: String? = cycleChannelTrimmed.isEmpty ? nil : cycleChannelTrimmed
+        let fanpageName: String? = sorted.compactMap { $0.parsedContext.resolvedPageName }.first ?? cycleChannelFallback
 
-        let latestAdSource = leadSources.first { $0.parsedContext.hasAdsAttributionFields }
-        let adsHeadline: String? = {
-            if let src = latestAdSource, let headline = src.adsSummary.headline {
-                return headline
-            }
-            return HRPBI.formatCrmAdsSummary(
+        let sourceHeadline: String? = sorted.compactMap { $0.adsSummary.headline }.first
+        let adsHeadline: String?
+        if let sourceHeadline {
+            adsHeadline = sourceHeadline
+        } else {
+            adsHeadline = HRPBI.formatCrmAdsSummary(
                 entryType: cycle.latestEntryType,
                 fbCampaignName: cycle.latestFbCampaignName,
                 adName: cycle.latestAdName,
                 adId: cycle.latestAdId
             ).headline
-        }()
+        }
         return (fanpageName, adsHeadline)
     }
 
@@ -5049,7 +5051,7 @@ public enum CrmContract {
             ))
         }
 
-        let trimmedPhone = phone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedPhone: String = phone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let phonePayloadValue: Any
         if trimmedPhone.isEmpty {
             phonePayloadValue = NSNull()
@@ -5058,8 +5060,13 @@ public enum CrmContract {
                 code: "WORKER_PHONE_INVALID",
                 message: "Số điện thoại phụ không hợp lệ (không được gửi SĐT đang bị ẩn ***)."
             ))
+        } else if let normalizedPhone = normalizePhone(trimmedPhone) {
+            phonePayloadValue = normalizedPhone
         } else {
-            phonePayloadValue = trimmedPhone
+            return .failure(CrmValidationFailure(
+                code: "WORKER_PHONE_INVALID",
+                message: "Số điện thoại phụ chưa hợp lệ (cần 10–11 chữ số bắt đầu bằng 0)."
+            ))
         }
 
         let addressPayloadValue: Any = sanitizeSingleLine(address, maxLength: 500) ?? NSNull()

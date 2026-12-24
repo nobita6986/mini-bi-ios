@@ -11630,6 +11630,10 @@ public final class MiniBiViewModel: ObservableObject {
               let token = captureSessionToken() else {
             return
         }
+        if let existingId = crmSelectedLeadDetail?.cycle.careCycleId,
+           existingId.caseInsensitiveCompare(careCycleId) != .orderedSame {
+            crmSelectedLeadDetail = nil
+        }
         crmLeadDetailLoading = true
         crmLeadDetailError = nil
         let res = await crmService.fetchLeadDetail(
@@ -12795,10 +12799,12 @@ public final class MiniBiViewModel: ObservableObject {
                             )
                         }
                     } else if let targetCycleId = CrmContract.normalizeUuid(resolvedThread.resolvedCareCycleId) ?? normalizedCycleId {
+                        self.closeCrmInboxThread()
                         self.crmSelectedSubTab = .profiles
                         await self.loadCrmLeadDetail(careCycleId: targetCycleId)
                     }
                 } else if let fallbackCycleId = normalizedCycleId {
+                    self.closeCrmInboxThread()
                     self.crmSelectedSubTab = .profiles
                     await self.loadCrmLeadDetail(careCycleId: fallbackCycleId)
                 }

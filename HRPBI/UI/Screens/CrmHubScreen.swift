@@ -195,6 +195,7 @@ public struct CrmHubScreen: View {
         }
         .sheet(item: rootConvertBinding) { lead in
             CrmConvertLeadSheet(viewModel: viewModel, lead: lead)
+                .id(lead.careCycleId)
                 .hrpSheetPresentation(detents: [.large])
         }
         .sheet(isPresented: $isLeadDetailSheetPresented, onDismiss: {
@@ -204,7 +205,10 @@ public struct CrmHubScreen: View {
         }) {
             CrmLeadDetailSheet(
                 viewModel: viewModel,
-                careCycleId: activeLeadDetailCycleId ?? viewModel.crmSelectedLeadDetail?.cycle.careCycleId ?? ""
+                careCycleId: activeLeadDetailCycleId ?? viewModel.crmSelectedLeadDetail?.cycle.careCycleId ?? "",
+                onSwitchLeadDetail: { nextCycleId in
+                    openLeadDetail(careCycleId: nextCycleId)
+                }
             )
             .hrpSheetPresentation(detents: [.large])
         }
@@ -1664,7 +1668,12 @@ private struct CrmKanbanColumnView: View {
     }
 
     private func kanbanCard(for lead: CrmCareCycleItem) -> some View {
-        let canMove = !lead.stage.isQuickMoveLocked && lead.canQuickMoveStage(canManageCrm: canManageCrm)
+        let canMove: Bool = !lead.stage.isQuickMoveLocked && lead.canQuickMoveStage(canManageCrm: canManageCrm)
+        let fanpageBranchBadge: String? = lead.fanpageBranchBadgeText
+        let showUnconfiguredPageBadge: Bool = lead.unconfiguredFacebookPage
+        let entryTypeChip: String? = lead.leadListEntryTypeChipLabel
+        let adsHeadline: String? = lead.adsSummary.headline
+        let hasAttributionBadges: Bool = fanpageBranchBadge != nil || showUnconfiguredPageBadge || entryTypeChip != nil
         let callable: String? = {
             guard let raw = lead.primaryPhone?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty,
@@ -1702,6 +1711,44 @@ private struct CrmKanbanColumnView: View {
                             .font(.caption.monospacedDigit())
                             .foregroundColor(isMasked ? SemanticColors.textMuted : SemanticColors.textSecondary)
                             .lineLimit(1)
+                    }
+
+                    if hasAttributionBadges {
+                        HrpFlowLayout(spacing: 4, rowSpacing: 4) {
+                            if let fanpageBranchBadge {
+                                CrmSoftPill(
+                                    label: fanpageBranchBadge,
+                                    textColor: Color(hex: 0x1D4ED8),
+                                    bgColor: Color(hex: 0xEFF6FF)
+                                )
+                            }
+                            if showUnconfiguredPageBadge {
+                                CrmSoftPill(
+                                    label: "Page chưa gắn CN",
+                                    textColor: SemanticColors.warningText,
+                                    bgColor: SemanticColors.warningBg
+                                )
+                            }
+                            if let entryTypeChip {
+                                CrmSoftPill(
+                                    label: entryTypeChip,
+                                    textColor: Color(hex: 0x6D28D9),
+                                    bgColor: Color(hex: 0xF5F3FF)
+                                )
+                            }
+                        }
+                    }
+
+                    if let adsHeadline {
+                        HStack(spacing: 4) {
+                            Image(systemName: "megaphone.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(SemanticColors.infoText)
+                            Text("Quảng cáo: \(adsHeadline)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundColor(SemanticColors.infoText)
+                                .lineLimit(1)
+                        }
                     }
 
                     if let proj = lead.targetProjectName, !proj.isEmpty {
@@ -2930,6 +2977,7 @@ struct CrmQuickLogSheet: View {
 private struct CrmLeadDetailSheet: View {
     @ObservedObject var viewModel: MiniBiViewModel
     let careCycleId: String
+    var onSwitchLeadDetail: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var editingAppointment: CrmAppointment? = nil
@@ -2940,6 +2988,7 @@ private struct CrmLeadDetailSheet: View {
     @State private var isCreateDisputeSheetPresented: Bool = false
     @State private var embeddedZnsTarget: CrmInboxThreadDetail? = nil
     @State private var isEmbeddedZnsSheetPresented: Bool = false
+    @State private var pendingSwitchCycleIdAfterInboxDismiss: String? = nil
 
     private var detailQuickLogBinding: Binding<CrmCareCycleItem?> {
         Binding(
@@ -3041,6 +3090,7 @@ private struct CrmLeadDetailSheet: View {
         }
         .sheet(item: $viewModel.crmConvertTarget) { lead in
             CrmConvertLeadSheet(viewModel: viewModel, lead: lead)
+                .id(lead.careCycleId)
                 .hrpSheetPresentation(detents: [.large])
         }
         .sheet(isPresented: $isAppointmentSheetPresented) {
@@ -3085,14 +3135,29 @@ private struct CrmLeadDetailSheet: View {
             }
         }
         .sheet(item: detailInboxThreadBinding, onDismiss: {
-            if !careCycleId.isEmpty {
+            if let nextCycleId = pendingSwitchCycleIdAfterInboxDismiss {
+                pendingSwitchCycleIdAfterInboxDismiss = nil
+                if let onSwitchLeadDetail {
+                    onSwitchLeadDetail(nextCycleId)
+                } else {
+                    Task {
+                        await viewModel.loadCrmLeadDetail(careCycleId: nextCycleId)
+                        await viewModel.loadCrmLeadEmbeddedThread(careCycleId: nextCycleId, limit: 15)
+                    }
+                }
+            } else if !careCycleId.isEmpty {
                 Task { await viewModel.loadCrmLeadEmbeddedThread(careCycleId: careCycleId, limit: 15) }
             }
         }) { target in
             CrmInboxThreadSheet(
                 viewModel: viewModel,
                 conversationId: target.conversationId,
-                onRequestOpenLeadDetail: { _ in
+                onRequestOpenLeadDetail: { nextCycleId in
+                    let trimmedNext: String = nextCycleId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let currentCycleId: String = viewModel.crmSelectedLeadDetail?.cycle.careCycleId ?? careCycleId
+                    if !trimmedNext.isEmpty && trimmedNext.caseInsensitiveCompare(currentCycleId) != .orderedSame {
+                        pendingSwitchCycleIdAfterInboxDismiss = trimmedNext
+                    }
                     viewModel.closeCrmInboxThread()
                 }
             )
@@ -5191,12 +5256,20 @@ private struct CrmConvertLeadSheet: View {
             localError = "Vui lòng chọn giới tính (Nam, Nữ hoặc Khác)."
             return
         }
-        let cleanSecondaryPhone = secondaryPhoneInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanSecondaryPhone.contains("*") {
+        let cleanSecondaryPhone: String = secondaryPhoneInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedSecondaryPhone: String?
+        if cleanSecondaryPhone.isEmpty {
+            normalizedSecondaryPhone = nil
+        } else if cleanSecondaryPhone.contains("*") {
             localError = "Số điện thoại phụ không hợp lệ (không được nhập ký tự che ***)."
             return
+        } else if let validPhone = CrmContract.normalizePhone(cleanSecondaryPhone) {
+            normalizedSecondaryPhone = validPhone
+        } else {
+            localError = "Số điện thoại phụ chưa hợp lệ (cần 10–11 chữ số bắt đầu bằng 0)."
+            return
         }
-        let cleanAddress = addressInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAddress: String = addressInput.trimmingCharacters(in: .whitespacesAndNewlines)
 
         Task {
             let ok = await viewModel.convertCrmLeadTier1(
@@ -5207,7 +5280,7 @@ private struct CrmConvertLeadSheet: View {
                 displayName: cleanDisplayName,
                 dateOfBirth: isoDob,
                 gender: normalizedGender,
-                phone: cleanSecondaryPhone.isEmpty ? nil : cleanSecondaryPhone,
+                phone: normalizedSecondaryPhone,
                 address: cleanAddress.isEmpty ? nil : cleanAddress,
                 note: cleanNote.isEmpty ? nil : cleanNote
             )

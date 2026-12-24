@@ -21021,6 +21021,19 @@ final class HRPBTests: XCTestCase {
         guard case .failure(let phoneErr) = maskedPhoneErr else { XCTFail("Masked *** phone must never be sent"); return }
         XCTAssertEqual(phoneErr.code, "WORKER_PHONE_INVALID")
 
+        let invalidShortPhoneErr = CrmContract.buildConvertTier1Payload(
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "034099001234",
+            displayName: "Trần Thị Hương",
+            dateOfBirth: "2001-08-20",
+            gender: "FEMALE",
+            phone: "091234567"
+        )
+        guard case .failure(let shortErr) = invalidShortPhoneErr else { XCTFail("Short 9-digit secondary phone must fail"); return }
+        XCTAssertEqual(shortErr.code, "WORKER_PHONE_INVALID")
+        XCTAssertEqual(shortErr.message, "Số điện thoại phụ chưa hợp lệ (cần 10–11 chữ số bắt đầu bằng 0).")
+
         // 2. Gender normalization & primary phone notice formatting
         XCTAssertEqual(CrmContract.normalizeStep4Gender("Nam"), "MALE")
         XCTAssertEqual(CrmContract.normalizeStep4Gender("Nữ"), "FEMALE")
@@ -21075,7 +21088,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(bodyNullPhone["target_project_id"] as? String, projectId)
         XCTAssertEqual(bodyNullPhone["idempotency_key"] as? String, "step4-idem-null-phone")
 
-        // 4. Filled secondary phone -> trimmed string
+        // 4. Filled secondary phone -> validated & normalized (+84 912 345 678 -> 0912345678)
         MockURLProtocol.resetRecordedUrls()
         let secPhoneRes = await crm.convertTier1(
             careCycleId: cycleId,
@@ -21085,7 +21098,7 @@ final class HRPBTests: XCTestCase {
             displayName: "Trần Thị Hương",
             dateOfBirth: "2001-08-20",
             gender: "Khác",
-            phone: "  0977888999  ",
+            phone: " +84 912 345 678 ",
             address: " Yên Phong, Bắc Ninh ",
             note: " Nhận việc ca sáng ",
             idempotencyKey: "step4-idem-sec-phone"
@@ -21093,9 +21106,29 @@ final class HRPBTests: XCTestCase {
         if case .failure(let msg, _, _, _) = secPhoneRes { XCTFail("Expected success, got: \(msg)") }
         let bodySecPhone = try XCTUnwrap(Self.parseJsonDictionary(try XCTUnwrap(Self.recordedRequests(forBaseUrl: baseUrl).last).bodyString))
         XCTAssertEqual(bodySecPhone["gender"] as? String, "OTHER")
-        XCTAssertEqual(bodySecPhone["phone"] as? String, "0977888999")
+        XCTAssertEqual(bodySecPhone["phone"] as? String, "0912345678")
         XCTAssertEqual(bodySecPhone["address"] as? String, "Yên Phong, Bắc Ninh")
         XCTAssertEqual(bodySecPhone["note"] as? String, "Nhận việc ca sáng")
+
+        // Service-level client rejection on invalid secondary phone (zero HTTP call)
+        MockURLProtocol.resetRecordedUrls()
+        let badSvcPhoneRes = await crm.convertTier1(
+            careCycleId: cycleId,
+            targetProjectId: projectId,
+            useLinkedWorkerCccd: false,
+            cccd: "034099001234",
+            displayName: "Trần Thị Hương",
+            dateOfBirth: "2001-08-20",
+            gender: "Nữ",
+            phone: "091234567"
+        )
+        guard case .failure(let badMsg, _, let badCode, _) = badSvcPhoneRes else {
+            XCTFail("Expected WORKER_PHONE_INVALID failure")
+            return
+        }
+        XCTAssertEqual(badCode, "WORKER_PHONE_INVALID")
+        XCTAssertEqual(badMsg, "Số điện thoại phụ chưa hợp lệ (cần 10–11 chữ số bắt đầu bằng 0).")
+        XCTAssertTrue(Self.recordedRequests(forBaseUrl: baseUrl).isEmpty)
     }
 
     func testPr139_140_RootWorkerProfileCreatorAndVietnamTimestampFormatting() throws {
@@ -21315,6 +21348,36 @@ final class HRPBTests: XCTestCase {
         )
         XCTAssertEqual(headerAttr.fanpageName, "Fanpage Tuyển Dụng Hải Phòng")
         XCTAssertEqual(headerAttr.adsHeadline, "Quảng cáo #9988776655443322")
+
+        // Chronological order [AD_SOURCE_OLDER, ORGANIC_INBOX_NEWER]: newest-first sort picks newer fanpageName without shadowing older ad headline
+        let ascOrderSources: [CrmLeadSource] = [
+            CrmLeadSource(
+                leadSourceId: "ls-ad-older",
+                sourceChannel: .facebook,
+                rawContext: [
+                    "facebook_page_name": .string("Fanpage Cũ Tháng 10"),
+                    "entry_type": .string("CLICK_TO_MESSENGER"),
+                    "fb_campaign_name": .string("Camp KCN Quế Võ"),
+                    "ad_name": .string("Tuyển Nam Nữ Đi Làm Ngay")
+                ],
+                capturedAt: "2026-10-27T08:00:00Z"
+            ),
+            CrmLeadSource(
+                leadSourceId: "ls-organic-newer",
+                sourceChannel: .facebook,
+                rawContext: [
+                    "page_ten": .string("Fanpage Mới Tháng 11"),
+                    "entry_type": .string("ORGANIC_INBOX")
+                ],
+                capturedAt: "2026-10-28T09:00:00Z"
+            )
+        ]
+        let ascHeaderAttr = CrmContract.resolveLeadDetailHeaderAttribution(
+            cycle: detail.cycle,
+            leadSources: ascOrderSources
+        )
+        XCTAssertEqual(ascHeaderAttr.fanpageName, "Fanpage Mới Tháng 11")
+        XCTAssertEqual(ascHeaderAttr.adsHeadline, "Camp KCN Quế Võ · Tuyển Nam Nữ Đi Làm Ngay")
 
         // Fallback to cycle's latestFbCampaignName / latestAdName / latestAdId when leadSources have no ad fields
         let legacyFallbackDetail = try XCTUnwrap(CrmContract.parseLeadDetail([
