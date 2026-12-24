@@ -48,7 +48,8 @@ jobs:
   # ============================================================================
   ios-build-and-test:
     name: "Mode 1 & 2: Build, Unit Test & Upload to TestFlight"
-    runs-on: macos-latest
+    # Use macos-15-intel (Sequoia + Xcode 16.x) to avoid GitHub-hosted macOS arm64 runner capacity queue timeouts
+    runs-on: macos-15-intel
     timeout-minutes: 45
 
     env:
