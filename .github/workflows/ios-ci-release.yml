@@ -48,8 +48,8 @@ jobs:
   # ============================================================================
   ios-build-and-test:
     name: "Mode 1 & 2: Build, Unit Test & Upload to TestFlight"
-    # Use macos-15-intel (Sequoia + Xcode 16.x) to avoid GitHub-hosted macOS arm64 runner capacity queue timeouts
-    runs-on: macos-15-intel
+    # Use macos-26-intel (macOS 26 + Xcode 26.6 / iOS 26 SDK required by App Store Connect, avoiding arm64 queue timeouts)
+    runs-on: macos-26-intel
     timeout-minutes: 80
 
     env:
@@ -74,7 +74,9 @@ jobs:
         if: inputs.upload_from_release != 'true'
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            (curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip" \
+              && unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-pkg" \
+              && sudo sh "$RUNNER_TEMP/xcodegen-pkg/xcodegen/install.sh") || brew install xcodegen
           fi
           xcodegen generate
           ls -la HRPBI.xcodeproj
@@ -324,16 +326,19 @@ jobs:
           SHA256_VAL=$(shasum -a 256 "$IPA_PATH" | awk '{print $1}')
           TAG="${{ steps.version.outputs.tag }}"
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$IPA_PATH" --clobber
-          else
-            gh release create "$TAG" "$IPA_PATH" \
-              --title "HRP BI iOS $TAG (Build ${{ steps.version.outputs.build_number }})" \
-              --notes "### HRP BI iOS Release $TAG
+          RELEASE_NOTES="### HRP BI iOS Release $TAG
           - **MARKETING_VERSION**: \`${{ steps.version.outputs.marketing_version }}\`
           - **CURRENT_PROJECT_VERSION**: \`${{ steps.version.outputs.build_number }}\`
           - **File IPA**: \`${{ steps.version.outputs.ipa_filename }}\`
           - **SHA-256**: \`$SHA256_VAL\`"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_PATH" --clobber
+            gh release edit "$TAG" --title "HRP BI iOS $TAG (Build ${{ steps.version.outputs.build_number }})" --notes "$RELEASE_NOTES"
+          else
+            gh release create "$TAG" "$IPA_PATH" \
+              --title "HRP BI iOS $TAG (Build ${{ steps.version.outputs.build_number }})" \
+              --notes "$RELEASE_NOTES"
           fi
 
       - name: Download signed .ipa from GitHub Release (Fast Upload Mode)
