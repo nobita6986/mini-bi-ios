@@ -18294,19 +18294,18 @@ final class HRPBTests: XCTestCase {
         XCTAssertFalse(partnerOk)
         XCTAssertEqual(bridge.requestAuthCallCount, 0)
 
-        pushManager.updateSessionContext(PushDeviceSessionContext(
+        // PR #142: Internal HRP BoD (`isBodViewer: true`, `isPartner: false`) IS eligible for APNs registration
+        // (so BoD receives Asset Handover pushes), while Partner and unloaded-access sessions remain blocked.
+        let bodPushCtx = PushDeviceSessionContext(
             host: baseUrl,
             appUserId: "bod-01",
             isPartner: false,
             isBodViewer: true,
             crmAccessLoaded: true
-        ))
-        pushManager.requestAuthorizationAndRegisterIfEligible()
-        let bodOk = await pushManager.registerDeviceIfEligible()
-        XCTAssertFalse(bodOk)
-        XCTAssertEqual(bridge.requestAuthCallCount, 0)
+        )
+        XCTAssertTrue(bodPushCtx.isEligibleForPushRegistration)
 
-        // Unloaded CRM access also waits before registering (prevents BOD viewer leak before loadCrmAccess completes)
+        // Unloaded CRM access waits before registering
         pushManager.updateSessionContext(PushDeviceSessionContext(
             host: baseUrl,
             appUserId: "staff-01",
@@ -18318,7 +18317,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertFalse(unloadedOk)
         XCTAssertTrue(
             Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/api/push/devices") }.isEmpty,
-            "Partner, CRM_BOD_VIEWER, and unloaded-access sessions MUST make 0 calls to /api/push/devices"
+            "Partner and unloaded-access sessions MUST make 0 calls to /api/push/devices"
         )
 
         // 3. Eligible HRP staff registers device once -> exact payload + Origin + Cookie + 0 forbidden authority headers
@@ -21644,13 +21643,14 @@ final class HRPBTests: XCTestCase {
         XCTAssertNil(decodedLegacyWorker.offDaysSinceLeave)
         XCTAssertFalse(decodedLegacyWorker.isRecentOffEligible)
 
-        // 2. Context `request_creators` + `created_by_user_id` query building
+        // 2. Context `accountant_projects`, `supervisory_projects`, `request_creators` + `created_by_user_id` query building
         let ctx = SalaryAdvanceContract.parseContextResponse([
             "ok": true,
             "data": [
                 "is_project_accountant": true,
-                "assigned_accountant_projects": [
-                    ["project_id": "proj-1", "display_name": "Samsung Bắc Ninh"]
+                "accountant_projects": [
+                    ["project_id": "proj-1", "display_name": "Samsung Bắc Ninh"],
+                    ["project_id": "proj-2", "display_name": "Luxshare Bắc Giang"]
                 ],
                 "request_creators": [
                     ["user_id": "pm-01", "display_name": "Nguyễn QLDA 01"],
@@ -21660,9 +21660,23 @@ final class HRPBTests: XCTestCase {
         ])
         XCTAssertTrue(SalaryAdvanceContract.canOpenSalaryAdvanceWorkspace(ctx))
         XCTAssertEqual(SalaryAdvanceContract.defaultQueue(for: ctx), "ACCOUNTANT")
+        XCTAssertEqual(ctx.filterableProjects.map(\.projectId), ["proj-1", "proj-2"])
         XCTAssertEqual(ctx.requestCreators.count, 2)
         XCTAssertEqual(ctx.requestCreators[0].userId, "pm-01")
         XCTAssertEqual(ctx.requestCreators[0].displayName, "Nguyễn QLDA 01")
+
+        let supCtx = SalaryAdvanceContract.parseContextResponse([
+            "ok": true,
+            "data": [
+                "is_supervisory_viewer": true,
+                "supervisory_projects": [
+                    ["project_id": "proj-sup-1", "display_name": "Foxconn Quang Châu"]
+                ]
+            ]
+        ])
+        XCTAssertTrue(SalaryAdvanceContract.canOpenSalaryAdvanceWorkspace(supCtx))
+        XCTAssertEqual(SalaryAdvanceContract.defaultQueue(for: supCtx), "SUPERVISORY")
+        XCTAssertEqual(supCtx.filterableProjects.map(\.projectId), ["proj-sup-1"])
 
         let queryWithCreator = SalaryAdvanceContract.buildListRequestsQueryItems(
             queue: "ACCOUNTANT",
@@ -21850,7 +21864,12 @@ final class HRPBTests: XCTestCase {
         let actionBody = try XCTUnwrap(Self.parseJsonDictionary(actionReq.bodyString))
         XCTAssertEqual(actionBody["action"] as? String, "CONFIRM_DISBURSED")
         XCTAssertEqual(actionBody["expected_version"] as? Int, 4)
-        XCTAssertEqual(actionBody["note"] as? String, "Đã chi tiền mặt cho QLDA")
+        XCTAssertEqual(actionBody["message_text"] as? String, "Đã chi tiền mặt cho QLDA")
+        XCTAssertNil(actionBody["note"], "POST .../actions enforces strict allowedKeys and MUST NOT include 'note'")
+        XCTAssertEqual(
+            Set(actionBody.keys),
+            Set(["action", "expected_version", "message_text", "idempotency_key"])
+        )
     }
 
     func testPr142Sync_DirectEntryBankQrLeaveMetadataAdminDeleteEpisodeAndSelfApproverSkipReason() async throws {
@@ -21941,7 +21960,7 @@ final class HRPBTests: XCTestCase {
                 return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"entry_version":4}"#)
             }
             if path == "/api/direct-entry/entries/ep-388/admin-delete" && method == "POST" {
-                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"deleted":true}}"#)
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"result":{"deleted":true}}"#)
             }
             return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false}"#)
         }
@@ -22096,6 +22115,22 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(
             BackendHttpClient.codeMessagesVi["EPISODE_VERSION_CONFLICT"],
             "Dữ liệu đợt làm việc vừa thay đổi. Hệ thống đã tải lại phiên bản mới nhất."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_NOT_FOUND"],
+            "Không tìm thấy đợt làm việc cần xóa hoặc đợt làm việc không còn tồn tại."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_NOT_SUBMITTED"],
+            "Chỉ có thể xóa đợt làm việc đã hoàn tất gửi lên hệ thống."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_DELETE_INVALID_INPUT"],
+            "Thông tin yêu cầu xóa đợt làm việc không hợp lệ. Vui lòng kiểm tra lại lý do xóa."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_DELETE_UNAVAILABLE"],
+            "Chức năng xóa đợt làm việc hiện chưa khả dụng. Vui lòng thử lại sau."
         )
 
         // 4. [P2] Approvals Self-Approver Skip Reason
@@ -22433,5 +22468,14 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(vm.myAssetsHighlightedAssetId, "asset-mac-01")
         XCTAssertEqual(vm.myAssetsHoldingsData?.activeHoldings.count, 2)
         XCTAssertEqual(vm.myAssetsNotificationsUnreadCount, 1)
+        XCTAssertEqual(vm.totalNotificationBellBadgeCount, 1)
+
+        // Foreground resume refreshes GET /api/assets/notifications and BoD pure viewer registers APNs device
+        MockURLProtocol.resetRecordedUrls()
+        await vm.handleAppForegrounded()
+        XCTAssertTrue(
+            Self.recordedUrls(forBaseUrl: baseUrl).contains(where: { $0.contains("/api/assets/notifications") }),
+            "handleAppForegrounded() MUST refresh /api/assets/notifications"
+        )
     }
 }

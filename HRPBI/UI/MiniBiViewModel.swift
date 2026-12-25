@@ -388,6 +388,7 @@ public final class MiniBiViewModel: ObservableObject {
         max(0, unreadTransferNotificationCount)
             + max(0, unreadCrmNotificationCount)
             + max(0, unreadNotificationCount)
+            + max(0, myAssetsNotificationsUnreadCount)
     }
 
     public var shouldShowTransferNotificationBell: Bool {
@@ -396,8 +397,10 @@ public final class MiniBiViewModel: ObservableObject {
                 || !isCrmUnavailable
                 || unreadTransferNotificationCount > 0
                 || unreadCrmNotificationCount > 0
+                || myAssetsNotificationsUnreadCount > 0
                 || !transferNotifications.isEmpty
                 || !crmNotifications.isEmpty
+                || !myAssetsNotifications.isEmpty
                 || !notifications.isEmpty
         )
     }
@@ -830,6 +833,7 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvanceRequestsNextCursor: String?
     @Published public var salaryAdvanceRequestsHasMore: Bool = false
     @Published public var salaryAdvancePmBadgeCount: Int = 0
+    @Published public var salaryAdvanceListQueue: String = "PM"
     @Published public var salaryAdvanceListProjectFilter: String = "ALL"
     @Published public var salaryAdvanceListStateFilter: String = "ALL"
     @Published public var salaryAdvanceListEvidenceFilter: String = "ALL"
@@ -2106,6 +2110,7 @@ public final class MiniBiViewModel: ObservableObject {
         closeSalaryAdvanceSheet()
         salaryAdvanceRequests = []
         salaryAdvancePmBadgeCount = 0
+        salaryAdvanceListQueue = "PM"
         generalOverview = GeneralOverviewData()
         generalOverviewSnapshot = nil
         workforceDeepMetrics = WorkforceDeepMetricsData()
@@ -2417,6 +2422,8 @@ public final class MiniBiViewModel: ObservableObject {
             guard self.isSessionValid(token) else { return }
             await self.refreshCrmNotifications()
             guard self.isSessionValid(token) else { return }
+            await self.refreshAssetNotifications()
+            guard self.isSessionValid(token) else { return }
             if HrpBulletinContract.REMOTE_API_ENABLED {
                 await self.loadBulletins(category: .all, reset: true, notifyNewItems: true)
                 guard self.isSessionValid(token) else { return }
@@ -2591,6 +2598,7 @@ public final class MiniBiViewModel: ObservableObject {
         }
         await refreshTransferNotifications()
         await refreshCrmNotifications()
+        await refreshAssetNotifications()
         if crmAccessLoaded {
             syncPushNotificationRegistration(requestPermission: false)
         }
@@ -6248,6 +6256,14 @@ public final class MiniBiViewModel: ObservableObject {
         SalaryAdvanceContract.canShowPmSalaryAdvanceEntry(salaryAdvanceContext)
     }
 
+    public var canShowSalaryAdvanceEntryButton: Bool {
+        if SalaryAdvanceContract.canOpenSalaryAdvanceWorkspace(salaryAdvanceContext) {
+            return true
+        }
+        guard let caps = homeSummary?.capabilities else { return false }
+        return caps.isProjectAccountant || caps.isProjectManager || caps.isBod || caps.isFullAdmin
+    }
+
     public var selectedSalaryAdvanceWorker: SalaryAdvanceWorkerOption? {
         guard let selectedId = salaryAdvanceSelectedWorkerId else { return nil }
         return salaryAdvanceWorkers.first(where: { $0.workerEntryId == selectedId })
@@ -6285,7 +6301,7 @@ public final class MiniBiViewModel: ObservableObject {
                     return
                 }
                 let activeProjects = ctx.activeManagedProjects
-                self.salaryAdvanceContext = SalaryAdvanceActorContext(
+                let resolvedCtx = SalaryAdvanceActorContext(
                     appUserId: ctx.appUserId,
                     displayName: ctx.displayName,
                     authorizationDate: ctx.authorizationDate,
@@ -6295,8 +6311,12 @@ public final class MiniBiViewModel: ObservableObject {
                     isProjectAccountant: ctx.isProjectAccountant,
                     isSupervisoryViewer: ctx.isSupervisoryViewer,
                     managedProjects: activeProjects,
+                    accountantProjects: ctx.activeAccountantProjects,
+                    supervisoryProjects: ctx.activeSupervisoryProjects,
                     requestCreators: ctx.requestCreators
                 )
+                self.salaryAdvanceContext = resolvedCtx
+                self.salaryAdvanceListQueue = SalaryAdvanceContract.defaultQueue(for: resolvedCtx)
                 self.salaryAdvanceContextLoadedGeneration = token.generation
                 let currentProjectId = self.salaryAdvanceSelectedProjectId
                 let resolvedProjectId: String?
@@ -6333,6 +6353,10 @@ public final class MiniBiViewModel: ObservableObject {
 
         salaryAdvanceSheetOpen = true
         salaryAdvanceWorkspaceTab = canCreateAsPm ? "CREATE" : "LIST"
+        let availableQueueKeys = SalaryAdvanceContract.availableQueues(for: salaryAdvanceContext).map(\.key)
+        if !availableQueueKeys.contains(salaryAdvanceListQueue) {
+            salaryAdvanceListQueue = SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
+        }
         salaryAdvanceSelectedProjectId = resolvedProjectId
         salaryAdvanceWorkerSearch = ""
         salaryAdvanceWorkerEligibilityFilter = "ALL"
@@ -6758,6 +6782,15 @@ public final class MiniBiViewModel: ObservableObject {
         Task { await loadSalaryAdvanceRequests(append: false, cursor: nil) }
     }
 
+    public func updateSalaryAdvanceListQueue(_ queue: String) {
+        let clean = queue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let resolved = ["PM", "ACCOUNTANT", "SUPERVISORY"].contains(clean) ? clean : SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
+        guard salaryAdvanceListQueue != resolved else { return }
+        salaryAdvanceListQueue = resolved
+        salaryAdvanceListProjectFilter = "ALL"
+        Task { await loadSalaryAdvanceRequests(append: false, cursor: nil) }
+    }
+
     public func updateSalaryAdvanceListCreatorFilter(_ creatorUserId: String) {
         let clean = creatorUserId.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolved = (clean.isEmpty || clean.uppercased() == "ALL") ? "ALL" : clean
@@ -6796,7 +6829,10 @@ public final class MiniBiViewModel: ObservableObject {
             salaryAdvanceRequestsError = nil
         }
 
-        let activeQueue = SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
+        let availableQueueKeys = SalaryAdvanceContract.availableQueues(for: salaryAdvanceContext).map(\.key)
+        let activeQueue = availableQueueKeys.contains(salaryAdvanceListQueue)
+            ? salaryAdvanceListQueue
+            : SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
         let res = await salaryAdvanceService.listRequests(
             queue: activeQueue,
             projectFilter: salaryAdvanceListProjectFilter,
@@ -11396,6 +11432,10 @@ public final class MiniBiViewModel: ObservableObject {
             Task { await openMyAssetsSheet() }
             return
         }
+        if lowerPath == "/salary-advances" || lowerPath.hasPrefix("/salary-advances/") {
+            Task { await openSalaryAdvanceSheet() }
+            return
+        }
         if lowerPath == "/crm/inbox" || lowerPath.hasPrefix("/crm/inbox/") {
             func queryValue(_ names: String...) -> String? {
                 parsed?.queryItems?.first(where: { item in
@@ -13905,6 +13945,24 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
+    public func refreshAssetNotifications(limit: Int = 30) async {
+        guard let token = captureSessionToken(), isAuthenticated, currentUser?.isPartner != true else {
+            myAssetsNotifications = []
+            myAssetsNotificationsUnreadCount = 0
+            myAssetsNotificationsLoading = false
+            return
+        }
+        await runDeduplicatedSessionTask(key: "asset_notifications:\(limit)") { [weak self] innerToken in
+            guard let self, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            let res = await self.assetHoldingsService.fetchNotifications(limit: limit)
+            guard !Task.isCancelled, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            if case .success(let notifData, _) = res {
+                self.myAssetsNotifications = notifData.items
+                self.myAssetsNotificationsUnreadCount = max(0, notifData.unreadCount)
+            }
+        }
+    }
+
     public func adminDeleteWorkerEpisode(
         entryId: String,
         expectedVersion: Int,
@@ -13913,6 +13971,7 @@ public final class MiniBiViewModel: ObservableObject {
         guard let token = captureSessionToken(), isAuthenticated, currentUser?.isPartner != true else {
             return (false, nil, "Phiên đăng nhập không hợp lệ.")
         }
+        let openProfileWorkerId = selectedWorkerProfileDetail?.workerId ?? selectedWorkerDetail?.workerId
         let res = await directEntryService.adminDeleteWorkerEpisode(
             entryId: entryId,
             expectedVersion: expectedVersion,
@@ -13926,6 +13985,11 @@ public final class MiniBiViewModel: ObservableObject {
             selectedWorkerDetail = nil
             showBanner("Đã xóa đợt làm việc thành công.")
             await loadWorkers(resetPage: true, force: true)
+            if let wId = openProfileWorkerId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !wId.isEmpty,
+               selectedWorkerProfileDetail != nil {
+                await loadWorkerProfileDetail(workerId: wId, includeRevisions: true)
+            }
             return (true, nil, nil)
         case .failure(let message, let httpStatus, let errorCode, _):
             let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()

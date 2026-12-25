@@ -431,13 +431,13 @@ public struct PushDeviceSessionContext: Equatable, Sendable {
         self.crmAccessLoaded = crmAccessLoaded
     }
 
-    /// Eligible strictly for authenticated HRP staff once CRM access has resolved and neither Partner nor `CRM_BOD_VIEWER`.
+    /// Eligible for all authenticated internal HRP users (including BoD `isPureBodViewer` for Asset Handover pushes)
+    /// once CRM access has resolved; strictly blocks external Partner sessions.
     public var isEligibleForPushRegistration: Bool {
         !host.isEmpty
             && !appUserId.isEmpty
             && !isPartner
             && crmAccessLoaded
-            && !isBodViewer
     }
 }
 
@@ -506,6 +506,9 @@ public final class SystemPushNotificationBridge: PushSystemBridge, @unchecked Se
         let delivered = await center.deliveredNotifications()
         let matchedIds = delivered.compactMap { notif -> String? in
             let content = notif.request.content
+            if AssetPushPayload.parse(userInfo: content.userInfo) != nil {
+                return nil
+            }
             let threadId = content.threadIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let infoConv = (content.userInfo["conversation_id"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -855,12 +858,11 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         }
     }
 
-    /// Strictly permits `DELETE /api/push/devices` ONLY when the active session belongs to a non-Partner,
-    /// non-`CRM_BOD_VIEWER` HRP user whose `(host, appUserId)` matches the registered key prefix.
+    /// Strictly permits `DELETE /api/push/devices` ONLY when the active session belongs to a non-Partner
+    /// internal HRP user whose `(host, appUserId)` matches the registered key prefix.
     private func canCallDeleteApiLocked(force: Bool) -> Bool {
         guard let context = sessionContextInternal,
               !context.isPartner,
-              !context.isBodViewer,
               !context.host.isEmpty,
               !context.appUserId.isEmpty else {
             return false

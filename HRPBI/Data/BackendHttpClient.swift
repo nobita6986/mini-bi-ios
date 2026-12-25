@@ -338,6 +338,10 @@ public final class BackendHttpClient: @unchecked Sendable {
         "EPISODE_DELETE_FORBIDDEN": "Bạn không có quyền xóa đợt làm việc này.",
         "EPISODE_ALREADY_DELETED": "Đợt làm việc này đã được xóa trước đó.",
         "EPISODE_VERSION_CONFLICT": "Dữ liệu đợt làm việc vừa thay đổi. Hệ thống đã tải lại phiên bản mới nhất.",
+        "EPISODE_NOT_FOUND": "Không tìm thấy đợt làm việc cần xóa hoặc đợt làm việc không còn tồn tại.",
+        "EPISODE_NOT_SUBMITTED": "Chỉ có thể xóa đợt làm việc đã hoàn tất gửi lên hệ thống.",
+        "EPISODE_DELETE_INVALID_INPUT": "Thông tin yêu cầu xóa đợt làm việc không hợp lệ. Vui lòng kiểm tra lại lý do xóa.",
+        "EPISODE_DELETE_UNAVAILABLE": "Chức năng xóa đợt làm việc hiện chưa khả dụng. Vui lòng thử lại sau.",
         "SELF_REQUESTER_IS_APPROVER": "Người đề xuất là cấp duyệt bước này"
     ]
 

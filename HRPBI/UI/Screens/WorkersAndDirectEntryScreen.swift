@@ -2724,7 +2724,7 @@ public struct WorkersScreen: View {
                             .background(Color(hex: 0xF1F3F7))
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                            if viewModel.canShowPmSalaryAdvanceButton {
+                            if viewModel.canShowSalaryAdvanceEntryButton {
                                 Button {
                                     HapticsManager.selection()
                                     KeyboardDismissal.dismiss()
@@ -7735,7 +7735,8 @@ struct SalaryAdvanceWorkspaceView: View {
 
     @ViewBuilder
     private func requestListTab(theme: MiniBiThemePalette) -> some View {
-        let projects = viewModel.salaryAdvanceContext?.activeManagedProjects ?? []
+        let projects = viewModel.salaryAdvanceContext?.filterableProjects ?? []
+        let availableQueues = SalaryAdvanceContract.availableQueues(for: viewModel.salaryAdvanceContext)
         let requestCreators = viewModel.salaryAdvanceContext?.requestCreators ?? []
         let activeFilterCount = (viewModel.salaryAdvanceListProjectFilter != "ALL" ? 1 : 0)
             + (viewModel.salaryAdvanceListStateFilter != "ALL" ? 1 : 0)
@@ -7819,6 +7820,31 @@ struct SalaryAdvanceWorkspaceView: View {
                         .disabled(viewModel.salaryAdvanceRequestsLoading)
                     }
 
+                    if availableQueues.count > 1 {
+                        HStack(spacing: 6) {
+                            ForEach(availableQueues, id: \.key) { queueItem in
+                                let selected = viewModel.salaryAdvanceListQueue == queueItem.key
+                                Button {
+                                    viewModel.updateSalaryAdvanceListQueue(queueItem.key)
+                                } label: {
+                                    Text(queueItem.label)
+                                        .font(.caption.weight(selected ? .bold : .medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .frame(maxWidth: .infinity)
+                                        .background(selected ? theme.primaryLight : Color(hex: 0xF8FAFC))
+                                        .foregroundColor(selected ? theme.primary : SemanticColors.textSecondary)
+                                        .cornerRadius(8)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .stroke(selected ? theme.primary : SemanticColors.borderSubtle, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
                     if !requestCreators.isEmpty {
                         let selectedCreatorLabel: String = {
                             if viewModel.salaryAdvanceListCreatorFilter == "ALL" {
@@ -7873,13 +7899,13 @@ struct SalaryAdvanceWorkspaceView: View {
                         if projects.count > 1 {
                             let selectedProjLabel: String = {
                                 if viewModel.salaryAdvanceListProjectFilter == "ALL" {
-                                    return "Tất cả dự án quản lý"
+                                    return "Tất cả dự án"
                                 }
-                                return projects.first(where: { $0.projectId == viewModel.salaryAdvanceListProjectFilter })?.displayName ?? "Tất cả dự án quản lý"
+                                return projects.first(where: { $0.projectId == viewModel.salaryAdvanceListProjectFilter })?.displayName ?? "Tất cả dự án"
                             }()
 
                             Menu {
-                                Button("Tất cả dự án quản lý") {
+                                Button("Tất cả dự án") {
                                     viewModel.updateSalaryAdvanceListProjectFilter("ALL")
                                 }
                                 ForEach(projects) { p in

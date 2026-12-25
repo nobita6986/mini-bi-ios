@@ -2927,6 +2927,18 @@ public final class DirectEntryService: @unchecked Sendable {
                 errorCode: response.errorCode
             )
         }
+        if let root = response.jsonObject, let ok = root["ok"] as? Bool, !ok {
+            let (code, msg) = BackendHttpClient.extractErrorDetails(
+                statusCode: response.statusCode,
+                jsonObject: root,
+                rawBody: response.rawBody
+            )
+            return .failure(
+                message: msg ?? "Không thể xóa đợt làm việc này.",
+                httpStatus: response.statusCode,
+                errorCode: code ?? response.errorCode
+            )
+        }
         return .success(true, statusCode: response.statusCode)
     }
 

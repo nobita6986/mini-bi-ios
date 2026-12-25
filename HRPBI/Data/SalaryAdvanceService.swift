@@ -70,10 +70,31 @@ public struct SalaryAdvanceActorContext: Equatable, Sendable {
     public let isProjectAccountant: Bool
     public let isSupervisoryViewer: Bool
     public let managedProjects: [SalaryAdvanceManagedProjectOption]
+    public let accountantProjects: [SalaryAdvanceManagedProjectOption]
+    public let supervisoryProjects: [SalaryAdvanceManagedProjectOption]
     public let requestCreators: [SalaryAdvanceRequestCreatorOption]
 
     public var activeManagedProjects: [SalaryAdvanceManagedProjectOption] {
         managedProjects.filter { $0.active && !$0.projectId.isEmpty }
+    }
+
+    public var activeAccountantProjects: [SalaryAdvanceManagedProjectOption] {
+        accountantProjects.filter { $0.active && !$0.projectId.isEmpty }
+    }
+
+    public var activeSupervisoryProjects: [SalaryAdvanceManagedProjectOption] {
+        supervisoryProjects.filter { $0.active && !$0.projectId.isEmpty }
+    }
+
+    public var filterableProjects: [SalaryAdvanceManagedProjectOption] {
+        var seen: Set<String> = []
+        var out: [SalaryAdvanceManagedProjectOption] = []
+        for item in (activeManagedProjects + activeAccountantProjects + activeSupervisoryProjects) {
+            if seen.insert(item.projectId).inserted {
+                out.append(item)
+            }
+        }
+        return out
     }
 
     public init(
@@ -86,6 +107,8 @@ public struct SalaryAdvanceActorContext: Equatable, Sendable {
         isProjectAccountant: Bool = false,
         isSupervisoryViewer: Bool = false,
         managedProjects: [SalaryAdvanceManagedProjectOption] = [],
+        accountantProjects: [SalaryAdvanceManagedProjectOption] = [],
+        supervisoryProjects: [SalaryAdvanceManagedProjectOption] = [],
         requestCreators: [SalaryAdvanceRequestCreatorOption] = []
     ) {
         self.appUserId = appUserId
@@ -97,6 +120,8 @@ public struct SalaryAdvanceActorContext: Equatable, Sendable {
         self.isProjectAccountant = isProjectAccountant
         self.isSupervisoryViewer = isSupervisoryViewer
         self.managedProjects = managedProjects
+        self.accountantProjects = accountantProjects
+        self.supervisoryProjects = supervisoryProjects
         self.requestCreators = requestCreators
     }
 }
@@ -1054,19 +1079,37 @@ public enum SalaryAdvanceContract {
         guard let context else { return false }
         return canShowPmSalaryAdvanceEntry(context)
             || context.isProjectAccountant
+            || !context.activeAccountantProjects.isEmpty
+            || context.isSupervisoryViewer
+            || !context.activeSupervisoryProjects.isEmpty
             || context.isBod
             || context.isFullAdmin
-            || context.isSupervisoryViewer
+    }
+
+    public static func availableQueues(for context: SalaryAdvanceActorContext?) -> [(key: String, label: String)] {
+        guard let context else { return [] }
+        var queues: [(key: String, label: String)] = []
+        if context.isProjectAccountant || !context.activeAccountantProjects.isEmpty {
+            queues.append(("ACCOUNTANT", "Kế toán DA"))
+        }
+        if canShowPmSalaryAdvanceEntry(context) {
+            queues.append(("PM", "QLDA"))
+        }
+        if context.isSupervisoryViewer || !context.activeSupervisoryProjects.isEmpty || context.isBod || context.isFullAdmin {
+            queues.append(("SUPERVISORY", "Giám sát"))
+        }
+        return queues
     }
 
     public static func defaultQueue(for context: SalaryAdvanceActorContext?) -> String {
+        guard let context else { return "PM" }
         if canShowPmSalaryAdvanceEntry(context) {
             return "PM"
         }
-        if context?.isProjectAccountant == true {
+        if context.isProjectAccountant || !context.activeAccountantProjects.isEmpty {
             return "ACCOUNTANT"
         }
-        if context?.isBod == true || context?.isFullAdmin == true || context?.isSupervisoryViewer == true {
+        if context.isSupervisoryViewer || !context.activeSupervisoryProjects.isEmpty || context.isBod || context.isFullAdmin {
             return "SUPERVISORY"
         }
         return "PM"
@@ -1688,16 +1731,12 @@ public enum SalaryAdvanceContract {
         guard cleanIdem.count >= 8 else {
             throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Mã chống gửi trùng không hợp lệ."])
         }
-        var payload: [String: Any] = [
+        return [
             "action": cleanAction,
             "expected_version": max(1, expectedVersion),
             "message_text": cleanMsg.isEmpty ? NSNull() : cleanMsg,
             "idempotency_key": cleanIdem
         ]
-        if !cleanMsg.isEmpty {
-            payload["note"] = cleanMsg
-        }
-        return payload
     }
 
     public static func buildReserveEvidenceUploadPayload(
@@ -1791,6 +1830,20 @@ public enum SalaryAdvanceContract {
 
     public static func parseContextResponse(_ root: [String: Any]) -> SalaryAdvanceActorContext {
         let data = (root["data"] as? [String: Any]) ?? root
+        func parseProjectList(_ rawArray: [[String: Any]]) -> [SalaryAdvanceManagedProjectOption] {
+            rawArray.compactMap { item -> SalaryAdvanceManagedProjectOption? in
+                let pId = item.optString("project_id")
+                guard !pId.isEmpty else { return nil }
+                return SalaryAdvanceManagedProjectOption(
+                    projectId: pId,
+                    displayName: item.optString("display_name", defaultValue: pId),
+                    active: item.optBool("active", defaultValue: true),
+                    hasActiveAccountant: item.optBool("has_active_accountant", defaultValue: true),
+                    accountantUserId: item.optNullableString("accountant_user_id"),
+                    accountantDisplayName: item.optNullableString("accountant_display_name")
+                )
+            }
+        }
         let projects = data.optObjectArray("managed_projects").compactMap { item -> SalaryAdvanceManagedProjectOption? in
             let pId = item.optString("project_id")
             guard !pId.isEmpty else { return nil }
@@ -1803,6 +1856,11 @@ public enum SalaryAdvanceContract {
                 accountantDisplayName: item.optNullableString("accountant_display_name")
             )
         }
+        let rawAccountantArr = data.optObjectArray("accountant_projects")
+        let accountantProjects = parseProjectList(
+            rawAccountantArr.isEmpty ? data.optObjectArray("assigned_accountant_projects") : rawAccountantArr
+        )
+        let supervisoryProjects = parseProjectList(data.optObjectArray("supervisory_projects"))
         let requestCreators = data.optObjectArray("request_creators").compactMap { item -> SalaryAdvanceRequestCreatorOption? in
             let uid = item.optString("user_id", "app_user_id")
             guard !uid.isEmpty else { return nil }
@@ -1818,9 +1876,11 @@ public enum SalaryAdvanceContract {
             isFullAdmin: data.optBool("is_full_admin"),
             isBod: data.optBool("is_bod"),
             isProjectManager: data.optBool("is_project_manager"),
-            isProjectAccountant: data.optBool("is_project_accountant"),
-            isSupervisoryViewer: data.optBool("is_supervisory_viewer"),
+            isProjectAccountant: data.optBool("is_project_accountant") || !accountantProjects.isEmpty,
+            isSupervisoryViewer: data.optBool("is_supervisory_viewer") || !supervisoryProjects.isEmpty,
             managedProjects: projects,
+            accountantProjects: accountantProjects,
+            supervisoryProjects: supervisoryProjects,
             requestCreators: requestCreators
         )
     }
