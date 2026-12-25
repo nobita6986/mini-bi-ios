@@ -19346,7 +19346,11 @@ final class HRPBTests: XCTestCase {
         await vm.loadCrmAccess()
         try await Task.sleep(nanoseconds: 60_000_000)
         XCTAssertNil(pushManager.pendingDeepLink)
-        XCTAssertEqual(bridge.requestAuthCallCount, 1, "CRM_BOD_VIEWER MUST NOT trigger push authorization or registration")
+        XCTAssertEqual(
+            bridge.requestAuthCallCount,
+            2,
+            "PR #142: Internal HRP CRM_BOD_VIEWER registers APNs push for Asset Handover notifications while still blocking CRM Inbox deep-links"
+        )
         XCTAssertNil(vm.crmInboxSelectedConversationId)
         XCTAssertTrue(
             Self.recordedUrls(forBaseUrl: baseUrl).filter { $0.contains("/api/crm/inbox") }.isEmpty,
