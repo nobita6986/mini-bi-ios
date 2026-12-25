@@ -1154,7 +1154,9 @@ public struct HomeScreen: View {
                     title: "Ứng lương NLĐ cần xử lý (\(sa.totalAttentionCount))",
                     subtitle: "Thiếu thông tin: \(sa.needsInfoCount) · Chụp lại: \(sa.retakeRequiredCount) · Chờ tải chứng từ: \(sa.notUploadedCount)"
                 ) {
-                    viewModel.navigateTo(.workers)
+                    if !viewModel.visibleWorkerTabs.isEmpty {
+                        viewModel.navigateTo(.workers)
+                    }
                     Task { await viewModel.openSalaryAdvanceSheet() }
                 }
             }
@@ -1501,13 +1503,20 @@ public struct HomeScreen: View {
                     : nil,
                 badgeIsDanger: (card.vendorFinance?.overdueEntryCount ?? 0) > 0,
                 isDegraded: ranked.status == .degraded,
-                actionTitle: HomeLabels.openOnWebAction,
+                actionTitle: card.canViewVendorFinance ? HomeLabels.openOnWebAction : "Mở ứng lương",
                 theme: theme
             ) {
-                viewModel.openWebPath(HomeCardPartnerFinance.webVendorFinancePath)
+                if card.canViewVendorFinance {
+                    viewModel.openWebPath(HomeCardPartnerFinance.webVendorFinancePath)
+                } else {
+                    if !viewModel.visibleWorkerTabs.isEmpty {
+                        viewModel.navigateTo(.workers)
+                    }
+                    Task { await viewModel.openSalaryAdvanceSheet() }
+                }
             }
 
-            if let vf = card.vendorFinance {
+            if card.canViewVendorFinance, let vf = card.vendorFinance {
                 HStack(alignment: .top, spacing: 8) {
                     homeNumericKpiColumn(
                         label: "Quá hạn trả",
@@ -1558,16 +1567,20 @@ public struct HomeScreen: View {
                     title: "Ứng lương NLĐ (Kế toán)",
                     subtitle: "Đang mở: \(sa.openCount) (\(HomeLabels.formatVnd(sa.openAmountVnd))) · Chờ đối chiếu: \(sa.pendingReviewCount)"
                 ) {
-                    viewModel.navigateTo(.workers)
+                    if !viewModel.visibleWorkerTabs.isEmpty {
+                        viewModel.navigateTo(.workers)
+                    }
                     Task { await viewModel.openSalaryAdvanceSheet() }
                 }
             }
 
-            homeHairlineActionRow(
-                title: "Báo cáo công nợ đối tác",
-                subtitle: "Xem chi tiết và đối chiếu trên giao diện Web"
-            ) {
-                viewModel.openWebPath(HomeCardPartnerFinance.webFinanceReportsPath)
+            if card.canViewVendorFinance {
+                homeHairlineActionRow(
+                    title: "Báo cáo công nợ đối tác",
+                    subtitle: "Xem chi tiết và đối chiếu trên giao diện Web"
+                ) {
+                    viewModel.openWebPath(HomeCardPartnerFinance.webFinanceReportsPath)
+                }
             }
         }
         .padding(16)
@@ -1743,16 +1756,14 @@ public struct HomeScreen: View {
             }
 
             if let sa = card.salaryAdvanceSupervisory {
-                VStack(alignment: .leading, spacing: 4) {
-                    homeHairlineDivider
-                    Text("Giám sát ứng lương tháng")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(SemanticColors.textSecondary)
-                        .padding(.top, 8)
-                    Text("Đã duyệt: \(HomeLabels.formatVnd(sa.approvedMonthAmountVnd)) · Đang mở: \(sa.openCount) · Chờ đối chiếu: \(sa.pendingReviewCount)")
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundColor(SemanticColors.textPrimary)
+                homeHairlineActionRow(
+                    title: "Giám sát ứng lương tháng",
+                    subtitle: "Đã duyệt: \(HomeLabels.formatVnd(sa.approvedMonthAmountVnd)) · Đang mở: \(sa.openCount) · Chờ đối chiếu: \(sa.pendingReviewCount)"
+                ) {
+                    if !viewModel.visibleWorkerTabs.isEmpty {
+                        viewModel.navigateTo(.workers)
+                    }
+                    Task { await viewModel.openSalaryAdvanceSheet(preferredQueue: "SUPERVISORY") }
                 }
             }
 

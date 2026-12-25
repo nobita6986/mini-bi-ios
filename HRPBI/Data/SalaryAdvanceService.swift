@@ -1724,8 +1724,48 @@ public enum SalaryAdvanceContract {
             throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Thao tác xử lý không hợp lệ."])
         }
         let cleanMsg = messageText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if cleanAction == "PROVIDE_INFO" && cleanMsg.isEmpty {
-            throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Vui lòng nhập nội dung phản hồi bổ sung thông tin cho Kế toán."])
+        if cleanAction == "PROVIDE_INFO" {
+            if cleanMsg.isEmpty {
+                throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Vui lòng nhập nội dung phản hồi bổ sung thông tin cho Kế toán."])
+            }
+            if cleanMsg.count > 2000 {
+                throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Nội dung phản hồi bổ sung thông tin không được vượt quá 2.000 ký tự."])
+            }
+        } else if cleanAction == "REQUEST_INFO" {
+            if cleanMsg.isEmpty {
+                throw NSError(
+                    domain: "SalaryAdvance",
+                    code: 400,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_MESSAGE_REQUIRED"]
+                            ?? "Vui lòng nhập nội dung yêu cầu bổ sung thông tin (1–2.000 ký tự)."
+                    ]
+                )
+            }
+            if cleanMsg.count > 2000 {
+                throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Nội dung yêu cầu bổ sung thông tin không được vượt quá 2.000 ký tự."])
+            }
+        } else if cleanAction == "REJECT" {
+            if cleanMsg.isEmpty {
+                throw NSError(
+                    domain: "SalaryAdvance",
+                    code: 400,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_REQUIRED"]
+                            ?? "Vui lòng nhập lý do từ chối hoặc hủy đơn ứng lương (1–1.000 ký tự)."
+                    ]
+                )
+            }
+            if cleanMsg.count > 1000 {
+                throw NSError(
+                    domain: "SalaryAdvance",
+                    code: 400,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_TOO_LONG"]
+                            ?? "Lý do không được vượt quá 1.000 ký tự."
+                    ]
+                )
+            }
         }
         let cleanIdem = idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard cleanIdem.count >= 8 else {
@@ -1748,8 +1788,8 @@ public enum SalaryAdvanceContract {
         idempotencyKey: String
     ) throws -> [String: Any] {
         let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard ["image/jpeg", "image/png", "image/webp"].contains(cleanMime) else {
-            throw NSError(domain: "SalaryAdvance", code: 422, userInfo: [NSLocalizedDescriptionKey: "Ảnh chứng từ chỉ hỗ trợ định dạng JPG, PNG hoặc WEBP."])
+        guard ["image/jpeg", "image/png"].contains(cleanMime) else {
+            throw NSError(domain: "SalaryAdvance", code: 422, userInfo: [NSLocalizedDescriptionKey: "Ảnh chứng từ chỉ hỗ trợ định dạng JPG hoặc PNG."])
         }
         guard sizeBytes > 0 && sizeBytes <= Int64(evidenceMaxBytes) else {
             throw NSError(domain: "SalaryAdvance", code: 422, userInfo: [NSLocalizedDescriptionKey: "Dung lượng ảnh chứng từ vượt quá giới hạn 10 MB."])
@@ -1784,6 +1824,96 @@ public enum SalaryAdvanceContract {
         ]
     }
 
+    /// Builds strict 8-key request body for `POST /api/salary-advance/requests/{requestId}/evidence/review`.
+    /// - `evidence_kind`: strictly `"CASH_HANDOVER_PHOTO"` or `"BANK_TRANSFER_RECEIPT"` (never `"CASH_RECEIPT"`).
+    /// - When `evidence_kind == "BANK_TRANSFER_RECEIPT"`, BOTH portrait lock keys MUST be `NSNull()` (`null`).
+    public static func buildReviewEvidencePayload(
+        expectedVersion: Int,
+        evidenceVersion: Int,
+        decision: String,
+        evidenceKind: String?,
+        expectedWorkerPortraitDocumentId: String?,
+        expectedWorkerPortraitVersion: Int?,
+        note: String?,
+        idempotencyKey: String
+    ) throws -> [String: Any] {
+        let cleanDecision = decision.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard cleanDecision == "REVIEWED" || cleanDecision == "RETAKE_REQUIRED" else {
+            throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Quyết định đối chiếu chứng từ không hợp lệ."])
+        }
+        guard evidenceVersion >= 1 else {
+            throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Phiên bản ảnh chứng từ không hợp lệ."])
+        }
+
+        let rawKind = (evidenceKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let resolvedEvidenceKind: String = (rawKind == "BANK_TRANSFER_RECEIPT")
+            ? "BANK_TRANSFER_RECEIPT"
+            : "CASH_HANDOVER_PHOTO"
+
+        let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if cleanDecision == "RETAKE_REQUIRED" && cleanNote.isEmpty {
+            throw NSError(
+                domain: "SalaryAdvance",
+                code: 400,
+                userInfo: [
+                    NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_REQUIRED"]
+                        ?? "Vui lòng nhập lý do yêu cầu chụp lại chứng từ (1–1.000 ký tự)."
+                ]
+            )
+        }
+        if cleanNote.count > 1000 {
+            throw NSError(
+                domain: "SalaryAdvance",
+                code: 400,
+                userInfo: [
+                    NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_TOO_LONG"]
+                        ?? "Ghi chú đối chiếu chứng từ không được vượt quá 1.000 ký tự."
+                ]
+            )
+        }
+
+        let cleanIdem = idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanIdem.count >= 8 else {
+            throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Mã chống gửi trùng không hợp lệ."])
+        }
+
+        let portraitDocField: Any
+        let portraitVerField: Any
+        if resolvedEvidenceKind == "BANK_TRANSFER_RECEIPT" {
+            portraitDocField = NSNull()
+            portraitVerField = NSNull()
+        } else {
+            let cleanDocId = (expectedWorkerPortraitDocumentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanVer = expectedWorkerPortraitVersion ?? 0
+            if cleanDecision == "REVIEWED" && (cleanDocId.isEmpty || cleanVer < 1) {
+                let msg = describeSalaryAdvanceError(
+                    code: "SALARY_ADVANCE_WORKER_PORTRAIT_MISSING",
+                    httpStatus: 422,
+                    fallback: nil
+                )
+                throw NSError(domain: "SalaryAdvance", code: 422, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+            if !cleanDocId.isEmpty && cleanVer >= 1 {
+                portraitDocField = cleanDocId
+                portraitVerField = cleanVer
+            } else {
+                portraitDocField = NSNull()
+                portraitVerField = NSNull()
+            }
+        }
+
+        return [
+            "expected_version": max(1, expectedVersion),
+            "evidence_version": evidenceVersion,
+            "decision": cleanDecision,
+            "evidence_kind": resolvedEvidenceKind,
+            "expected_worker_portrait_document_id": portraitDocField,
+            "expected_worker_portrait_version": portraitVerField,
+            "note": cleanNote.isEmpty ? NSNull() : cleanNote,
+            "idempotency_key": cleanIdem
+        ]
+    }
+
     public static func describeSalaryAdvanceError(code: String?, httpStatus: Int, fallback: String?) -> String {
         switch code?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
         case "SALARY_ADVANCE_PROJECT_MANAGER_REQUIRED":
@@ -1809,6 +1939,21 @@ public enum SalaryAdvanceContract {
         case "SALARY_ADVANCE_STATE_CONFLICT":
             return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_STATE_CONFLICT"]
                 ?? "Trạng thái đơn tạm ứng đã thay đổi trước đó. Vui lòng tải lại để cập nhật."
+        case "SALARY_ADVANCE_WORKER_PORTRAIT_MISSING":
+            return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_WORKER_PORTRAIT_MISSING"]
+                ?? "Hồ sơ NLĐ hiện chưa có ảnh chân dung để đối chiếu chứng từ tiền mặt. Vui lòng cập nhật ảnh chân dung NLĐ trước khi xác nhận đã đối chiếu."
+        case "SALARY_ADVANCE_PORTRAIT_LOCK_INVALID":
+            return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_PORTRAIT_LOCK_INVALID"]
+                ?? "Thông tin đối chiếu ảnh chân dung NLĐ không hợp lệ với loại chứng từ đã tải lên."
+        case "SALARY_ADVANCE_MESSAGE_REQUIRED":
+            return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_MESSAGE_REQUIRED"]
+                ?? "Vui lòng nhập nội dung yêu cầu bổ sung thông tin (1–2.000 ký tự)."
+        case "SALARY_ADVANCE_REASON_REQUIRED":
+            return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_REQUIRED"]
+                ?? "Vui lòng nhập lý do từ chối hoặc yêu cầu chụp lại chứng từ (1–1.000 ký tự)."
+        case "SALARY_ADVANCE_REASON_TOO_LONG":
+            return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_TOO_LONG"]
+                ?? "Lý do không được vượt quá 1.000 ký tự."
         case "SALARY_ADVANCE_UNAVAILABLE":
             return "Hệ thống tạm thời chưa xử lý được yêu cầu. Vui lòng thử lại."
         default:
@@ -2030,19 +2175,30 @@ public enum SalaryAdvanceContract {
         )
     }
 
-    public static func parseRequestSummary(_ obj: [String: Any], fallback30d: SalaryAdvanceWorkerRollingAdvanceSummary? = nil) -> SalaryAdvanceRequestSummary {
-        let portraitMeta: SalaryAdvanceWorkerPortraitMeta? = {
-            guard let p = obj["worker_portrait"] as? [String: Any] else { return nil }
-            let docId = p.optString("document_id")
-            guard !docId.isEmpty else { return nil }
-            return SalaryAdvanceWorkerPortraitMeta(
-                documentId: docId,
-                version: max(1, p.optInt("version", defaultValue: 1)),
-                mimeType: p.optString("mime_type", defaultValue: "image/jpeg"),
-                sizeBytes: p.optInt64("size_bytes") ?? 0,
-                checksumSha256: p.optString("checksum_sha256")
-            )
-        }()
+    private static func parseWorkerPortraitMetaObject(_ raw: [String: Any]?) -> SalaryAdvanceWorkerPortraitMeta? {
+        guard let raw else { return nil }
+        let p = (raw["current_portrait"] as? [String: Any])
+            ?? (raw["worker_portrait"] as? [String: Any])
+            ?? raw
+        let docId = p.optString("document_id", "worker_portrait_document_id")
+        guard !docId.isEmpty else { return nil }
+        return SalaryAdvanceWorkerPortraitMeta(
+            documentId: docId,
+            version: max(1, p.optInt("version", "worker_portrait_version", defaultValue: 1)),
+            mimeType: p.optString("mime_type", defaultValue: "image/jpeg"),
+            sizeBytes: p.optInt64("size_bytes") ?? 0,
+            checksumSha256: p.optString("checksum_sha256")
+        )
+    }
+
+    public static func parseRequestSummary(
+        _ obj: [String: Any],
+        fallback30d: SalaryAdvanceWorkerRollingAdvanceSummary? = nil,
+        fallbackPortrait: SalaryAdvanceWorkerPortraitMeta? = nil
+    ) -> SalaryAdvanceRequestSummary {
+        let portraitMeta: SalaryAdvanceWorkerPortraitMeta? = parseWorkerPortraitMetaObject(obj["worker_portrait"] as? [String: Any])
+            ?? parseWorkerPortraitMetaObject(obj["worker_portrait_comparison"] as? [String: Any])
+            ?? fallbackPortrait
 
         let bankQrMeta: SalaryAdvanceWorkerBankQrMeta? = {
             guard let q = obj["worker_bank_qr"] as? [String: Any] else { return nil }
@@ -2200,7 +2356,9 @@ public enum SalaryAdvanceContract {
         let data = (root["data"] as? [String: Any]) ?? root
         let reqObj = (data["request"] as? [String: Any]) ?? data
         let rootSummary30d = parseRolling30dSummary(data["worker_advance_30d_summary"] as? [String: Any])
-        let summary = parseRequestSummary(reqObj, fallback30d: rootSummary30d)
+        let rootPortrait = parseWorkerPortraitMetaObject(data["worker_portrait_comparison"] as? [String: Any])
+            ?? parseWorkerPortraitMetaObject(data["worker_portrait"] as? [String: Any])
+        let summary = parseRequestSummary(reqObj, fallback30d: rootSummary30d, fallbackPortrait: rootPortrait)
 
         let events = data.optObjectArray("events").enumerated().compactMap { idx, ev -> SalaryAdvanceEventItem? in
             let eid = ev.optString("event_id")
@@ -2640,6 +2798,60 @@ public final class SalaryAdvanceService {
         }
         httpClient.invalidateBinaryCache()
         return .success(SalaryAdvanceContract.parseRequestDetail(finalizeRoot), statusCode: finalizeResp.statusCode)
+    }
+
+    /// `POST /api/salary-advance/requests/{requestId}/evidence/review`
+    public func reviewEvidence(
+        requestId: String,
+        expectedVersion: Int,
+        evidenceVersion: Int,
+        decision: String,
+        evidenceKind: String?,
+        expectedWorkerPortraitDocumentId: String?,
+        expectedWorkerPortraitVersion: Int?,
+        note: String?,
+        idempotencyKey: String
+    ) async -> MiniBiApiResult<SalaryAdvanceRequestDetail> {
+        let cleanId = requestId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else {
+            return .failure(message: "Không xác định được mã yêu cầu ứng lương.")
+        }
+        let payload: [String: Any]
+        do {
+            payload = try SalaryAdvanceContract.buildReviewEvidencePayload(
+                expectedVersion: expectedVersion,
+                evidenceVersion: evidenceVersion,
+                decision: decision,
+                evidenceKind: evidenceKind,
+                expectedWorkerPortraitDocumentId: expectedWorkerPortraitDocumentId,
+                expectedWorkerPortraitVersion: expectedWorkerPortraitVersion,
+                note: note,
+                idempotencyKey: idempotencyKey
+            )
+        } catch {
+            return .failure(message: error.localizedDescription)
+        }
+
+        let encodedId = cleanId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanId
+        let cleanIdem = idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/salary-advance/requests/\(encodedId)/evidence/review",
+            jsonBody: payload,
+            additionalHeaders: ["Idempotency-Key": cleanIdem]
+        )
+        guard response.isSuccess, let root = response.jsonObject else {
+            return .failure(
+                message: SalaryAdvanceContract.describeSalaryAdvanceError(
+                    code: response.errorCode,
+                    httpStatus: response.statusCode,
+                    fallback: response.errorMessage
+                ),
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        return .success(SalaryAdvanceContract.parseRequestDetail(root), statusCode: response.statusCode)
     }
 
     public func fetchWorkerHistoryForRequest(

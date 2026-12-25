@@ -120,10 +120,28 @@ public enum DirectEntryContract {
         return nil
     }
 
-    /// Validates BoD/Admin episode deletion reason (`3..500` trimmed chars).
+    /// Replaces control characters `/[\u0000-\u001f\u007f-\u009f]/u` (including `\n`, `\r`, `\t`) with `" "`,
+    /// collapses whitespace runs, and trims leading/trailing whitespace before validation & JSON serialization.
+    public static func normalizeEpisodeDeleteReason(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        var scalars = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x001F || (v >= 0x007F && v <= 0x009F) {
+                scalars.append(" ")
+            } else {
+                scalars.append(scalar)
+            }
+        }
+        return String(scalars)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Validates BoD/Admin episode deletion reason (`3..500` normalized chars).
     public static func validateEpisodeDeleteReason(_ raw: String?) -> String? {
-        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 3 && trimmed.count <= 500 else {
+        let normalized = normalizeEpisodeDeleteReason(raw)
+        guard normalized.count >= 3 && normalized.count <= 500 else {
             return BackendHttpClient.codeMessagesVi["EPISODE_DELETE_REASON_INVALID"]
                 ?? "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự."
         }
@@ -2899,8 +2917,8 @@ public final class DirectEntryService: @unchecked Sendable {
         guard !cleanId.isEmpty else {
             return .failure(message: "Không tìm thấy mã định danh đợt làm việc NLĐ.")
         }
-        let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let reasonErr = DirectEntryContract.validateEpisodeDeleteReason(trimmedReason) {
+        let normalizedReason = DirectEntryContract.normalizeEpisodeDeleteReason(reason)
+        if let reasonErr = DirectEntryContract.validateEpisodeDeleteReason(normalizedReason) {
             return .failure(
                 message: reasonErr,
                 httpStatus: 400,
@@ -2911,7 +2929,7 @@ public final class DirectEntryService: @unchecked Sendable {
         let encoded = cleanId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanId
         let body: [String: Any] = [
             "expected_version": max(1, expectedVersion),
-            "reason": trimmedReason,
+            "reason": normalizedReason,
             "idempotency_key": cleanIdemKey
         ]
         let response = await httpClient.request(

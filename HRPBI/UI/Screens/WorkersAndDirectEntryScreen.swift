@@ -2569,7 +2569,9 @@ public struct WorkersScreen: View {
         let handoffsActionableCount = viewModel.crmHandoffs?.actionableTotalCount ?? 0
 
         Group {
-            if visibleTabs.isEmpty {
+            if viewModel.salaryAdvanceSheetOpen {
+                SalaryAdvanceWorkspaceView(viewModel: viewModel)
+            } else if visibleTabs.isEmpty {
                 if viewModel.canAccessNewWorkerEntry {
                     VStack(spacing: 14) {
                         ZStack {
@@ -2633,8 +2635,6 @@ public struct WorkersScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(24)
                 }
-            } else if viewModel.salaryAdvanceSheetOpen {
-                SalaryAdvanceWorkspaceView(viewModel: viewModel)
             } else {
                 ZStack(alignment: .bottomTrailing) {
                     VStack(spacing: 0) {
@@ -2991,12 +2991,13 @@ public struct WorkersScreen: View {
         .background(SemanticColors.canvasCalm)
         .dismissKeyboardOnTapOutside()
         .onAppear {
+            if (viewModel.currentUser?.canAttemptPmSalaryAdvanceContext == true || viewModel.canShowSalaryAdvanceEntryButton)
+                && viewModel.salaryAdvanceContext == nil {
+                Task { await viewModel.loadSalaryAdvanceContext() }
+            }
             guard !viewModel.visibleWorkerTabs.isEmpty else { return }
             if viewModel.workers.isEmpty {
                 Task { await viewModel.loadWorkers(resetPage: true) }
-            }
-            if viewModel.currentUser?.canAttemptPmSalaryAdvanceContext == true && viewModel.salaryAdvanceContext == nil {
-                Task { await viewModel.loadSalaryAdvanceContext() }
             }
             if viewModel.crmHandoffs == nil
                 && !viewModel.crmHandoffsLoading
@@ -6974,6 +6975,7 @@ struct SalaryAdvanceWorkspaceView: View {
         case listSearch
         case actionNote
         case evidenceCaption
+        case evidenceReviewNote
         case messageDraft
     }
 
@@ -6984,6 +6986,7 @@ struct SalaryAdvanceWorkspaceView: View {
     @State private var confirmDisbursedNote: String = ""
     @State private var showRejectConfirmSheet: Bool = false
     @State private var rejectReasonNote: String = ""
+    @State private var evidenceReviewNoteDraft: String = ""
     @State private var evidencePhotoItems: [PhotosPickerItem] = []
     @State private var showEvidenceCamera: Bool = false
 
@@ -7006,6 +7009,44 @@ struct SalaryAdvanceWorkspaceView: View {
         )
 
         VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button {
+                    HapticsManager.selection()
+                    KeyboardDismissal.dismiss()
+                    viewModel.closeSalaryAdvanceSheet()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: viewModel.currentDestination == .workers ? "chevron.left" : "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(viewModel.currentDestination == .workers ? "Quay lại" : "Đóng")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundColor(theme.primary)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("salary_advance_close_button")
+
+                Spacer()
+
+                Text("Ứng lương người lao động")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(SemanticColors.textPrimary)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Color.clear.frame(width: 56, height: 1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.white)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(SemanticColors.cardHairline)
+                    .frame(height: 0.75)
+            }
+
             if canCreateAsPm {
                 // Visual Calm Underline Sub-Tab Bar
                 HrpUnderlineTabs(
@@ -8239,6 +8280,7 @@ struct SalaryAdvanceWorkspaceView: View {
                         requestDetailPmActionsCard(req: req, theme: theme)
                         if req.paymentMethod.uppercased() == "CASH"
                             || req.allowedActions.canUploadEvidence
+                            || req.allowedActions.canReviewEvidence
                             || !detail.evidenceVersions.isEmpty {
                             requestDetailCashEvidenceCard(detail: detail, theme: theme)
                         }
@@ -8975,7 +9017,7 @@ struct SalaryAdvanceWorkspaceView: View {
                     .font(.caption.weight(.bold))
                     .foregroundColor(theme.primary)
 
-                Text("Chọn tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi (JPG, PNG, WEBP · ≤ 10 MB/ảnh).")
+                Text("Chọn tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi (JPG, PNG · ≤ 10 MB/ảnh).")
                     .font(.caption2)
                     .foregroundColor(SemanticColors.textSecondary)
 
@@ -9076,6 +9118,116 @@ struct SalaryAdvanceWorkspaceView: View {
                             evidencePhotoItems = []
                         }
                     }
+                }
+            }
+
+            if req.allowedActions.canReviewEvidence {
+                Divider()
+                Text("Đối chiếu chứng từ (Kế toán dự án)")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(theme.primary)
+
+                if !req.allowedActions.canUploadEvidence,
+                   let evErr = viewModel.salaryAdvanceEvidenceError,
+                   !evErr.isEmpty {
+                    Text(evErr)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SemanticColors.dangerText)
+                }
+
+                TextField(
+                    "Ghi chú đối chiếu (bắt buộc khi yêu cầu chụp lại, tối đa 1.000 ký tự)...",
+                    text: Binding(
+                        get: { evidenceReviewNoteDraft },
+                        set: { evidenceReviewNoteDraft = String($0.prefix(1000)) }
+                    ),
+                    axis: .vertical
+                )
+                .lineLimit(2...4)
+                .focused($focusedField, equals: .evidenceReviewNote)
+                .font(.subheadline)
+                .padding(10)
+                .background(Color(hex: 0xF8FAFC))
+                .cornerRadius(8)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                )
+                .id(FocusedField.evidenceReviewNote)
+
+                HStack(spacing: 8) {
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        let noteToSend = evidenceReviewNoteDraft
+                        Task {
+                            let ok = await viewModel.submitSalaryAdvanceEvidenceReview(
+                                decision: "REVIEWED",
+                                note: noteToSend
+                            )
+                            if ok {
+                                evidenceReviewNoteDraft = ""
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if viewModel.salaryAdvanceEvidenceReviewSubmitting {
+                                ProgressView().tint(.white).scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "checkmark.seal.fill")
+                            }
+                            Text("Xác nhận đã đối chiếu")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(SemanticColors.successText)
+                        .foregroundColor(.white)
+                        .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.salaryAdvanceEvidenceReviewSubmitting || viewModel.salaryAdvanceEvidenceUploading)
+                    .accessibilityIdentifier("salary_advance_evidence_review_approve_button")
+
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        let trimmedNote = evidenceReviewNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmedNote.isEmpty else {
+                            viewModel.salaryAdvanceEvidenceError = "Vui lòng nhập lý do yêu cầu chụp lại chứng từ (1–1.000 ký tự)."
+                            focusedField = .evidenceReviewNote
+                            return
+                        }
+                        Task {
+                            let ok = await viewModel.submitSalaryAdvanceEvidenceReview(
+                                decision: "RETAKE_REQUIRED",
+                                note: trimmedNote
+                            )
+                            if ok {
+                                evidenceReviewNoteDraft = ""
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
+                            Text("Yêu cầu chụp lại")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(SemanticColors.warningBg)
+                        .foregroundColor(SemanticColors.warningText)
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(SemanticColors.warningBorder, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.salaryAdvanceEvidenceReviewSubmitting || viewModel.salaryAdvanceEvidenceUploading)
+                    .accessibilityIdentifier("salary_advance_evidence_review_retake_button")
                 }
             }
         }

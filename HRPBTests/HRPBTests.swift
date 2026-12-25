@@ -22482,4 +22482,282 @@ final class HRPBTests: XCTestCase {
             "handleAppForegrounded() MUST refresh /api/assets/notifications"
         )
     }
+
+    @MainActor
+    func testPr142ReviewerFixes_EvidenceReviewPortraitLockUpdatingProfileBannerAssetsAndMultilineAdminDeleteReason() async throws {
+        let strictReviewAllowedKeys: Set<String> = [
+            "expected_version",
+            "evidence_version",
+            "decision",
+            "evidence_kind",
+            "expected_worker_portrait_document_id",
+            "expected_worker_portrait_version",
+            "note",
+            "idempotency_key"
+        ]
+
+        // 1a. CASH_HANDOVER_PHOTO + REVIEWED locks worker portrait (and normalizes empty/"CASH_RECEIPT" -> "CASH_HANDOVER_PHOTO")
+        let cashReviewed = try SalaryAdvanceContract.buildReviewEvidencePayload(
+            expectedVersion: 5,
+            evidenceVersion: 2,
+            decision: "REVIEWED",
+            evidenceKind: nil,
+            expectedWorkerPortraitDocumentId: "doc-portrait-88",
+            expectedWorkerPortraitVersion: 3,
+            note: nil,
+            idempotencyKey: "idem-ev-rev-cash-001"
+        )
+        XCTAssertEqual(Set(cashReviewed.keys), strictReviewAllowedKeys)
+        XCTAssertEqual(cashReviewed["expected_version"] as? Int, 5)
+        XCTAssertEqual(cashReviewed["evidence_version"] as? Int, 2)
+        XCTAssertEqual(cashReviewed["decision"] as? String, "REVIEWED")
+        XCTAssertEqual(cashReviewed["evidence_kind"] as? String, "CASH_HANDOVER_PHOTO")
+        XCTAssertEqual(cashReviewed["expected_worker_portrait_document_id"] as? String, "doc-portrait-88")
+        XCTAssertEqual(cashReviewed["expected_worker_portrait_version"] as? Int, 3)
+        XCTAssertNotNil(cashReviewed["note"] as? NSNull)
+
+        // Missing worker portrait on CASH_HANDOVER_PHOTO + REVIEWED fails early with SALARY_ADVANCE_WORKER_PORTRAIT_MISSING
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildReviewEvidencePayload(
+                expectedVersion: 5,
+                evidenceVersion: 2,
+                decision: "REVIEWED",
+                evidenceKind: "CASH_HANDOVER_PHOTO",
+                expectedWorkerPortraitDocumentId: nil,
+                expectedWorkerPortraitVersion: nil,
+                note: nil,
+                idempotencyKey: "idem-ev-rev-missing-p"
+            )
+        )
+
+        // RETAKE_REQUIRED requires 1..1000 char note
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildReviewEvidencePayload(
+                expectedVersion: 5,
+                evidenceVersion: 2,
+                decision: "RETAKE_REQUIRED",
+                evidenceKind: "CASH_HANDOVER_PHOTO",
+                expectedWorkerPortraitDocumentId: "doc-portrait-88",
+                expectedWorkerPortraitVersion: 3,
+                note: "   ",
+                idempotencyKey: "idem-ev-rev-retake-empty"
+            )
+        )
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildReviewEvidencePayload(
+                expectedVersion: 5,
+                evidenceVersion: 2,
+                decision: "RETAKE_REQUIRED",
+                evidenceKind: "CASH_HANDOVER_PHOTO",
+                expectedWorkerPortraitDocumentId: "doc-portrait-88",
+                expectedWorkerPortraitVersion: 3,
+                note: String(repeating: "A", count: 1001),
+                idempotencyKey: "idem-ev-rev-retake-long"
+            )
+        )
+        let cashRetake = try SalaryAdvanceContract.buildReviewEvidencePayload(
+            expectedVersion: 5,
+            evidenceVersion: 2,
+            decision: "RETAKE_REQUIRED",
+            evidenceKind: "CASH_RECEIPT",
+            expectedWorkerPortraitDocumentId: "doc-portrait-88",
+            expectedWorkerPortraitVersion: 3,
+            note: "Ảnh bị mờ mặt NLĐ, vui lòng chụp lại rõ nét",
+            idempotencyKey: "idem-ev-rev-retake-ok"
+        )
+        XCTAssertEqual(cashRetake["evidence_kind"] as? String, "CASH_HANDOVER_PHOTO")
+        XCTAssertEqual(cashRetake["decision"] as? String, "RETAKE_REQUIRED")
+        XCTAssertEqual(cashRetake["note"] as? String, "Ảnh bị mờ mặt NLĐ, vui lòng chụp lại rõ nét")
+
+        // 1b. BANK_TRANSFER_RECEIPT MUST send explicit NSNull() (`null`) for BOTH portrait lock fields even if portrait is present!
+        let bankReceiptReviewed = try SalaryAdvanceContract.buildReviewEvidencePayload(
+            expectedVersion: 6,
+            evidenceVersion: 1,
+            decision: "REVIEWED",
+            evidenceKind: "BANK_TRANSFER_RECEIPT",
+            expectedWorkerPortraitDocumentId: "doc-portrait-should-be-null",
+            expectedWorkerPortraitVersion: 9,
+            note: "Bill chuyển khoản VCB khớp số tiền",
+            idempotencyKey: "idem-ev-rev-bank-001"
+        )
+        XCTAssertEqual(Set(bankReceiptReviewed.keys), strictReviewAllowedKeys)
+        XCTAssertEqual(bankReceiptReviewed["evidence_kind"] as? String, "BANK_TRANSFER_RECEIPT")
+        XCTAssertNotNil(bankReceiptReviewed["expected_worker_portrait_document_id"] as? NSNull)
+        XCTAssertNotNil(bankReceiptReviewed["expected_worker_portrait_version"] as? NSNull)
+
+        // 1c. REJECT (1..1000), REQUEST_INFO (1..2000), and image/webp rejection
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildTransitionActionPayload(
+                action: "REJECT",
+                expectedVersion: 2,
+                messageText: "",
+                idempotencyKey: "idem-rej-empty-01"
+            )
+        )
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildTransitionActionPayload(
+                action: "REJECT",
+                expectedVersion: 2,
+                messageText: String(repeating: "R", count: 1001),
+                idempotencyKey: "idem-rej-long-01"
+            )
+        )
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildTransitionActionPayload(
+                action: "REQUEST_INFO",
+                expectedVersion: 2,
+                messageText: "   ",
+                idempotencyKey: "idem-info-empty-01"
+            )
+        )
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildTransitionActionPayload(
+                action: "REQUEST_INFO",
+                expectedVersion: 2,
+                messageText: String(repeating: "I", count: 2001),
+                idempotencyKey: "idem-info-long-01"
+            )
+        )
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildReserveEvidenceUploadPayload(
+                expectedVersion: 2,
+                mimeType: "image/webp",
+                sizeBytes: 1024,
+                sha256: String(repeating: "a", count: 64),
+                captionNote: nil,
+                idempotencyKey: "idem-webp-reject-01"
+            )
+        )
+
+        // 1d. End-to-end HTTP POST /api/salary-advance/requests/{id}/evidence/review + multiline admin-delete reason
+        let baseUrl = "https://rev-pr142-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let client = makeMockHttpClientForHost(baseUrl)
+        let saService = SalaryAdvanceService(httpClient: client)
+        let deService = DirectEntryService(httpClient: client)
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/salary-advance/requests/req-bank-77/evidence/review" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"request":{"request_id":"req-bank-77","request_state":"APPROVED","evidence_review_state":"REVIEWED","version":7}}}"#
+                )
+            }
+            if path == "/api/direct-entry/entries/ep-multiline-1/admin-delete" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"result":{"deleted":true}}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false}"#)
+        }
+
+        let reviewRes = await saService.reviewEvidence(
+            requestId: "req-bank-77",
+            expectedVersion: 6,
+            evidenceVersion: 1,
+            decision: "REVIEWED",
+            evidenceKind: "BANK_TRANSFER_RECEIPT",
+            expectedWorkerPortraitDocumentId: "doc-portrait-ignored",
+            expectedWorkerPortraitVersion: 4,
+            note: "Đã đối chiếu bill CK",
+            idempotencyKey: "idem-http-ev-rev-77"
+        )
+        guard case .success(let reviewedDetail, _) = reviewRes else {
+            XCTFail("Expected reviewEvidence HTTP call to succeed")
+            return
+        }
+        XCTAssertEqual(reviewedDetail.request.evidenceReviewState, "REVIEWED")
+        XCTAssertEqual(reviewedDetail.request.version, 7)
+        let revReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: {
+                $0.method == "POST" && $0.url.hasSuffix("/api/salary-advance/requests/req-bank-77/evidence/review")
+            })
+        )
+        XCTAssertEqual(Self.headerValue(revReq.headers, name: "Idempotency-Key"), "idem-http-ev-rev-77")
+        let revJson = try XCTUnwrap(Self.parseJsonDictionary(revReq.bodyString))
+        XCTAssertEqual(Set(revJson.keys), strictReviewAllowedKeys)
+        XCTAssertEqual(revJson["evidence_kind"] as? String, "BANK_TRANSFER_RECEIPT")
+        XCTAssertNotNil(revJson["expected_worker_portrait_document_id"] as? NSNull)
+        XCTAssertNotNil(revJson["expected_worker_portrait_version"] as? NSNull)
+
+        // 2. HomeSummaryPayload.updatingProfileBanner MUST preserve non-nil myAssetsSummary + BoD quick-launch & supervisory capability
+        let summaryWithBannerRes = HomeService.parseHomeSummaryResponse([
+            "ok": true,
+            "data": [
+                "today_vn": "2026-12-25",
+                "actor": ["app_user_id": "u-1", "display_name": "NV Test"],
+                "capabilities": [:],
+                "profile_banner": [
+                    "profile_state": "INCOMPLETE",
+                    "read_only": false,
+                    "href": "/profile",
+                    "missing_fields": ["job_title"],
+                    "missing_count": 1,
+                    "is_complete": false,
+                    "person_id": "p-1",
+                    "employee_code": "HRP-001"
+                ],
+                "my_assets_summary": [
+                    "active_count": 4,
+                    "unacknowledged_count": 2,
+                    "total_estimated_value_vnd": 42_000_000
+                ]
+            ]
+        ])
+        guard case .success(let initialSummary, _) = summaryWithBannerRes else {
+            XCTFail("Expected parseHomeSummaryResponse with profile_banner + my_assets_summary to succeed")
+            return
+        }
+        let updatedSummary = initialSummary.updatingProfileBanner(jobTitle: "Kế toán dự án", missingFields: [])
+        let preservedAssets = try XCTUnwrap(updatedSummary.myAssetsSummary, "updatingProfileBanner MUST preserve myAssetsSummary")
+        XCTAssertEqual(preservedAssets.activeCount, 4)
+        XCTAssertEqual(preservedAssets.unacknowledgedCount, 2)
+        XCTAssertEqual(preservedAssets.totalEstimatedValueVnd, 42_000_000, accuracy: 0.01)
+        XCTAssertEqual(updatedSummary.profileBanner?.jobTitle, "Kế toán dự án")
+        XCTAssertTrue(HomeQuickLaunchStore.coldStartByCard[.cardBod0Pii]?.contains("salary-advances") == true)
+
+        let supVm = MiniBiViewModel(
+            repository: MiniBiRepository(
+                httpClient: client,
+                keychain: KeychainStore(serviceName: "com.aistudio.minibi.sup.\(UUID().uuidString)")
+            ),
+            directEntryService: deService,
+            workReportsService: WorkReportsAndReportingService(httpClient: client)
+        )
+        supVm.currentUser = MiniBiUser(
+            id: "u-sup-01",
+            username: "sup.01",
+            fullName: "Supervisory Viewer",
+            permissions: ["salary_advance_supervisory_viewer"]
+        )
+        supVm.isAuthenticated = true
+        XCTAssertTrue(supVm.canShowSalaryAdvanceEntryButton)
+
+        // 3. Multiline / control-char normalization in adminDeleteWorkerEpisode reason
+        let rawMultilineReason = "  Nhập trùng\nđợt làm việc\r\ntại\tKCN VSIP\u{0007}  "
+        XCTAssertEqual(
+            DirectEntryContract.normalizeEpisodeDeleteReason(rawMultilineReason),
+            "Nhập trùng đợt làm việc tại KCN VSIP"
+        )
+        let delMultiRes = await deService.adminDeleteWorkerEpisode(
+            entryId: "ep-multiline-1",
+            expectedVersion: 2,
+            reason: rawMultilineReason,
+            idempotencyKey: "idem-ep-multi-01"
+        )
+        if case .success(let deleted, _) = delMultiRes {
+            XCTAssertTrue(deleted)
+        } else {
+            XCTFail("Multiline adminDeleteWorkerEpisode reason should normalize cleanly and succeed")
+        }
+        let multiDelReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: {
+                $0.method == "POST" && $0.url.hasSuffix("/api/direct-entry/entries/ep-multiline-1/admin-delete")
+            })
+        )
+        let multiDelJson = try XCTUnwrap(Self.parseJsonDictionary(multiDelReq.bodyString))
+        let sentReason = try XCTUnwrap(multiDelJson["reason"] as? String)
+        XCTAssertEqual(sentReason, "Nhập trùng đợt làm việc tại KCN VSIP")
+        XCTAssertFalse(sentReason.unicodeScalars.contains(where: { $0.value <= 0x001F || ($0.value >= 0x007F && $0.value <= 0x009F) }))
+    }
 }

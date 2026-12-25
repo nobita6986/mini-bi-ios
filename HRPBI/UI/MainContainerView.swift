@@ -690,6 +690,56 @@ private struct AccountMenuSheet: View {
                     }
                     .buttonStyle(.plain)
 
+                    // Quick Action: Salary Advances ("Ứng lương NLĐ" — reachable even in <=5-tab layouts without "Thêm")
+                    if viewModel.canShowSalaryAdvanceEntryButton {
+                        Button {
+                            HapticsManager.selection()
+                            dismiss()
+                            Task { await viewModel.openSalaryAdvanceSheet() }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "banknote.fill")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(theme.primary)
+                                    .frame(width: 26)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text("Ứng lương NLĐ")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                        if viewModel.salaryAdvancePmBadgeCount > 0 {
+                                            Text("\(viewModel.salaryAdvancePmBadgeCount)")
+                                                .font(.caption2.weight(.bold).monospacedDigit())
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(Color(hex: 0xEA580C))
+                                                .foregroundColor(.white)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                    Text("Xem yêu cầu ứng lương, duyệt/chi tiền và đối chiếu chứng từ")
+                                        .font(.caption)
+                                        .foregroundColor(SemanticColors.textMuted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(14)
+                            .background(
+                                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                    .fill(Color.white)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                    .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("account_menu_salary_advances")
+                    }
+
                     // Quick Action: My Assets ("Tài sản của tôi")
                     let myAssetsUnack = viewModel.homeSummary?.myAssetsSummary?.unacknowledgedCount ?? 0
                     Button {

@@ -867,11 +867,13 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvanceEvidenceCaptionDraft: String = ""
     @Published public var salaryAdvanceEvidenceUploading: Bool = false
     @Published public var salaryAdvanceEvidenceUploadProgress: String? = nil
+    @Published public var salaryAdvanceEvidenceReviewSubmitting: Bool = false
     @Published public var salaryAdvanceEvidenceError: String?
     private var salaryAdvanceMessageIdempotencyKey: String = UUID().uuidString.lowercased()
     private var salaryAdvanceActionIdempotencyKey: String = UUID().uuidString.lowercased()
     private var salaryAdvanceEvidenceReserveKey: String = UUID().uuidString.lowercased()
     private var salaryAdvanceEvidenceFinalizeKey: String = UUID().uuidString.lowercased()
+    private var salaryAdvanceEvidenceReviewIdempotencyKey: String = UUID().uuidString.lowercased()
 
     @Published public var salaryAdvanceHistoryOpen: Bool = false
     @Published public var salaryAdvanceHistoryTargetRequestId: String?
@@ -1809,7 +1811,7 @@ public final class MiniBiViewModel: ObservableObject {
             if salaryAdvanceSheetOpen {
                 closeSalaryAdvanceSheet()
             }
-            if isAuthenticated && currentUser?.canAttemptPmSalaryAdvanceContext == true {
+            if isAuthenticated && (currentUser?.canAttemptPmSalaryAdvanceContext == true || canShowSalaryAdvanceEntryButton) {
                 Task { await loadSalaryAdvanceContext() }
             }
         } else if destination == .recruitment {
@@ -6260,6 +6262,9 @@ public final class MiniBiViewModel: ObservableObject {
         if SalaryAdvanceContract.canOpenSalaryAdvanceWorkspace(salaryAdvanceContext) {
             return true
         }
+        if currentUser?.hasCapability("salary_advance_supervisory_viewer") == true {
+            return true
+        }
         guard let caps = homeSummary?.capabilities else { return false }
         return caps.isProjectAccountant || caps.isProjectManager || caps.isBod || caps.isFullAdmin
     }
@@ -6275,7 +6280,10 @@ public final class MiniBiViewModel: ObservableObject {
               !user.isPartner,
               (allowNonPmActor
                   || user.canAttemptPmSalaryAdvanceContext
-                  || homeSummary?.capabilities.isProjectAccountant == true),
+                  || user.hasCapability("salary_advance_supervisory_viewer")
+                  || homeSummary?.capabilities.isProjectAccountant == true
+                  || homeSummary?.capabilities.isBod == true
+                  || homeSummary?.capabilities.isFullAdmin == true),
               captureSessionToken() != nil else {
             if !allowNonPmActor {
                 salaryAdvanceContext = nil
@@ -6334,7 +6342,7 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
-    public func openSalaryAdvanceSheet() async {
+    public func openSalaryAdvanceSheet(preferredQueue: String? = nil) async {
         if salaryAdvanceContext == nil {
             await loadSalaryAdvanceContext(allowNonPmActor: true)
         }
@@ -6351,12 +6359,18 @@ public final class MiniBiViewModel: ObservableObject {
             resolvedProjectId = projects.first?.projectId
         }
 
-        salaryAdvanceSheetOpen = true
-        salaryAdvanceWorkspaceTab = canCreateAsPm ? "CREATE" : "LIST"
         let availableQueueKeys = SalaryAdvanceContract.availableQueues(for: salaryAdvanceContext).map(\.key)
-        if !availableQueueKeys.contains(salaryAdvanceListQueue) {
+        let cleanPreferredQueue = preferredQueue?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if let pref = cleanPreferredQueue, availableQueueKeys.contains(pref) {
+            salaryAdvanceListQueue = pref
+        } else if !availableQueueKeys.contains(salaryAdvanceListQueue) {
             salaryAdvanceListQueue = SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
         }
+
+        salaryAdvanceSheetOpen = true
+        salaryAdvanceWorkspaceTab = (cleanPreferredQueue != nil && cleanPreferredQueue != "PM")
+            ? "LIST"
+            : (canCreateAsPm ? "CREATE" : "LIST")
         salaryAdvanceSelectedProjectId = resolvedProjectId
         salaryAdvanceWorkerSearch = ""
         salaryAdvanceWorkerEligibilityFilter = "ALL"
@@ -6889,6 +6903,7 @@ public final class MiniBiViewModel: ObservableObject {
         salaryAdvanceActionIdempotencyKey = UUID().uuidString.lowercased()
         salaryAdvanceEvidenceReserveKey = UUID().uuidString.lowercased()
         salaryAdvanceEvidenceFinalizeKey = UUID().uuidString.lowercased()
+        salaryAdvanceEvidenceReviewIdempotencyKey = UUID().uuidString.lowercased()
         await loadSalaryAdvanceRequestDetail(cleanId)
     }
 
@@ -7105,11 +7120,7 @@ public final class MiniBiViewModel: ObservableObject {
             salaryAdvanceEvidenceUploadProgress = "Đang tải ảnh \(idx + 1)/\(totalCount)..."
 
             let lowerName = item.fileName.lowercased()
-            let inferredMime: String = {
-                if lowerName.hasSuffix(".png") { return "image/png" }
-                if lowerName.hasSuffix(".webp") { return "image/webp" }
-                return "image/jpeg"
-            }()
+            let inferredMime: String = lowerName.hasSuffix(".png") ? "image/png" : "image/jpeg"
             let attachment = LocalAttachmentItem(
                 fileName: item.fileName,
                 mimeType: inferredMime,
@@ -7180,6 +7191,70 @@ public final class MiniBiViewModel: ObservableObject {
                 ? "Đã tải lên ảnh chứng từ nhận tiền thành công."
                 : "Đã tải lên \(uploadedCount) ảnh chứng từ thành công."
         )
+    }
+
+    public func submitSalaryAdvanceEvidenceReview(decision: String, note: String? = nil) async -> Bool {
+        guard !salaryAdvanceEvidenceReviewSubmitting,
+              let detail = salaryAdvanceActiveDetail,
+              detail.request.allowedActions.canReviewEvidence else {
+            return false
+        }
+        let currentEvVer = detail.request.currentEvidence?.evidenceVersion
+            ?? detail.evidenceVersions.first?.evidenceVersion
+            ?? 0
+        guard currentEvVer >= 1 else {
+            salaryAdvanceEvidenceError = "Chưa có phiên bản ảnh chứng từ để đối chiếu."
+            return false
+        }
+        let rawKind = detail.request.currentEvidence?.evidenceKind
+            ?? detail.evidenceVersions.first?.evidenceKind
+            ?? (detail.request.paymentMethod.uppercased() == "BANK_TRANSFER" ? "BANK_TRANSFER_RECEIPT" : "CASH_HANDOVER_PHOTO")
+        let cleanDecision = decision.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let reqId = detail.request.requestId
+        let expectedVersion = detail.request.version
+        let portraitDocId = detail.request.workerPortrait?.documentId
+        let portraitVer = detail.request.workerPortrait?.version
+        let idemKey = salaryAdvanceEvidenceReviewIdempotencyKey
+
+        salaryAdvanceEvidenceError = nil
+        salaryAdvanceConflictBanner = nil
+        salaryAdvanceEvidenceReviewSubmitting = true
+
+        let res = await salaryAdvanceService.reviewEvidence(
+            requestId: reqId,
+            expectedVersion: expectedVersion,
+            evidenceVersion: currentEvVer,
+            decision: cleanDecision,
+            evidenceKind: rawKind,
+            expectedWorkerPortraitDocumentId: portraitDocId,
+            expectedWorkerPortraitVersion: portraitVer,
+            note: note,
+            idempotencyKey: idemKey
+        )
+        salaryAdvanceEvidenceReviewSubmitting = false
+
+        switch res {
+        case .success(let updated, _):
+            salaryAdvanceEvidenceReviewIdempotencyKey = UUID().uuidString.lowercased()
+            applyUpdatedSalaryAdvanceDetail(updated)
+            await loadSalaryAdvanceRequests(append: false, cursor: nil)
+            showBanner(
+                cleanDecision == "REVIEWED"
+                    ? "Đã xác nhận đối chiếu chứng từ."
+                    : "Đã gửi yêu cầu chụp lại ảnh chứng từ."
+            )
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if SalaryAdvanceContract.isConflictError(statusCode: httpStatus, errorCode: errorCode) {
+                salaryAdvanceEvidenceReviewIdempotencyKey = UUID().uuidString.lowercased()
+                salaryAdvanceConflictBanner = message
+                await loadSalaryAdvanceRequestDetail(reqId)
+                await loadSalaryAdvanceRequests(append: false, cursor: nil)
+            } else {
+                salaryAdvanceEvidenceError = message
+            }
+            return false
+        }
     }
 
     // MARK: - Salary Advance Worker History (PM Modal)
@@ -11392,11 +11467,13 @@ public final class MiniBiViewModel: ObservableObject {
                     overviewDisplayMode = .deepReporting
                     navigateTo(.dashboard)
                     Task { await loadCccdReviewItems() }
+                } else if subTab == "salary_advances" {
+                    if !visibleWorkerTabs.isEmpty {
+                        navigateTo(.workers)
+                    }
+                    Task { await openSalaryAdvanceSheet() }
                 } else {
                     navigateTo(.workers)
-                    if subTab == "salary_advances" {
-                        Task { await openSalaryAdvanceSheet() }
-                    }
                 }
             case .attendance:
                 navigateTo(.attendance)

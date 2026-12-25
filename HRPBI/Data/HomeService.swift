@@ -2288,6 +2288,7 @@ public struct HomeSummaryPayload: Equatable, Sendable {
             cardsStatus: cardsStatus,
             rawPriorityHighCount: rawPriorityHighCount,
             profileBanner: updatedBanner,
+            myAssetsSummary: myAssetsSummary,
             cardCrmOperate: cardCrmOperate,
             cardCrmManage: cardCrmManage,
             cardRecruitOps: cardRecruitOps,
@@ -5168,7 +5169,7 @@ public final class HomeQuickLaunchStore: @unchecked Sendable {
         .cardAttendanceSelf: ["work-reports", "leave", "attendance-explanations", "bulletins", "my-assets"],
         .cardPartnerFinance: ["finance", "finance-reports", "salary-advances"],
         .cardAdmin: ["admin-users", "admin-permission-groups", "admin-settings-appearance"],
-        .cardBod0Pii: ["dashboard", "crm-management", "work-report-analytics"],
+        .cardBod0Pii: ["dashboard", "crm-management", "work-report-analytics", "salary-advances"],
         .profileBanner: ["work-reports", "leave", "attendance-explanations", "bulletins"]
     ]
 
