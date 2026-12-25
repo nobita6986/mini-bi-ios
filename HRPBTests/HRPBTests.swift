@@ -21448,6 +21448,7 @@ final class HRPBTests: XCTestCase {
         draft.ngayVaoLam = "01/12/2026"
         draft.trangThai = "Đang làm"
         draft.soCccd = "034098001234"
+        draft.lookupStatus = .notFound
         draft.hoTen = "Nguyễn Văn An"
         draft.nganHang = "Vietcombank"
         draft.bankAccountHolder = "NGUYEN VAN AN"
@@ -21507,8 +21508,12 @@ final class HRPBTests: XCTestCase {
         )
         switch changeReqOk {
         case .success(let payloads, _):
-            let paymentPayload = try XCTUnwrap(payloads.first(where: { ($0["section"] as? String) == "PAYMENT" }))
-            let proposal = try XCTUnwrap(paymentPayload["proposal"] as? [String: Any])
+            let paymentItem = try XCTUnwrap(
+                payloads
+                    .compactMap { ($0["items"] as? [[String: Any]])?.first }
+                    .first(where: { ($0["target_kind"] as? String) == "PAYMENT" })
+            )
+            let proposal = try XCTUnwrap(paymentItem["proposal"] as? [String: Any])
             XCTAssertEqual(proposal["account_number"] as? String, "AB12345678")
         case .failure(let msg, _, _, _):
             XCTFail("Expected alphanumeric account_number to succeed, got failure: \(msg)")
@@ -21922,7 +21927,9 @@ final class HRPBTests: XCTestCase {
                       "ok": true,
                       "document_id": "doc-qr-1",
                       "entry_version": 3,
-                      "upload_url": "\(baseUrl)/r2-put/doc-qr-1"
+                      "upload": {
+                        "url": "\(baseUrl)/r2-put/doc-qr-1"
+                      }
                     }
                     """
                 )
