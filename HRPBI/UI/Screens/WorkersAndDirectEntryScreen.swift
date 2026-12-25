@@ -2386,61 +2386,350 @@ struct DirectEntryBatchHistorySheet: View {
     }
 }
 
+// MARK: - Operational Image Lightbox (`1x–4x` Zoom, Pan & `90°` Rotation — PR #145)
+
+public struct HrpImageLightboxTransform: Equatable, Sendable {
+    public static let minZoom: CGFloat = 1.0
+    public static let maxZoom: CGFloat = 4.0
+    public static let stepZoom: CGFloat = 0.5
+
+    public private(set) var zoomScale: CGFloat
+    public private(set) var rotationDegrees: Int
+    public private(set) var panOffset: CGSize
+
+    public init(
+        zoomScale: CGFloat = 1.0,
+        rotationDegrees: Int = 0,
+        panOffset: CGSize = .zero
+    ) {
+        let clamped = Self.clampZoom(zoomScale)
+        self.zoomScale = clamped
+        let normalizedRot = ((rotationDegrees % 360) + 360) % 360
+        self.rotationDegrees = normalizedRot
+        self.panOffset = clamped > 1.001 ? panOffset : .zero
+    }
+
+    public var isDefault: Bool {
+        abs(zoomScale - 1.0) < 0.001 && rotationDegrees == 0 && panOffset == .zero
+    }
+
+    public static func clampZoom(_ raw: CGFloat) -> CGFloat {
+        guard raw.isFinite else { return minZoom }
+        return min(maxZoom, max(minZoom, raw))
+    }
+
+    public mutating func setZoom(_ raw: CGFloat) {
+        zoomScale = Self.clampZoom(raw)
+        if zoomScale <= 1.001 {
+            panOffset = .zero
+        }
+    }
+
+    public mutating func zoomIn() {
+        setZoom(zoomScale + Self.stepZoom)
+    }
+
+    public mutating func zoomOut() {
+        setZoom(zoomScale - Self.stepZoom)
+    }
+
+    public mutating func toggleDoubleTapZoom() {
+        if zoomScale > 1.05 {
+            setZoom(1.0)
+        } else {
+            setZoom(2.0)
+        }
+    }
+
+    public mutating func rotate90() {
+        rotationDegrees = ((rotationDegrees + 90) % 360 + 360) % 360
+    }
+
+    public mutating func setPanOffset(_ offset: CGSize) {
+        panOffset = zoomScale > 1.001 ? offset : .zero
+    }
+
+    public mutating func reset() {
+        zoomScale = 1.0
+        rotationDegrees = 0
+        panOffset = .zero
+    }
+}
+
+public struct HrpOperationalImageLightboxView: View {
+    public let image: UIImage
+    public let title: String
+    public let onClose: () -> Void
+
+    @State private var transform = HrpImageLightboxTransform()
+    @State private var activePinchMultiplier: CGFloat = 1.0
+    @State private var activeDragDelta: CGSize = .zero
+
+    public init(
+        image: UIImage,
+        title: String = "Xem ảnh đính kèm",
+        onClose: @escaping () -> Void
+    ) {
+        self.image = image
+        self.title = title
+        self.onClose = onClose
+    }
+
+    private var effectiveZoom: CGFloat {
+        HrpImageLightboxTransform.clampZoom(transform.zoomScale * activePinchMultiplier)
+    }
+
+    private var effectiveOffset: CGSize {
+        guard effectiveZoom > 1.001 else { return .zero }
+        return CGSize(
+            width: transform.panOffset.width + activeDragDelta.width,
+            height: transform.panOffset.height + activeDragDelta.height
+        )
+    }
+
+    public var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            GeometryReader { geo in
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .rotationEffect(.degrees(Double(transform.rotationDegrees)))
+                    .scaleEffect(effectiveZoom)
+                    .offset(effectiveOffset)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        HapticsManager.selection()
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            transform.toggleDoubleTapZoom()
+                        }
+                    }
+                    .gesture(
+                        SimultaneousGesture(
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    activePinchMultiplier = value
+                                }
+                                .onEnded { value in
+                                    transform.setZoom(transform.zoomScale * value)
+                                    activePinchMultiplier = 1.0
+                                },
+                            DragGesture()
+                                .onChanged { value in
+                                    if transform.zoomScale > 1.001 {
+                                        activeDragDelta = value.translation
+                                    }
+                                }
+                                .onEnded { value in
+                                    if transform.zoomScale > 1.001 {
+                                        transform.setPanOffset(
+                                            CGSize(
+                                                width: transform.panOffset.width + value.translation.width,
+                                                height: transform.panOffset.height + value.translation.height
+                                            )
+                                        )
+                                    }
+                                    activeDragDelta = .zero
+                                }
+                        )
+                    )
+            }
+
+            VStack {
+                HStack(spacing: 12) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        HapticsManager.selection()
+                        onClose()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.bold))
+                            Text("Đóng")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("operational_lightbox_close_button")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .background(Color.black.opacity(0.65))
+
+                Spacer()
+
+                HStack(spacing: 10) {
+                    Button {
+                        HapticsManager.selection()
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            transform.zoomOut()
+                        }
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                            .font(.subheadline.weight(.bold))
+                            .frame(width: 36, height: 36)
+                            .background(Color.white.opacity(transform.zoomScale > 1.001 ? 0.2 : 0.08))
+                            .foregroundColor(.white.opacity(transform.zoomScale > 1.001 ? 1 : 0.4))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(transform.zoomScale <= 1.001)
+                    .accessibilityIdentifier("operational_lightbox_zoom_out_button")
+
+                    Text("\(Int((effectiveZoom * 100).rounded()))%")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundColor(.white)
+                        .frame(minWidth: 44)
+
+                    Button {
+                        HapticsManager.selection()
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            transform.zoomIn()
+                        }
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                            .font(.subheadline.weight(.bold))
+                            .frame(width: 36, height: 36)
+                            .background(Color.white.opacity(transform.zoomScale < 3.999 ? 0.2 : 0.08))
+                            .foregroundColor(.white.opacity(transform.zoomScale < 3.999 ? 1 : 0.4))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(transform.zoomScale >= 3.999)
+                    .accessibilityIdentifier("operational_lightbox_zoom_in_button")
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.25))
+                        .frame(width: 1, height: 22)
+
+                    Button {
+                        HapticsManager.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            transform.rotate90()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "rotate.right")
+                            Text("Xoay 90°")
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 11)
+                        .frame(height: 36)
+                        .background(Color.white.opacity(0.2))
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("operational_lightbox_rotate_button")
+
+                    Button {
+                        HapticsManager.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            transform.reset()
+                        }
+                    } label: {
+                        Text("Đặt lại")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 11)
+                            .frame(height: 36)
+                            .background(Color.white.opacity(transform.isDefault ? 0.08 : 0.2))
+                            .foregroundColor(.white.opacity(transform.isDefault ? 0.4 : 1))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(transform.isDefault)
+                    .accessibilityIdentifier("operational_lightbox_reset_button")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.black.opacity(0.75))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                )
+                .padding(.bottom, 16)
+            }
+        }
+    }
+}
+
 // MARK: - Authenticated Remote Image View (Loads Backend Image Bytes with Session Cookie)
 
 public struct AuthenticatedRemoteImageView: View {
     public let path: String
     public let maxHeight: CGFloat
     public let contentMode: ContentMode
+    public let previewTitle: String
 
     @State private var loadedImage: UIImage?
     @State private var isLoading: Bool = false
     @State private var loadFailed: Bool = false
     @State private var showFullPreview: Bool = false
 
-    public init(path: String, maxHeight: CGFloat = 180, contentMode: ContentMode = .fit) {
+    public init(
+        path: String,
+        maxHeight: CGFloat = 180,
+        contentMode: ContentMode = .fit,
+        previewTitle: String = "Xem ảnh đính kèm"
+    ) {
         self.path = path
         self.maxHeight = maxHeight
         self.contentMode = contentMode
+        self.previewTitle = previewTitle
     }
 
     public var body: some View {
         Group {
             if let img = loadedImage {
                 Button {
+                    HapticsManager.selection()
                     showFullPreview = true
                 } label: {
-                    Image(uiImage: img)
-                        .resizable()
-                        .aspectRatio(contentMode: contentMode)
-                        .frame(maxWidth: .infinity, maxHeight: maxHeight)
-                        .clipped()
-                        .background(Color(hex: 0xF8FAFC))
-                        .cornerRadius(8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                        )
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .aspectRatio(contentMode: contentMode)
+                            .frame(maxWidth: .infinity, maxHeight: maxHeight)
+                            .clipped()
+                            .background(Color(hex: 0xF8FAFC))
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            Text("Phóng to · Xoay")
+                        }
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                        .padding(6)
+                    }
                 }
                 .buttonStyle(.plain)
-                .sheet(isPresented: $showFullPreview) {
-                    NavigationStack {
-                        ZStack {
-                            Color.black.ignoresSafeArea()
-                            Image(uiImage: img)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .padding(8)
-                        }
-                        .navigationTitle("Xem ảnh đính kèm")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Đóng") { showFullPreview = false }
-                            }
-                        }
-                    }
+                .fullScreenCover(isPresented: $showFullPreview) {
+                    HrpOperationalImageLightboxView(
+                        image: img,
+                        title: previewTitle,
+                        onClose: { showFullPreview = false }
+                    )
                 }
             } else if isLoading {
                 HStack(spacing: 8) {
@@ -4119,7 +4408,8 @@ struct WorkerDetailSheet: View {
                                 AuthenticatedRemoteImageView(
                                     path: portraitPreviewPath,
                                     maxHeight: 220,
-                                    contentMode: .fit
+                                    contentMode: .fit,
+                                    previewTitle: "Ảnh chân dung NLĐ"
                                 )
                             }
                             .padding(.top, 4)
@@ -4614,7 +4904,8 @@ struct WorkerDetailSheet: View {
                 AuthenticatedRemoteImageView(
                     path: previewPath,
                     maxHeight: 210,
-                    contentMode: .fit
+                    contentMode: .fit,
+                    previewTitle: DirectEntryContract.docTypeBankQrLabelVi
                 )
             }
 
@@ -4921,7 +5212,8 @@ struct WorkerDetailSheet: View {
                 AuthenticatedRemoteImageView(
                     path: previewPath,
                     maxHeight: 190,
-                    contentMode: .fit
+                    contentMode: .fit,
+                    previewTitle: DirectEntryContract.documentTypeLabelVi(docType)
                 )
             }
 
@@ -6463,7 +6755,8 @@ struct WorkerDirectEditSheet: View {
                 AuthenticatedRemoteImageView(
                     path: remotePreviewPath,
                     maxHeight: 150,
-                    contentMode: .fit
+                    contentMode: .fit,
+                    previewTitle: title
                 )
             }
 
@@ -8460,7 +8753,8 @@ struct SalaryAdvanceWorkspaceView: View {
                             documentId: bankQr.documentId
                         ),
                         maxHeight: 230,
-                        contentMode: .fit
+                        contentMode: .fit,
+                        previewTitle: "Ảnh mã QR nhận tiền (v\(bankQr.version))"
                     )
                 }
                 .padding(10)
@@ -8930,7 +9224,8 @@ struct SalaryAdvanceWorkspaceView: View {
                         expectedDocumentId: req.workerPortrait?.documentId
                     ),
                     maxHeight: 190,
-                    contentMode: .fit
+                    contentMode: .fit,
+                    previewTitle: "Ảnh chân dung hồ sơ NLĐ (v\(req.workerPortrait?.version ?? 1))"
                 )
             }
 
@@ -8972,7 +9267,8 @@ struct SalaryAdvanceWorkspaceView: View {
                     AuthenticatedRemoteImageView(
                         path: SalaryAdvanceContract.buildEvidencePhotoPreviewPath(requestId: req.requestId, version: selectedVer),
                         maxHeight: 230,
-                        contentMode: .fit
+                        contentMode: .fit,
+                        previewTitle: "Ảnh chứng từ ứng lương (v\(selectedVer))"
                     )
                 }
 
@@ -9562,7 +9858,8 @@ struct SalaryAdvanceWorkerHistorySheet: View {
                                                     evidenceVersion: evVer
                                                 ),
                                                 maxHeight: 220,
-                                                contentMode: .fit
+                                                contentMode: .fit,
+                                                previewTitle: "Chứng từ đợt ứng trước (v\(evVer))"
                                             )
                                         }
                                     }

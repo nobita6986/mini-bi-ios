@@ -36,12 +36,6 @@ struct RecruitmentPostEditorSheet: View {
         return false
     }
 
-    private var isMissingManagedActorPhone: Bool {
-        guard !isEditMode, let context, context.hasActorPhoneField else { return false }
-        let phone = context.actorPhone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return phone.isEmpty
-    }
-
     private var submitButtonTitle: String {
         switch viewModel.recruitmentPostEditorMode {
         case .create: return "Đăng tin"
@@ -94,7 +88,7 @@ struct RecruitmentPostEditorSheet: View {
                             Text(submitButtonTitle).bold()
                         }
                     }
-                    .disabled(viewModel.recruitmentPostEditorSubmitting || isMissingManagedActorPhone)
+                    .disabled(viewModel.recruitmentPostEditorSubmitting)
                     .accessibilityIdentifier("recruitment_post_editor_submit_button")
                 }
             }
@@ -110,7 +104,12 @@ struct RecruitmentPostEditorSheet: View {
                         .font(.caption)
                         .foregroundColor(SemanticColors.textSecondary)
                 }
-                Picker("Dự án *", selection: $viewModel.recruitmentPostEditorProjectId) {
+                Picker("Dự án *", selection: Binding(
+                    get: { viewModel.recruitmentPostEditorProjectId },
+                    set: { newProjectId in
+                        viewModel.selectRecruitmentPostEditorProject(newProjectId)
+                    }
+                )) {
                     ForEach(context?.managedProjects ?? [], id: \.projectId) { proj in
                         Text(proj.displayName).tag(proj.projectId)
                     }
@@ -147,7 +146,6 @@ struct RecruitmentPostEditorSheet: View {
     @ViewBuilder
     private var generalSection: some View {
         Section("1. Thông tin chung") {
-            TextField("Tên khách hàng / nhà máy *", text: $viewModel.recruitmentPostEditorDraft.customerName)
             TextField("Nguồn vốn (VD: Hàn Quốc, Nhật Bản...)", text: $viewModel.recruitmentPostEditorDraft.investmentOrigin)
             TextField("Ngành nghề sản xuất", text: $viewModel.recruitmentPostEditorDraft.manufacturingIndustry)
             VStack(alignment: .leading, spacing: 4) {
@@ -241,11 +239,11 @@ struct RecruitmentPostEditorSheet: View {
                         .accessibilityIdentifier("recruitment_post_editor_actor_phone_readonly")
                     } else {
                         HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(SemanticColors.dangerText)
-                            Text("Bạn cần cập nhật Số điện thoại trong Hồ sơ cá nhân trước khi đăng tin tuyển dụng.")
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(SemanticColors.dangerText)
+                            Image(systemName: "info.circle.fill")
+                                .foregroundColor(SemanticColors.textSecondary)
+                            Text("Chưa có SĐT cá nhân — hiển thị Hotline tuyển dụng 0366 060 116 trên Cổng việc làm.")
+                                .font(.caption)
+                                .foregroundColor(SemanticColors.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityIdentifier("recruitment_post_editor_actor_phone_missing_warning")

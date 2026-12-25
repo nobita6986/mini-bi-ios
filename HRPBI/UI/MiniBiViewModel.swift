@@ -10070,6 +10070,45 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
+    private func resolveManagedRecruitmentActorPhone(from ctx: RecruitmentPostContext) -> String {
+        let trimmed = ctx.actorPhone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? RecruitmentPostContract.defaultSupportHotline : trimmed
+    }
+
+    private func resolveManagedRecruitmentProjectDisplayName(projectId: String, context: RecruitmentPostContext?) -> String {
+        let cleanId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let matched = context?.managedProjects.first(where: { $0.projectId == cleanId })?.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+           !matched.isEmpty {
+            return matched
+        }
+        return cleanId
+    }
+
+    public func selectRecruitmentPostEditorProject(_ newProjectId: String) {
+        let oldProjectName = resolveManagedRecruitmentProjectDisplayName(
+            projectId: recruitmentPostEditorProjectId,
+            context: recruitmentPostContext
+        )
+        recruitmentPostEditorProjectId = newProjectId
+        let newProjectName = resolveManagedRecruitmentProjectDisplayName(
+            projectId: newProjectId,
+            context: recruitmentPostContext
+        )
+        let currentCustomer = recruitmentPostEditorDraft.customerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch recruitmentPostEditorMode {
+        case .create:
+            if currentCustomer.isEmpty || currentCustomer.caseInsensitiveCompare(oldProjectName) == .orderedSame {
+                recruitmentPostEditorDraft.customerName = newProjectName
+            }
+        case .repost:
+            if currentCustomer.isEmpty || currentCustomer.caseInsensitiveCompare(oldProjectName) == .orderedSame {
+                recruitmentPostEditorDraft.customerName = newProjectName
+            }
+        case .edit:
+            break
+        }
+    }
+
     public func openCreateRecruitmentPostEditor() {
         guard canCreateRecruitmentPost, let ctx = recruitmentPostContext else {
             showBanner("Tài khoản chưa được cấp quyền đăng tin tuyển dụng.", isError: true)
@@ -10093,8 +10132,12 @@ public final class MiniBiViewModel: ObservableObject {
             defaultManagerName: currentUser?.fullName ?? "",
             defaultLaborTypeKey: defaultLaborKey
         )
+        recruitmentPostEditorDraft.customerName = resolveManagedRecruitmentProjectDisplayName(
+            projectId: recruitmentPostEditorProjectId,
+            context: ctx
+        )
         if ctx.hasActorPhoneField {
-            recruitmentPostEditorDraft.managerPhone = ctx.actorPhone ?? ""
+            recruitmentPostEditorDraft.managerPhone = resolveManagedRecruitmentActorPhone(from: ctx)
         }
         recruitmentPostEditorError = nil
         recruitmentPostEditorLoading = false
@@ -10190,8 +10233,15 @@ public final class MiniBiViewModel: ObservableObject {
         recruitmentPostEditorProvinceId = sourceItem.province.provinceId
         recruitmentPostEditorIndustrialParkId = sourceItem.industrialPark.industrialParkId
         recruitmentPostEditorDraft = RecruitmentPostContentDraft.fromItem(sourceItem)
+        if recruitmentPostEditorDraft.customerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let fallbackProjName = resolveManagedRecruitmentProjectDisplayName(
+                projectId: recruitmentPostEditorProjectId,
+                context: recruitmentPostContext
+            )
+            recruitmentPostEditorDraft.customerName = fallbackProjName.isEmpty ? sourceItem.project.displayName : fallbackProjName
+        }
         if let ctx = recruitmentPostContext, ctx.hasActorPhoneField {
-            recruitmentPostEditorDraft.managerPhone = ctx.actorPhone ?? ""
+            recruitmentPostEditorDraft.managerPhone = resolveManagedRecruitmentActorPhone(from: ctx)
         }
         recruitmentPostEditorError = nil
         recruitmentPostEditorSubmitting = false
@@ -10219,15 +10269,18 @@ public final class MiniBiViewModel: ObservableObject {
         switch recruitmentPostEditorMode {
         case .create, .repost:
             if let ctx = recruitmentPostContext, ctx.hasActorPhoneField {
-                let cleanActorPhone = (ctx.actorPhone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if cleanActorPhone.isEmpty {
-                    recruitmentPostEditorError = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
-                    return false
-                }
-                recruitmentPostEditorDraft.managerPhone = cleanActorPhone
+                recruitmentPostEditorDraft.managerPhone = resolveManagedRecruitmentActorPhone(from: ctx)
             }
-        case .edit:
-            break
+            if recruitmentPostEditorDraft.customerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                recruitmentPostEditorDraft.customerName = resolveManagedRecruitmentProjectDisplayName(
+                    projectId: recruitmentPostEditorProjectId,
+                    context: recruitmentPostContext
+                )
+            }
+        case .edit(_, _, let projectName, _):
+            if recruitmentPostEditorDraft.customerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                recruitmentPostEditorDraft.customerName = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         }
         if let validationError = recruitmentPostEditorDraft.validateLocal() {
             recruitmentPostEditorError = validationError

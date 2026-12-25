@@ -14994,6 +14994,29 @@ final class HRPBTests: XCTestCase {
         var return400ForQuery = true
         MockURLProtocol.requestHandler = { req in
             let abs = req.url?.absoluteString ?? ""
+            let method = req.httpMethod ?? "GET"
+            if method == "POST" && req.url?.path == "/api/recruitment-posts" {
+                let postJson = Self.makeRecruitmentPostJson(
+                    briefId: "aaaaaaaa-1111-4222-8333-444444444499",
+                    projectName: "Dự án A",
+                    creatorName: "HR A",
+                    managerName: "HR A"
+                )
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 201,
+                    json: """
+                    {"ok":true,"data":{"post":\(postJson),"changed":true,"replayed":false}}
+                    """
+                )
+            }
+            if req.url?.path == "/api/recruitment-posts" || req.url?.path == "/api/recruitment-posts/mine" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"items":[],"page_size":10,"next_cursor":null,"has_more":false,"snapshot_token":"snap-1"}}"#
+                )
+            }
             if abs.contains("include_actor_phone=true") && return400ForQuery {
                 return Self.makeJsonResponse(
                     req,
@@ -15024,11 +15047,11 @@ final class HRPBTests: XCTestCase {
         XCTAssertTrue(recorded1[0].contains("include_actor_phone=true"))
         XCTAssertFalse(recorded1[1].contains("include_actor_phone="))
 
-        // PR #107 path: ?include_actor_phone=true -> 200 with actor_phone = null blocks create submit cleanly
+        // PR #145 path: actor_phone = null falls back to Hotline 0366 060 116 & auto-populates customer_name from managed project display_name
         return400ForQuery = false
         let directRes = await service.getContext()
         guard case .success(let ctx2, _) = directRes else {
-            XCTFail("Expected getContext PR#107 query to succeed")
+            XCTFail("Expected getContext PR#145 query to succeed")
             return
         }
         XCTAssertTrue(ctx2.hasActorPhoneField)
@@ -15041,15 +15064,24 @@ final class HRPBTests: XCTestCase {
         vm.isAuthenticated = true
         vm.recruitmentPostContext = ctx2
         vm.openCreateRecruitmentPostEditor()
-        vm.recruitmentPostEditorDraft.customerName = "Khách hàng X"
+        XCTAssertEqual(vm.recruitmentPostEditorDraft.managerPhone, "0366 060 116")
+        XCTAssertEqual(vm.recruitmentPostEditorDraft.customerName, "Dự án A")
         vm.recruitmentPostEditorDraft.jobDescription = "Sản xuất linh kiện"
         vm.recruitmentPostEditorDraft.laborTypeKeys = ["THOI_VU"]
-        let blockedOk = await vm.submitRecruitmentPostEditor()
-        XCTAssertFalse(blockedOk)
-        XCTAssertEqual(
-            vm.recruitmentPostEditorError,
-            RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
+        let submittedOk = await vm.submitRecruitmentPostEditor()
+        XCTAssertTrue(submittedOk)
+        XCTAssertNil(vm.recruitmentPostEditorError)
+
+        let createReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: {
+                $0.method == "POST" && $0.url.hasSuffix("/api/recruitment-posts")
+            })
         )
+        let createBody = try XCTUnwrap(Self.parseJsonDictionary(createReq.bodyString))
+        let contentDict = try XCTUnwrap(createBody["content"] as? [String: Any])
+        let generalDict = try XCTUnwrap(contentDict["general"] as? [String: Any])
+        XCTAssertEqual(generalDict["manager_phone"] as? String, "0366 060 116")
+        XCTAssertEqual(generalDict["customer_name"] as? String, "Dự án A")
     }
 
     func testV117Be769cbe18_036_048_037ChangeRequestsSplitAndDefaults() async throws {
@@ -22759,5 +22791,82 @@ final class HRPBTests: XCTestCase {
         let sentReason = try XCTUnwrap(multiDelJson["reason"] as? String)
         XCTAssertEqual(sentReason, "Nhập trùng đợt làm việc tại KCN VSIP")
         XCTAssertFalse(sentReason.unicodeScalars.contains(where: { $0.value <= 0x001F || ($0.value >= 0x007F && $0.value <= 0x009F) }))
+    }
+
+    @MainActor
+    func testPr145Sync_RecruitmentHotlineFallbackProjectCustomerNameAndOperationalLightboxTransform() throws {
+        // 1. Hotline constant & project switcher auto-updating customerName
+        XCTAssertEqual(RecruitmentPostContract.defaultSupportHotline, "0366 060 116")
+
+        let ctx = makeIsolatedAppContext(scopePrefix: "pr145.rec.lightbox")
+        defer { ctx.cleanup() }
+        let vm = ctx.viewModel
+        vm.currentUser = MiniBiUser(id: "u-pm", username: "pm.145", fullName: "QLDA 145")
+        vm.isAuthenticated = true
+        vm.recruitmentPostContext = RecruitmentPostContext(
+            canCreate: true,
+            managedProjects: [
+                RecruitmentPostProjectSummary(projectId: "proj-lux", displayName: "Luxshare Bắc Giang"),
+                RecruitmentPostProjectSummary(projectId: "proj-fox", displayName: "Foxconn Quang Châu")
+            ],
+            filterProjects: [],
+            provinces: [RecruitmentPostProvinceOption(provinceId: "p-bg", provinceCode: "BG", displayName: "Bắc Giang", active: true)],
+            industrialParks: [RecruitmentPostIndustrialParkOption(industrialParkId: "ip-qc", industrialParkCode: "QC", provinceId: "p-bg", displayName: "KCN Quang Châu", active: true)],
+            laborTypes: [RecruitmentPostLaborTypeOption(laborTypeKey: "THOI_VU", displayName: "Thời vụ", active: true)],
+            actorPhone: nil,
+            hasActorPhoneField: true
+        )
+        vm.openCreateRecruitmentPostEditor()
+        XCTAssertEqual(vm.recruitmentPostEditorDraft.managerPhone, "0366 060 116")
+        XCTAssertEqual(vm.recruitmentPostEditorDraft.customerName, "Luxshare Bắc Giang")
+
+        vm.selectRecruitmentPostEditorProject("proj-fox")
+        XCTAssertEqual(vm.recruitmentPostEditorProjectId, "proj-fox")
+        XCTAssertEqual(vm.recruitmentPostEditorDraft.customerName, "Foxconn Quang Châu")
+
+        // 2. Operational Lightbox Transform (`1x–4x` clamp, `0 -> 90 -> 180 -> 270 -> 0` rotation, double-tap, reset)
+        var t = HrpImageLightboxTransform()
+        XCTAssertTrue(t.isDefault)
+        XCTAssertEqual(t.zoomScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(t.rotationDegrees, 0)
+        XCTAssertEqual(t.panOffset, .zero)
+
+        XCTAssertEqual(HrpImageLightboxTransform.clampZoom(0.2), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(HrpImageLightboxTransform.clampZoom(6.5), 4.0, accuracy: 0.0001)
+        XCTAssertEqual(HrpImageLightboxTransform.clampZoom(.nan), 1.0, accuracy: 0.0001)
+
+        t.rotate90()
+        XCTAssertEqual(t.rotationDegrees, 90)
+        XCTAssertFalse(t.isDefault)
+        t.rotate90()
+        XCTAssertEqual(t.rotationDegrees, 180)
+        t.rotate90()
+        XCTAssertEqual(t.rotationDegrees, 270)
+        t.rotate90()
+        XCTAssertEqual(t.rotationDegrees, 0)
+
+        t.toggleDoubleTapZoom()
+        XCTAssertEqual(t.zoomScale, 2.0, accuracy: 0.0001)
+        t.setPanOffset(CGSize(width: 45, height: -30))
+        XCTAssertEqual(t.panOffset.width, 45, accuracy: 0.0001)
+        XCTAssertEqual(t.panOffset.height, -30, accuracy: 0.0001)
+
+        t.setZoom(10.0)
+        XCTAssertEqual(t.zoomScale, 4.0, accuracy: 0.0001)
+        t.setZoom(0.5)
+        XCTAssertEqual(t.zoomScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(t.panOffset, .zero, "Returning zoom to 1x MUST reset panOffset to .zero")
+
+        t.zoomIn()
+        XCTAssertEqual(t.zoomScale, 1.5, accuracy: 0.0001)
+        t.rotate90()
+        t.setPanOffset(CGSize(width: 20, height: 15))
+        XCTAssertFalse(t.isDefault)
+
+        t.reset()
+        XCTAssertTrue(t.isDefault)
+        XCTAssertEqual(t.zoomScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(t.rotationDegrees, 0)
+        XCTAssertEqual(t.panOffset, .zero)
     }
 }
