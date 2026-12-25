@@ -22129,7 +22129,7 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(myAssets.activeCount, 3)
         XCTAssertEqual(myAssets.unacknowledgedCount, 1)
         XCTAssertEqual(myAssets.totalEstimatedValueVnd, 28_500_000, accuracy: 0.01)
-        XCTAssertTrue(myAssets.hasVisibleHoldings)
+        XCTAssertTrue(myAssets.hasVisibleAssetsOrPending)
 
         let homeWithoutAssetsRes = HomeService.parseHomeSummaryResponse([
             "ok": true,
