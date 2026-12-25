@@ -3735,7 +3735,20 @@ struct WorkerDetailSheet: View {
             holderCccd: borrowedHolderCccdFull
         )
         let borrowedCccdDisplay = !borrowedHolderCccdFull.isEmpty ? borrowedHolderCccdFull : borrowedHolderCccdMasked
-        let hasEpisodeRecord = !pickNonEmpty(entryDetail?.entryId, worker.entryId, worker.maNld).isEmpty
+        let isUnassignedRootOnly = entryDetail == nil
+            && worker.entryId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && resolvedProject.isEmpty
+            && !(worker.workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasEpisodeRecord = !isUnassignedRootOnly
+            && !pickNonEmpty(entryDetail?.entryId, worker.entryId, worker.maNld).isEmpty
+        let hasRootProfileInfo = profileDetail != nil
+            || !pickNonEmpty(entryDetail?.workerId, worker.workerId, resolvedWorkerCode).isEmpty
+        let resolvedCreatedBy = DirectEntryContract.formatProfileCreatedByVi(
+            pickNonEmpty(profileDetail?.createdByDisplayName, worker.createdByDisplayName)
+        )
+        let resolvedCreatedAt = DirectEntryContract.formatProfileCreatedAtVi(
+            pickNonEmpty(profileDetail?.createdAt, worker.createdAt)
+        )
         let isEpisodeActive = rawEmpStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "OFF"
             && !rawEmpStatus.lowercased().contains("nghỉ")
         let canDirectEditEpisode = (worker.canDirectEdit || entryDetail?.canDirectEdit == true) && hasEpisodeRecord
@@ -3764,7 +3777,7 @@ struct WorkerDetailSheet: View {
                                             .foregroundColor(theme.primary)
                                             .clipShape(Capsule())
                                     }
-                                    if !resolvedEpisodeCode.isEmpty {
+                                    if hasEpisodeRecord && !resolvedEpisodeCode.isEmpty {
                                         Text("Mã đợt: \(resolvedEpisodeCode)")
                                             .font(.caption2.weight(.bold).monospacedDigit())
                                             .padding(.horizontal, 7)
@@ -3776,15 +3789,15 @@ struct WorkerDetailSheet: View {
                                 }
 
                                 HStack(spacing: 6) {
-                                    Text(empBadge.label)
+                                    Text(hasEpisodeRecord ? empBadge.label : "Hồ sơ NLĐ")
                                         .font(.caption2.weight(.bold))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(empBadge.backgroundColor)
-                                        .foregroundColor(empBadge.textColor)
+                                        .background(hasEpisodeRecord ? empBadge.backgroundColor : SemanticColors.chipIdleBg)
+                                        .foregroundColor(hasEpisodeRecord ? empBadge.textColor : SemanticColors.chipIdleText)
                                         .clipShape(Capsule())
 
-                                    if let confBadge {
+                                    if hasEpisodeRecord, let confBadge {
                                         Text(confBadge.label)
                                             .font(.caption2.weight(.bold))
                                             .padding(.horizontal, 8)
@@ -3978,8 +3991,31 @@ struct WorkerDetailSheet: View {
                                 }
 
                                 if canProposeEpisodeChange {
+                                    if isEpisodeActive {
+                                        Button {
+                                            HapticsManager.selection()
+                                            let entryKey = pickNonEmpty(entryDetail?.entryId, worker.entryId, worker.maNld)
+                                            WorkerProposeChangeSheet.pendingPreselectOffboardEntryId = entryKey
+                                            showProposeChangeSheet = true
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Image(systemName: isTemporaryLoan ? "arrow.uturn.backward.circle.fill" : "person.crop.circle.badge.xmark")
+                                                Text(isTemporaryLoan ? "Báo kết thúc tăng cường" : "Báo nghỉ")
+                                            }
+                                            .font(.caption.weight(.bold))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
+                                            .background(SemanticColors.dangerBg)
+                                            .foregroundColor(SemanticColors.dangerText)
+                                            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("worker_detail_propose_off_button")
+                                    }
+
                                     Button {
                                         HapticsManager.selection()
+                                        WorkerProposeChangeSheet.pendingPreselectOffboardEntryId = nil
                                         showProposeChangeSheet = true
                                     } label: {
                                         HStack(spacing: 5) {
@@ -4018,7 +4054,9 @@ struct WorkerDetailSheet: View {
                             if !resolvedWorkerCode.isEmpty {
                                 detailRow("Mã NLĐ (Hồ sơ gốc)", resolvedWorkerCode)
                             }
-                            detailRow("Mã đợt (Dự án)", resolvedEpisodeCode)
+                            if hasEpisodeRecord {
+                                detailRow("Mã đợt (Dự án)", resolvedEpisodeCode)
+                            }
                             detailRow("Họ và tên", resolvedName)
                             detailRow("Số CCCD", resolvedCccd)
                             if isBorrowedId {
@@ -4033,6 +4071,10 @@ struct WorkerDetailSheet: View {
                             detailRow("Ngày cấp CCCD", resolvedIssueDate)
                             detailRow("Nơi cấp CCCD", resolvedIssuePlace)
                             detailRow("Địa chỉ / Quê quán", resolvedHometown)
+                            if hasRootProfileInfo {
+                                detailRow("Người tạo hồ sơ", resolvedCreatedBy)
+                                detailRow("Thời điểm tạo", resolvedCreatedAt)
+                            }
                             // BREAKING #3 Masked Phone Protection:
                             // Show masked indicator and HIDE Gọi / Mở Zalo / Sao chép whenever masked
                             HStack(alignment: .top) {
@@ -4410,8 +4452,11 @@ struct WorkerDetailSheet: View {
     }
 
     private func loadFullWorkerDetail() async {
+        let isUnassignedRootOnly = worker.entryId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && worker.duAn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !(worker.workerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let entryKey = pickNonEmpty(worker.entryId, worker.maNld, worker.id)
-        if !entryKey.isEmpty {
+        if !isUnassignedRootOnly && !entryKey.isEmpty {
             isLoadingEntryDetail = true
             let detailRes = await viewModel.directEntryService.fetchWorkerEntryDetail(entryId: entryKey)
             isLoadingEntryDetail = false
@@ -5364,9 +5409,11 @@ struct WorkerDirectEditSheet: View {
             return
         }
         Self.pendingPreselectOffboardEntryId = nil
+        let wasAlreadyOff = detail.employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "OFF"
         targetForm.employmentStatusCode = "OFF"
-        if targetForm.employmentEffectiveDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            targetForm.employmentEffectiveDate = DirectEntryContract.isoDateToUiDate(LeaveContract.todayVietnamIsoDate())
+        if !wasAlreadyOff || targetForm.employmentEffectiveDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let guidance = viewModel.resolveSmartOffDateGuidance(for: detail, fallbackWorker: worker)
+            targetForm.employmentEffectiveDate = guidance.defaultEffectiveDateUi
         }
     }
 
@@ -5663,10 +5710,17 @@ struct WorkerDirectEditSheet: View {
                     .buttonStyle(.plain)
 
                     Button {
+                        let wasOff = form.employmentStatusCode.uppercased() == "OFF"
                         form.employmentStatusCode = "OFF"
                         localReopenReasonError = nil
-                        if form.employmentEffectiveDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            form.employmentEffectiveDate = DirectEntryContract.isoDateToUiDate(LeaveContract.todayVietnamIsoDate())
+                        if !wasOff || form.employmentEffectiveDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            let baselineWasOff = detail.employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "OFF"
+                            if baselineWasOff && !detail.employmentEffectiveDate.isEmpty {
+                                form.employmentEffectiveDate = DirectEntryContract.isoDateToUiDate(detail.employmentEffectiveDate)
+                            } else {
+                                let guidance = viewModel.resolveSmartOffDateGuidance(for: detail, fallbackWorker: worker)
+                                form.employmentEffectiveDate = guidance.defaultEffectiveDateUi
+                            }
                         }
                     } label: {
                         Text(detail.isTemporaryLoan ? "Kết thúc tăng cường" : "Đã nghỉ")
@@ -5702,12 +5756,12 @@ struct WorkerDirectEditSheet: View {
             }
 
             if form.employmentStatusCode.uppercased() == "OFF" {
-                directEditTextField(
-                    detail.isTemporaryLoan
-                        ? "Ngày kết thúc tăng cường (DD/MM/YYYY) *"
-                        : "Ngày hiệu lực nghỉ việc (DD/MM/YYYY) *",
-                    text: $form.employmentEffectiveDate,
-                    placeholder: "VD: 30/10/2026",
+                WorkerOffDatePickerField(
+                    label: detail.isTemporaryLoan
+                        ? "Ngày kết thúc tăng cường *"
+                        : "Ngày hiệu lực nghỉ việc *",
+                    effectiveDateUi: $form.employmentEffectiveDate,
+                    guidance: viewModel.resolveSmartOffDateGuidance(for: detail, fallbackWorker: worker),
                     error: fieldError("employment_effective_date", "effective_date")
                 )
                 directEditTextField(
@@ -6087,9 +6141,109 @@ struct WorkerDirectEditSheet: View {
     }
 }
 
-// MARK: - Worker Propose Change Sheet ("Đề xuất chỉnh sửa hồ sơ NLĐ")
+// MARK: - Smart Off-Date Picker & Overlap Prevention Helper Banner (PR #139 / PR #140)
+
+private struct WorkerOffDatePickerField: View {
+    let label: String
+    @Binding var effectiveDateUi: String
+    let guidance: WorkerSmartOffDateGuidance
+    let error: String?
+
+    private var clampedSelectionBinding: Binding<Date> {
+        Binding(
+            get: {
+                let parsed = DirectEntryContract.parseValidVietnamIsoDate(effectiveDateUi) ?? guidance.defaultEffectiveDate
+                var clamped = min(parsed, guidance.maxDate)
+                if let minDate = guidance.minDate, minDate <= guidance.maxDate {
+                    clamped = max(clamped, minDate)
+                }
+                return clamped
+            },
+            set: { newDate in
+                effectiveDateUi = HrpDateFormatting.dateToDisplay(newDate)
+            }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(error != nil ? SemanticColors.dangerText : SemanticColors.textSecondary)
+
+            HStack(spacing: 8) {
+                Image(systemName: "calendar")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(SemanticColors.textMuted)
+                Text(effectiveDateUi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? guidance.defaultEffectiveDateUi : effectiveDateUi)
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundColor(SemanticColors.textPrimary)
+                Spacer()
+                if let minDate = guidance.minDate, minDate <= guidance.maxDate {
+                    DatePicker(
+                        "",
+                        selection: clampedSelectionBinding,
+                        in: minDate...guidance.maxDate,
+                        displayedComponents: .date
+                    )
+                    .labelsHidden()
+                    .datePickerStyle(.compact)
+                    .environment(\.locale, Locale(identifier: "vi_VN"))
+                    .environment(\.timeZone, HrpDateFormatting.vietnamTimeZone)
+                } else {
+                    DatePicker(
+                        "",
+                        selection: clampedSelectionBinding,
+                        in: ...guidance.maxDate,
+                        displayedComponents: .date
+                    )
+                    .labelsHidden()
+                    .datePickerStyle(.compact)
+                    .environment(\.locale, Locale(identifier: "vi_VN"))
+                    .environment(\.timeZone, HrpDateFormatting.vietnamTimeZone)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(hex: 0xF8FAFC))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(error != nil ? SemanticColors.dangerText : SemanticColors.borderSubtle, lineWidth: 1)
+            )
+
+            if let bannerText = guidance.helperBannerText, !bannerText.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.infoText)
+                        .padding(.top, 1)
+                    Text(bannerText)
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.infoText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SemanticColors.infoBg)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityIdentifier("worker_smart_off_date_helper_banner")
+            }
+
+            if let error, !error.isEmpty {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundColor(SemanticColors.dangerText)
+            }
+        }
+    }
+}
+
+// MARK: - Worker Propose Change Sheet ("Đề xuất chỉnh sửa hồ sơ NLĐ" / "Báo nghỉ")
 
 struct WorkerProposeChangeSheet: View {
+    @MainActor static var pendingPreselectOffboardEntryId: String? = nil
+
     @ObservedObject var viewModel: MiniBiViewModel
     let detail: WorkerEntryDetail
     @Environment(\.dismiss) private var dismiss
@@ -6101,7 +6255,10 @@ struct WorkerProposeChangeSheet: View {
     @State private var hasInitialized: Bool = false
 
     var body: some View {
+        let theme = viewModel.selectedTheme
         let isPhoneMasked = HrpMaskedPhone.isMasked(detail.phone, phoneMaskedFlag: detail.phoneMasked)
+        let offGuidance = viewModel.resolveSmartOffDateGuidance(for: detail, fallbackWorker: viewModel.proposeChangeWorkerTarget)
+        let isProposingOff = form.employmentStatusCode.uppercased() == "OFF"
 
         NavigationStack {
             ScrollView {
@@ -6116,11 +6273,69 @@ struct WorkerProposeChangeSheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Lý do đề xuất chỉnh sửa *")
+                    // Work Status / Báo nghỉ section
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Trạng thái làm việc")
                             .font(.caption2.weight(.semibold))
-                            .foregroundColor(SemanticColors.dangerText)
-                        TextField("Nhập lý do đề xuất chỉnh sửa (bắt buộc)...", text: $reason, axis: .vertical)
+                            .foregroundColor(SemanticColors.textSecondary)
+                        HStack(spacing: 8) {
+                            let isOn = form.employmentStatusCode.uppercased() != "OFF"
+                            Button {
+                                form.employmentStatusCode = "ON"
+                            } label: {
+                                Text("Đang làm")
+                                    .font(.caption.weight(isOn ? .bold : .medium))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(isOn ? theme.primaryLight : Color.white)
+                                    .foregroundColor(isOn ? theme.primary : SemanticColors.textSecondary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                let wasOff = form.employmentStatusCode.uppercased() == "OFF"
+                                form.employmentStatusCode = "OFF"
+                                if !wasOff || form.employmentEffectiveDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    form.employmentEffectiveDate = offGuidance.defaultEffectiveDateUi
+                                }
+                            } label: {
+                                Text(detail.isTemporaryLoan ? "Kết thúc tăng cường" : "Đã nghỉ")
+                                    .font(.caption.weight(isProposingOff ? .bold : .medium))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(isProposingOff ? SemanticColors.dangerBg : Color.white)
+                                    .foregroundColor(isProposingOff ? SemanticColors.dangerText : SemanticColors.textSecondary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if isProposingOff {
+                            WorkerOffDatePickerField(
+                                label: detail.isTemporaryLoan
+                                    ? "Ngày kết thúc tăng cường *"
+                                    : "Ngày hiệu lực nghỉ việc *",
+                                effectiveDateUi: $form.employmentEffectiveDate,
+                                guidance: offGuidance,
+                                error: nil
+                            )
+
+                            proposeField(
+                                detail.isTemporaryLoan ? "Lý do kết thúc tăng cường *" : "Lý do nghỉ việc *",
+                                text: $form.leaveReason,
+                                placeholder: detail.isTemporaryLoan
+                                    ? "Nhập lý do kết thúc tăng cường..."
+                                    : "Nhập lý do nghỉ việc..."
+                            )
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(isProposingOff ? "Ghi chú đề xuất (hoặc dùng lý do nghỉ ở trên)" : "Lý do đề xuất chỉnh sửa *")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(isProposingOff ? SemanticColors.textSecondary : SemanticColors.dangerText)
+                        TextField("Nhập lý do đề xuất chỉnh sửa...", text: $reason, axis: .vertical)
                             .lineLimit(2...4)
                             .submitLabel(.done)
                             .font(.subheadline)
@@ -6131,7 +6346,7 @@ struct WorkerProposeChangeSheet: View {
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .stroke(
-                                        reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        (!isProposingOff && reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                             ? SemanticColors.dangerBorder
                                             : SemanticColors.cardHairline,
                                         lineWidth: 1
@@ -6178,12 +6393,31 @@ struct WorkerProposeChangeSheet: View {
                     Button {
                         KeyboardDismissal.dismiss()
                         localError = nil
-                        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !cleanReason.isEmpty else {
-                            localError = "Vui lòng nhập lý do đề xuất chỉnh sửa."
-                            return
+                        var submissionForm = form
+                        let trimmedLeaveReason = submissionForm.leaveReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedProposalReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanReason: String
+                        if submissionForm.employmentStatusCode.uppercased() == "OFF" {
+                            let resolvedLeave = trimmedLeaveReason.isEmpty ? trimmedProposalReason : trimmedLeaveReason
+                            guard !resolvedLeave.isEmpty else {
+                                localError = detail.isTemporaryLoan
+                                    ? "Vui lòng nhập lý do kết thúc tăng cường."
+                                    : "Vui lòng nhập lý do nghỉ việc."
+                                return
+                            }
+                            submissionForm.leaveReason = resolvedLeave
+                            if submissionForm.employmentEffectiveDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                submissionForm.employmentEffectiveDate = offGuidance.defaultEffectiveDateUi
+                            }
+                            cleanReason = trimmedProposalReason.isEmpty ? resolvedLeave : trimmedProposalReason
+                        } else {
+                            guard !trimmedProposalReason.isEmpty else {
+                                localError = "Vui lòng nhập lý do đề xuất chỉnh sửa."
+                                return
+                            }
+                            cleanReason = trimmedProposalReason
                         }
-                        let cleanPhone = form.sdt.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanPhone = submissionForm.sdt.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !isPhoneMasked && cleanPhone.contains("*") {
                             localError = BackendHttpClient.codeMessagesVi["WORKER_PHONE_INVALID"]
                                 ?? "Số điện thoại người lao động chưa hợp lệ."
@@ -6195,7 +6429,7 @@ struct WorkerProposeChangeSheet: View {
                                 entryId: detail.entryId,
                                 expectedVersion: detail.entryVersion,
                                 baseline: detail,
-                                input: form,
+                                input: submissionForm,
                                 reason: cleanReason
                             )
                             isSubmitting = false
@@ -6217,7 +6451,18 @@ struct WorkerProposeChangeSheet: View {
             .onAppear {
                 guard !hasInitialized else { return }
                 hasInitialized = true
-                form = DirectEntryService.buildDirectEditFormInput(from: detail)
+                var initialForm = DirectEntryService.buildDirectEditFormInput(from: detail)
+                if let pendingId = Self.pendingPreselectOffboardEntryId,
+                   !pendingId.isEmpty,
+                   (pendingId == detail.entryId || pendingId == detail.employeeCode) {
+                    Self.pendingPreselectOffboardEntryId = nil
+                    let wasAlreadyOff = detail.employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "OFF"
+                    initialForm.employmentStatusCode = "OFF"
+                    if !wasAlreadyOff || initialForm.employmentEffectiveDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        initialForm.employmentEffectiveDate = offGuidance.defaultEffectiveDateUi
+                    }
+                }
+                form = initialForm
             }
         }
     }

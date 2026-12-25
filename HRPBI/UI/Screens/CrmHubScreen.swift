@@ -130,6 +130,8 @@ public struct CrmHubScreen: View {
         if q.onlyNewInbound { count += 1 }
         if q.onlyReappliedDnc { count += 1 }
         if q.onlyWithPhone != nil { count += 1 }
+        if q.sourceBranchId != nil { count += 1 }
+        if q.sourceChannelAccountId != nil { count += 1 }
         return count
     }
 
@@ -193,6 +195,7 @@ public struct CrmHubScreen: View {
         }
         .sheet(item: rootConvertBinding) { lead in
             CrmConvertLeadSheet(viewModel: viewModel, lead: lead)
+                .id(lead.careCycleId)
                 .hrpSheetPresentation(detents: [.large])
         }
         .sheet(isPresented: $isLeadDetailSheetPresented, onDismiss: {
@@ -202,7 +205,10 @@ public struct CrmHubScreen: View {
         }) {
             CrmLeadDetailSheet(
                 viewModel: viewModel,
-                careCycleId: activeLeadDetailCycleId ?? viewModel.crmSelectedLeadDetail?.cycle.careCycleId ?? ""
+                careCycleId: activeLeadDetailCycleId ?? viewModel.crmSelectedLeadDetail?.cycle.careCycleId ?? "",
+                onSwitchLeadDetail: { nextCycleId in
+                    openLeadDetail(careCycleId: nextCycleId)
+                }
             )
             .hrpSheetPresentation(detents: [.large])
         }
@@ -1319,6 +1325,12 @@ private struct CrmLeadCardView: View {
 
     var body: some View {
         let stageStyle = CrmVisualStyle.stageBadge(lead.stage)
+        let fanpageBranchBadge = lead.fanpageBranchBadgeText
+        let showUnconfiguredPageBadge = lead.unconfiguredFacebookPage
+        let entryTypeChip = lead.leadListEntryTypeChipLabel
+        let adsHeadline = lead.adsSummary.headline
+        let hasAttributionBadges = fanpageBranchBadge != nil || showUnconfiguredPageBadge || entryTypeChip != nil
+
         VStack(alignment: .leading, spacing: 6) {
             // Upper tappable body -> Lead 360 Detail
             Button(action: onTapCard) {
@@ -1357,8 +1369,64 @@ private struct CrmLeadCardView: View {
                         Spacer(minLength: 0)
                     }
 
-                    // When status badges occupy the bottom row, show project / due date (and any secondary alert alongside Web/OA) above them
-                    if (hasStatusBadges && hasProjectOrDue) || (lead.hasNewInboundTouch && secondaryAlertBadge != nil) {
+                    // Multi-Fanpage · Branch / Unconfigured Page / Entry-Type badges (PR #139 / PR #140)
+                    if hasAttributionBadges {
+                        HrpFlowLayout(spacing: 5, rowSpacing: 5) {
+                            if let fanpageBranchBadge {
+                                CrmSoftPill(
+                                    label: fanpageBranchBadge,
+                                    textColor: Color(hex: 0x1D4ED8),
+                                    bgColor: Color(hex: 0xEFF6FF)
+                                )
+                            }
+                            if showUnconfiguredPageBadge {
+                                CrmSoftPill(
+                                    label: "Page chưa gắn CN",
+                                    textColor: SemanticColors.warningText,
+                                    bgColor: SemanticColors.warningBg
+                                )
+                            }
+                            if let entryTypeChip {
+                                CrmSoftPill(
+                                    label: entryTypeChip,
+                                    textColor: Color(hex: 0x6D28D9),
+                                    bgColor: Color(hex: 0xF5F3FF)
+                                )
+                            }
+                        }
+                    }
+
+                    // Ads headline line placed immediately above the Project name when headline != nil
+                    if let adsHeadline {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "megaphone.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(SemanticColors.infoText)
+                                Text("Quảng cáo: \(adsHeadline)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(SemanticColors.infoText)
+                                    .lineLimit(1)
+                            }
+                            if hasProjectOrDue || (lead.hasNewInboundTouch && secondaryAlertBadge != nil) {
+                                HStack(spacing: 6) {
+                                    if hasProjectOrDue {
+                                        projectOrDueLabel
+                                    }
+                                    Spacer(minLength: 4)
+                                    if lead.hasNewInboundTouch, let alert = secondaryAlertBadge {
+                                        CrmSoftPill(
+                                            label: alert.label,
+                                            textColor: alert.text,
+                                            bgColor: alert.bg
+                                        )
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (hasStatusBadges && hasProjectOrDue) || (lead.hasNewInboundTouch && secondaryAlertBadge != nil) {
+                        // When status badges occupy the bottom row, show project / due date (and any secondary alert alongside Web/OA) above them
                         HStack(spacing: 6) {
                             if hasProjectOrDue {
                                 projectOrDueLabel
@@ -1405,7 +1473,7 @@ private struct CrmLeadCardView: View {
                                 )
                                 .fixedSize(horizontal: true, vertical: false)
                             }
-                        } else if hasProjectOrDue {
+                        } else if adsHeadline == nil && hasProjectOrDue {
                             projectOrDueLabel
                         }
                         Spacer(minLength: 4)
@@ -1600,7 +1668,12 @@ private struct CrmKanbanColumnView: View {
     }
 
     private func kanbanCard(for lead: CrmCareCycleItem) -> some View {
-        let canMove = !lead.stage.isQuickMoveLocked && lead.canQuickMoveStage(canManageCrm: canManageCrm)
+        let canMove: Bool = !lead.stage.isQuickMoveLocked && lead.canQuickMoveStage(canManageCrm: canManageCrm)
+        let fanpageBranchBadge: String? = lead.fanpageBranchBadgeText
+        let showUnconfiguredPageBadge: Bool = lead.unconfiguredFacebookPage
+        let entryTypeChip: String? = lead.leadListEntryTypeChipLabel
+        let adsHeadline: String? = lead.adsSummary.headline
+        let hasAttributionBadges: Bool = fanpageBranchBadge != nil || showUnconfiguredPageBadge || entryTypeChip != nil
         let callable: String? = {
             guard let raw = lead.primaryPhone?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty,
@@ -1638,6 +1711,44 @@ private struct CrmKanbanColumnView: View {
                             .font(.caption.monospacedDigit())
                             .foregroundColor(isMasked ? SemanticColors.textMuted : SemanticColors.textSecondary)
                             .lineLimit(1)
+                    }
+
+                    if hasAttributionBadges {
+                        HrpFlowLayout(spacing: 4, rowSpacing: 4) {
+                            if let fanpageBranchBadge {
+                                CrmSoftPill(
+                                    label: fanpageBranchBadge,
+                                    textColor: Color(hex: 0x1D4ED8),
+                                    bgColor: Color(hex: 0xEFF6FF)
+                                )
+                            }
+                            if showUnconfiguredPageBadge {
+                                CrmSoftPill(
+                                    label: "Page chưa gắn CN",
+                                    textColor: SemanticColors.warningText,
+                                    bgColor: SemanticColors.warningBg
+                                )
+                            }
+                            if let entryTypeChip {
+                                CrmSoftPill(
+                                    label: entryTypeChip,
+                                    textColor: Color(hex: 0x6D28D9),
+                                    bgColor: Color(hex: 0xF5F3FF)
+                                )
+                            }
+                        }
+                    }
+
+                    if let adsHeadline {
+                        HStack(spacing: 4) {
+                            Image(systemName: "megaphone.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(SemanticColors.infoText)
+                            Text("Quảng cáo: \(adsHeadline)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundColor(SemanticColors.infoText)
+                                .lineLimit(1)
+                        }
                     }
 
                     if let proj = lead.targetProjectName, !proj.isEmpty {
@@ -1828,6 +1939,54 @@ private struct CrmFilterSheet: View {
                                     draftQuery.sourceChannel = (draftQuery.sourceChannel == channel) ? nil : channel
                                 }
                             }
+                        }
+                    }
+
+                    // Source Branch Picker (PR #139 / PR #140)
+                    if !catalogs.branches.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Chi nhánh nguồn")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            Picker("Chi nhánh nguồn", selection: Binding(
+                                get: { draftQuery.sourceBranchId ?? "" },
+                                set: { draftQuery.sourceBranchId = $0.isEmpty ? nil : $0 }
+                            )) {
+                                Text("Tất cả chi nhánh").tag("")
+                                ForEach(catalogs.branches) { branch in
+                                    Text(branch.pickerLabel).tag(branch.branchId)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 42)
+                            .background(SemanticColors.chipIdleBg)
+                            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
+                        }
+                    }
+
+                    // Specific Fanpage / Channel Picker (PR #139 / PR #140)
+                    if !catalogs.channels.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Fanpage / Kênh cụ thể")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            Picker("Fanpage / Kênh cụ thể", selection: Binding(
+                                get: { draftQuery.sourceChannelAccountId ?? "" },
+                                set: { draftQuery.sourceChannelAccountId = $0.isEmpty ? nil : $0 }
+                            )) {
+                                Text("Tất cả Fanpage / Kênh").tag("")
+                                ForEach(catalogs.channels) { ch in
+                                    Text(ch.pickerLabel).tag(ch.channelAccountId)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 42)
+                            .background(SemanticColors.chipIdleBg)
+                            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                         }
                     }
 
@@ -2818,6 +2977,7 @@ struct CrmQuickLogSheet: View {
 private struct CrmLeadDetailSheet: View {
     @ObservedObject var viewModel: MiniBiViewModel
     let careCycleId: String
+    var onSwitchLeadDetail: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var editingAppointment: CrmAppointment? = nil
@@ -2828,6 +2988,7 @@ private struct CrmLeadDetailSheet: View {
     @State private var isCreateDisputeSheetPresented: Bool = false
     @State private var embeddedZnsTarget: CrmInboxThreadDetail? = nil
     @State private var isEmbeddedZnsSheetPresented: Bool = false
+    @State private var pendingSwitchCycleIdAfterInboxDismiss: String? = nil
 
     private var detailQuickLogBinding: Binding<CrmCareCycleItem?> {
         Binding(
@@ -2929,6 +3090,7 @@ private struct CrmLeadDetailSheet: View {
         }
         .sheet(item: $viewModel.crmConvertTarget) { lead in
             CrmConvertLeadSheet(viewModel: viewModel, lead: lead)
+                .id(lead.careCycleId)
                 .hrpSheetPresentation(detents: [.large])
         }
         .sheet(isPresented: $isAppointmentSheetPresented) {
@@ -2973,14 +3135,29 @@ private struct CrmLeadDetailSheet: View {
             }
         }
         .sheet(item: detailInboxThreadBinding, onDismiss: {
-            if !careCycleId.isEmpty {
+            if let nextCycleId = pendingSwitchCycleIdAfterInboxDismiss {
+                pendingSwitchCycleIdAfterInboxDismiss = nil
+                if let onSwitchLeadDetail {
+                    onSwitchLeadDetail(nextCycleId)
+                } else {
+                    Task {
+                        await viewModel.loadCrmLeadDetail(careCycleId: nextCycleId)
+                        await viewModel.loadCrmLeadEmbeddedThread(careCycleId: nextCycleId, limit: 15)
+                    }
+                }
+            } else if !careCycleId.isEmpty {
                 Task { await viewModel.loadCrmLeadEmbeddedThread(careCycleId: careCycleId, limit: 15) }
             }
         }) { target in
             CrmInboxThreadSheet(
                 viewModel: viewModel,
                 conversationId: target.conversationId,
-                onRequestOpenLeadDetail: { _ in
+                onRequestOpenLeadDetail: { nextCycleId in
+                    let trimmedNext: String = nextCycleId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let currentCycleId: String = viewModel.crmSelectedLeadDetail?.cycle.careCycleId ?? careCycleId
+                    if !trimmedNext.isEmpty && trimmedNext.caseInsensitiveCompare(currentCycleId) != .orderedSame {
+                        pendingSwitchCycleIdAfterInboxDismiss = trimmedNext
+                    }
                     viewModel.closeCrmInboxThread()
                 }
             )
@@ -3004,6 +3181,10 @@ private struct CrmLeadDetailSheet: View {
         )
         let canConvert = detail.cycle.stage != .converted && detail.cycle.stage != .closedNoConvert
         let stageStyle = CrmVisualStyle.stageBadge(detail.cycle.stage)
+        let headerAttr = CrmContract.resolveLeadDetailHeaderAttribution(
+            cycle: detail.cycle,
+            leadSources: detail.leadSources
+        )
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -3036,6 +3217,33 @@ private struct CrmLeadDetailSheet: View {
                                 }
                                 if detail.cycle.isAdsLocked {
                                     CrmSoftPill(label: CrmLabels.adsLockedBadgeLabel, textColor: SemanticColors.warningText, bgColor: SemanticColors.warningBg)
+                                }
+                                if let fanpageName = headerAttr.fanpageName, !fanpageName.isEmpty {
+                                    let fanpageLabel: String = {
+                                        if let branchName = detail.cycle.sourceBranchName, !branchName.isEmpty {
+                                            return "\(fanpageName) · \(branchName)"
+                                        }
+                                        return fanpageName
+                                    }()
+                                    CrmSoftPill(
+                                        label: fanpageLabel,
+                                        textColor: Color(hex: 0x1D4ED8),
+                                        bgColor: Color(hex: 0xEFF6FF)
+                                    )
+                                }
+                                if detail.cycle.unconfiguredFacebookPage {
+                                    CrmSoftPill(
+                                        label: "Page chưa gắn CN",
+                                        textColor: SemanticColors.warningText,
+                                        bgColor: SemanticColors.warningBg
+                                    )
+                                }
+                                if let adsHeadline = headerAttr.adsHeadline, !adsHeadline.isEmpty {
+                                    CrmSoftPill(
+                                        label: "Quảng cáo: \(adsHeadline)",
+                                        textColor: Color(hex: 0x0369A1),
+                                        bgColor: Color(hex: 0xE0F2FE)
+                                    )
                                 }
                             }
                         }
@@ -3302,18 +3510,31 @@ private struct CrmLeadDetailSheet: View {
                 detailMetaRow(icon: "clock.arrow.circlepath", title: "Lịch sử nghỉ việc", value: summary)
             }
 
-            // Sources list
+            // Sources list (`Nguồn`)
             if !detail.leadSources.isEmpty {
                 Rectangle()
                     .fill(SemanticColors.cardHairline)
                     .frame(height: 0.5)
-                ForEach(detail.leadSources.prefix(3)) { src in
-                    let srcTitle = CrmLabels.sourceChannelLabel(src.sourceChannel)
-                    let campaignPart = src.campaignName.map { " · Đợt tuyển: \($0)" } ?? ""
-                    let timePart = src.capturedAt.isEmpty ? "" : " · \(HrpDateFormatting.isoToDisplayDateTime(src.capturedAt))"
-                    Text("\(srcTitle)\(campaignPart)\(timePart)")
-                        .font(.caption)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Nguồn")
+                        .font(.caption.weight(.semibold))
                         .foregroundColor(SemanticColors.textSecondary)
+                    ForEach(detail.leadSources) { src in
+                        let srcTitle = CrmLabels.sourceChannelLabel(src.sourceChannel)
+                        let campaignPart = src.campaignName.map { " · Đợt tuyển: \($0)" } ?? ""
+                        let timePart = src.capturedAt.isEmpty ? "" : " · \(HrpDateFormatting.isoToDisplayDateTime(src.capturedAt))"
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(srcTitle)\(campaignPart)\(timePart)")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(SemanticColors.textPrimary)
+                            if let subtitle = CrmContract.formatLeadSourceTimelineSubtitle(src) {
+                                Text(subtitle)
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -4539,35 +4760,64 @@ private struct CrmConvertLeadSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var targetProjectId: String = ""
-    @State private var useLinkedWorkerCccd: Bool = false
     @State private var cccdInput: String = ""
     @State private var displayNameInput: String = ""
-    @State private var dateOfBirthInput: String = ""
-    @State private var genderInput: String = ""
-    @State private var phoneInput: String = ""
+    @State private var selectedBirthDate: Date = CrmConvertLeadSheet.defaultInitialBirthDate()
+    @State private var hasSelectedBirthDate: Bool = false
+    @State private var showBirthDateWheel: Bool = false
+    @State private var genderCode: String = ""
+    @State private var secondaryPhoneInput: String = ""
     @State private var addressInput: String = ""
     @State private var noteInput: String = ""
+    @State private var fetchedLeadDetail: CrmCareCycleDetail? = nil
     @State private var isQrScannerPresented: Bool = false
     @State private var localError: String? = nil
 
-    private var linkedProfile: CrmLinkedWorkerProfile? {
-        if let profile = lead.linkedWorkerProfile {
-            return profile
-        }
-        if viewModel.crmSelectedLeadDetail?.cycle.careCycleId == lead.careCycleId {
-            return viewModel.crmSelectedLeadDetail?.linkedWorkerProfile
-        }
-        return nil
+    private static let genderChoices: [(code: String, label: String)] = [
+        ("MALE", "Nam"),
+        ("FEMALE", "Nữ"),
+        ("OTHER", "Khác")
+    ]
+
+    private static func defaultInitialBirthDate(birthYear: Int? = nil) -> Date {
+        let year = (birthYear.flatMap { (1940...2015).contains($0) ? $0 : nil }) ?? 2000
+        return DirectEntryContract.parseValidVietnamIsoDate(String(format: "%04d-01-01", year)) ?? Date()
     }
 
-    private var hasLinkedWorkerCccd: Bool {
+    private var activeDetail: CrmCareCycleDetail? {
+        if let selected = viewModel.crmSelectedLeadDetail, selected.cycle.careCycleId == lead.careCycleId {
+            return selected
+        }
+        return fetchedLeadDetail
+    }
+
+    private var linkedProfile: CrmLinkedWorkerProfile? {
+        lead.linkedWorkerProfile ?? activeDetail?.linkedWorkerProfile
+    }
+
+    private var hasLinkedCccd12: Bool {
         linkedProfile?.hasCccd12 == true
+    }
+
+    private var primaryPhoneNoticeText: String {
+        let resolvedPhone = lead.primaryPhone ?? activeDetail?.primaryPhone
+        let resolvedMasked = lead.phoneMasked || (activeDetail?.cycle.phoneMasked == true)
+        return CrmContract.formatStep4PrimaryPhoneNotice(
+            primaryPhone: resolvedPhone,
+            phoneMasked: resolvedMasked
+        )
+    }
+
+    private var birthDateBounds: ClosedRange<Date> {
+        let minDob = DirectEntryContract.parseValidVietnamIsoDate("1940-01-01") ?? Date(timeIntervalSince1970: -946_771_200)
+        let maxDob = DirectEntryContract.parseValidVietnamIsoDate(LeaveContract.todayVietnamIsoDate()) ?? Date()
+        return minDob <= maxDob ? (minDob...maxDob) : (maxDob...maxDob)
     }
 
     var body: some View {
         let theme = viewModel.selectedTheme
         let projects = viewModel.crmCatalogs?.projects ?? []
-        let cccdDigitsOnly = cccdInput.filter(\.isNumber)
+        let cccdTrimmed = cccdInput.trimmingCharacters(in: .whitespacesAndNewlines)
 
         NavigationStack {
             ScrollView {
@@ -4593,7 +4843,7 @@ private struct CrmConvertLeadSheet: View {
 
                     // Required target_project_id picker
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Dự án tiếp nhận *")
+                        Text("Dự án bàn giao vào làm *")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(SemanticColors.textSecondary)
                         if projects.isEmpty {
@@ -4601,8 +4851,8 @@ private struct CrmConvertLeadSheet: View {
                                 .font(.caption)
                                 .foregroundColor(SemanticColors.textMuted)
                         } else {
-                            Picker("Dự án tiếp nhận", selection: $targetProjectId) {
-                                Text("-- Chọn dự án tiếp nhận --").tag("")
+                            Picker("Dự án bàn giao vào làm", selection: $targetProjectId) {
+                                Text("-- Chọn dự án bàn giao vào làm --").tag("")
                                 ForEach(projects) { proj in
                                     Text(proj.displayName).tag(proj.projectId)
                                 }
@@ -4616,47 +4866,52 @@ private struct CrmConvertLeadSheet: View {
                         }
                     }
 
-                    // Linked Worker CCCD toggle (default ON when linkedWorkerProfile?.hasCccd12 == true)
-                    if hasLinkedWorkerCccd {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Toggle("Dùng CCCD hồ sơ NLĐ đã liên kết", isOn: $useLinkedWorkerCccd)
-                                .font(.subheadline.weight(.medium))
-                                .tint(theme.primary)
-                            if useLinkedWorkerCccd {
-                                Text("Hệ thống sẽ tự động dùng số CCCD 12 chữ số đã xác thực của hồ sơ NLĐ liên kết.")
-                                    .font(.caption)
-                                    .foregroundColor(SemanticColors.successText)
-                            }
+                    if hasLinkedCccd12 {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.subheadline)
+                                .foregroundColor(SemanticColors.successText)
+                            Text("Hồ sơ NLĐ đã liên kết sẵn số CCCD 12 chữ số. Hệ thống sẽ sử dụng hồ sơ gốc hiện có để bàn giao sang dự án.")
+                                .font(.caption)
+                                .foregroundColor(SemanticColors.successText)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(12)
-                        .background(SemanticColors.canvasCalm)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(SemanticColors.successBg)
                         .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-                    }
-
-                    // Manual / QR CCCD input (hidden when using linked worker CCCD)
-                    if !useLinkedWorkerCccd {
+                    } else {
+                        // 1. Required 12-digit CCCD
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text("Số CCCD (đủ 12 chữ số) *")
+                                Text("Số CCCD (đúng 12 chữ số) *")
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(SemanticColors.textSecondary)
                                 Spacer()
-                                Text("\(cccdDigitsOnly.count)/12")
+                                Text("\(cccdTrimmed.count)/12")
                                     .font(.caption2.monospacedDigit().weight(.semibold))
                                     .foregroundColor(
-                                        CrmContract.normalizeCccd12(cccdInput) != nil
+                                        CrmContract.normalizeStrictDigitsCccd12(cccdTrimmed) != nil
                                             ? SemanticColors.successText
                                             : SemanticColors.textMuted
                                     )
                             }
                             HStack(spacing: 8) {
-                                TextField("0340xxxxxxxx", text: $cccdInput)
-                                    .keyboardType(.numberPad)
-                                    .font(.subheadline.monospacedDigit())
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 44)
-                                    .background(SemanticColors.chipIdleBg)
-                                    .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
+                                TextField(
+                                    "0340xxxxxxxx",
+                                    text: Binding(
+                                        get: { cccdInput },
+                                        set: { newVal in
+                                            cccdInput = String(newVal.filter { $0.isASCII && $0.isNumber }.prefix(12))
+                                        }
+                                    )
+                                )
+                                .keyboardType(.numberPad)
+                                .font(.subheadline.monospacedDigit())
+                                .padding(.horizontal, 12)
+                                .frame(height: 44)
+                                .background(SemanticColors.chipIdleBg)
+                                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
 
                                 Button {
                                     KeyboardDismissal.dismiss()
@@ -4680,9 +4935,9 @@ private struct CrmConvertLeadSheet: View {
                             }
                         }
 
-                        // Required displayName
+                        // 2. Required display_name
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Họ tên trên CCCD *")
+                            Text("Họ tên *")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(SemanticColors.textSecondary)
                             TextField("Nhập họ tên đầy đủ", text: $displayNameInput)
@@ -4692,15 +4947,106 @@ private struct CrmConvertLeadSheet: View {
                                 .background(SemanticColors.chipIdleBg)
                                 .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                         }
-                    }
 
-                    // Optional details (auto-populated from QR when scanned)
-                    HStack(spacing: 10) {
+                        // 3. Required date_of_birth (Wheel DatePicker for fast birth year selection)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Ngày sinh (dd/MM/yyyy)")
+                            Text("Ngày sinh *")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(SemanticColors.textSecondary)
-                            TextField("VD: 15/08/1999", text: $dateOfBirthInput)
+
+                            Button {
+                                KeyboardDismissal.dismiss()
+                                HapticsManager.selection()
+                                if !hasSelectedBirthDate {
+                                    hasSelectedBirthDate = true
+                                }
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    showBirthDateWheel.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "calendar")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(hasSelectedBirthDate ? theme.primary : SemanticColors.textMuted)
+                                    Text(
+                                        hasSelectedBirthDate
+                                            ? HrpDateFormatting.dateToDisplay(selectedBirthDate)
+                                            : "Chọn ngày sinh (bắt buộc)"
+                                    )
+                                    .font(.subheadline.weight(hasSelectedBirthDate ? .medium : .regular).monospacedDigit())
+                                    .foregroundColor(hasSelectedBirthDate ? SemanticColors.textPrimary : SemanticColors.textMuted)
+                                    Spacer()
+                                    Text(showBirthDateWheel ? "Xong" : "Chọn ngày")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(theme.primary)
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(height: 44)
+                                .background(SemanticColors.chipIdleBg)
+                                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            if showBirthDateWheel {
+                                DatePicker(
+                                    "",
+                                    selection: Binding(
+                                        get: { selectedBirthDate },
+                                        set: { newDate in
+                                            selectedBirthDate = newDate
+                                            hasSelectedBirthDate = true
+                                        }
+                                    ),
+                                    in: birthDateBounds,
+                                    displayedComponents: .date
+                                )
+                                .labelsHidden()
+                                .datePickerStyle(.wheel)
+                                .environment(\.locale, Locale(identifier: "vi_VN"))
+                                .environment(\.timeZone, HrpDateFormatting.vietnamTimeZone)
+                                .frame(maxWidth: .infinity)
+                                .background(SemanticColors.canvasCalm)
+                                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
+                            }
+                        }
+
+                        // 4. Required gender (Nam / Nữ / Khác)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Giới tính *")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            HStack(spacing: 8) {
+                                ForEach(Self.genderChoices, id: \.code) { item in
+                                    HrpTonalChip(title: item.label, isSelected: genderCode == item.code) {
+                                        KeyboardDismissal.dismiss()
+                                        genderCode = item.code
+                                    }
+                                }
+                            }
+                        }
+
+                        // 5. Phone handling notice + optional secondary phone
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "phone.badge.checkmark")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.infoText)
+                                Text(primaryPhoneNoticeText)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(SemanticColors.infoText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.infoBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            Text("SĐT phụ / bổ sung (không bắt buộc)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textSecondary)
+                            TextField("Để trống để dùng SĐT hiện có trên CRM", text: $secondaryPhoneInput)
+                                .keyboardType(.phonePad)
                                 .font(.subheadline.monospacedDigit())
                                 .padding(.horizontal, 12)
                                 .frame(height: 42)
@@ -4708,43 +5054,18 @@ private struct CrmConvertLeadSheet: View {
                                 .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                         }
 
+                        // Optional address
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Giới tính")
+                            Text("Địa chỉ thường trú (không bắt buộc)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(SemanticColors.textSecondary)
-                            HStack(spacing: 6) {
-                                ForEach(["Nam", "Nữ"], id: \.self) { g in
-                                    HrpTonalChip(title: g, isSelected: genderInput == g) {
-                                        genderInput = (genderInput == g) ? "" : g
-                                    }
-                                }
-                            }
+                            TextField("Địa chỉ trên CCCD...", text: $addressInput)
+                                .font(.subheadline)
+                                .padding(.horizontal, 12)
+                                .frame(height: 42)
+                                .background(SemanticColors.chipIdleBg)
+                                .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                         }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Số điện thoại liên hệ (tùy chọn)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(SemanticColors.textSecondary)
-                        TextField("09xxxxxxxx", text: $phoneInput)
-                            .keyboardType(.phonePad)
-                            .font(.subheadline.monospacedDigit())
-                            .padding(.horizontal, 12)
-                            .frame(height: 42)
-                            .background(SemanticColors.chipIdleBg)
-                            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Địa chỉ thường trú (tùy chọn)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(SemanticColors.textSecondary)
-                        TextField("Địa chỉ trên CCCD...", text: $addressInput)
-                            .font(.subheadline)
-                            .padding(.horizontal, 12)
-                            .frame(height: 42)
-                            .background(SemanticColors.chipIdleBg)
-                            .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusMD, style: .continuous))
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -4810,15 +5131,17 @@ private struct CrmConvertLeadSheet: View {
         }
         .sheet(isPresented: $isQrScannerPresented) {
             CccdQrScannerSheet { _, decoded in
-                cccdInput = decoded.soCccd
+                cccdInput = String(decoded.soCccd.filter { $0.isASCII && $0.isNumber }.prefix(12))
                 if !decoded.hoTen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     displayNameInput = decoded.hoTen
                 }
-                if !decoded.ngaySinh.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    dateOfBirthInput = decoded.ngaySinh
+                if let parsedDob = DirectEntryContract.parseValidVietnamIsoDate(decoded.ngaySinh) {
+                    selectedBirthDate = parsedDob
+                    hasSelectedBirthDate = true
+                    showBirthDateWheel = false
                 }
-                if !decoded.gioiTinh.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    genderInput = decoded.gioiTinh
+                if let normalizedGender = CrmContract.normalizeStep4Gender(decoded.gioiTinh) {
+                    genderCode = normalizedGender
                 }
                 if !decoded.queQuan.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     addressInput = decoded.queQuan
@@ -4827,23 +5150,57 @@ private struct CrmConvertLeadSheet: View {
         }
         .onAppear {
             targetProjectId = lead.targetProjectId ?? ""
-            useLinkedWorkerCccd = hasLinkedWorkerCccd
-            displayNameInput = linkedProfile?.displayName ?? lead.fullName
-            if let dob = linkedProfile?.dateOfBirth, !dob.isEmpty {
-                dateOfBirthInput = HrpDateFormatting.isoToDisplay(dob)
+            let initialName = (linkedProfile?.displayName ?? activeDetail?.contact.fullName ?? lead.fullName)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            displayNameInput = initialName
+
+            if let dob = linkedProfile?.dateOfBirth,
+               let parsedDob = DirectEntryContract.parseValidVietnamIsoDate(dob) {
+                selectedBirthDate = parsedDob
+                hasSelectedBirthDate = true
+            } else {
+                selectedBirthDate = Self.defaultInitialBirthDate(birthYear: activeDetail?.contact.birthYear)
+                hasSelectedBirthDate = false
             }
-            if let g = linkedProfile?.gender, !g.isEmpty {
-                genderInput = g
+
+            if let normalizedGender = CrmContract.normalizeStep4Gender(linkedProfile?.gender ?? activeDetail?.contact.gender) {
+                genderCode = normalizedGender
             }
             if let addr = linkedProfile?.address, !addr.isEmpty {
                 addressInput = addr
             }
-            if let rawPhone = lead.primaryPhone,
-               !HrpMaskedPhone.isMasked(rawPhone, phoneMaskedFlag: lead.phoneMasked) {
-                phoneInput = rawPhone
-            }
+            secondaryPhoneInput = ""
+
             if viewModel.crmCatalogs == nil {
                 Task { await viewModel.loadCrmCatalogs() }
+            }
+            if !hasLinkedCccd12 && activeDetail == nil {
+                Task {
+                    let res = await viewModel.crmService.fetchLeadDetail(
+                        careCycleId: lead.careCycleId,
+                        isAgentOnly: viewModel.crmAccess.isAgentOnly
+                    )
+                    if case .success(let loaded, _) = res {
+                        fetchedLeadDetail = loaded
+                        if displayNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           !loaded.contact.fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            displayNameInput = loaded.contact.fullName
+                        }
+                        if genderCode.isEmpty,
+                           let g = CrmContract.normalizeStep4Gender(loaded.linkedWorkerProfile?.gender ?? loaded.contact.gender) {
+                            genderCode = g
+                        }
+                        if !hasSelectedBirthDate {
+                            if let dob = loaded.linkedWorkerProfile?.dateOfBirth,
+                               let parsedDob = DirectEntryContract.parseValidVietnamIsoDate(dob) {
+                                selectedBirthDate = parsedDob
+                                hasSelectedBirthDate = true
+                            } else if let by = loaded.contact.birthYear {
+                                selectedBirthDate = Self.defaultInitialBirthDate(birthYear: by)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -4854,46 +5211,78 @@ private struct CrmConvertLeadSheet: View {
         viewModel.crmMutationError = nil
 
         guard CrmContract.isValidProjectId(targetProjectId) else {
-            localError = "Vui lòng chọn dự án tiếp nhận."
+            localError = "Vui lòng chọn dự án bàn giao vào làm."
             return
         }
 
-        let effectiveUseLinked = hasLinkedWorkerCccd && useLinkedWorkerCccd
-        var finalCccd: String? = nil
+        let cleanNote = noteInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasLinkedCccd12 {
+            Task {
+                let ok = await viewModel.convertCrmLeadTier1(
+                    careCycleId: lead.careCycleId,
+                    targetProjectId: targetProjectId,
+                    useLinkedWorkerCccd: true,
+                    note: cleanNote.isEmpty ? nil : cleanNote
+                )
+                if ok {
+                    HapticsManager.success()
+                    dismiss()
+                } else {
+                    HapticsManager.error()
+                }
+            }
+            return
+        }
+
+        guard let normalizedCccd = CrmContract.normalizeStrictDigitsCccd12(cccdInput) else {
+            localError = "Số CCCD phải chỉ gồm chữ số, đúng 12 chữ số và khác 000000000000."
+            return
+        }
         let cleanDisplayName = displayNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if !effectiveUseLinked {
-            guard let normalizedCccd = CrmContract.normalizeCccd12(cccdInput) else {
-                localError = "Số CCCD phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu nếu có)."
-                return
-            }
-            guard !cleanDisplayName.isEmpty else {
-                localError = "Vui lòng nhập họ tên người lao động."
-                return
-            }
-            finalCccd = normalizedCccd
-        }
-
-        let cleanDob = dateOfBirthInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isoDob: String? = cleanDob.isEmpty ? nil : HrpDateFormatting.displayToIso(cleanDob)
-        let cleanPhone = phoneInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanPhone.isEmpty && CrmContract.normalizePhone(cleanPhone) == nil {
-            localError = "Số điện thoại chưa hợp lệ."
+        guard !cleanDisplayName.isEmpty else {
+            localError = "Vui lòng nhập họ tên đầy đủ."
             return
         }
+        guard hasSelectedBirthDate else {
+            localError = "Vui lòng chọn ngày sinh của ứng viên."
+            return
+        }
+        let isoDob = HrpDateFormatting.dateToIso(selectedBirthDate)
+        guard DirectEntryContract.normalizeValidCalendarIsoDate(isoDob) != nil else {
+            localError = "Ngày sinh không hợp lệ."
+            return
+        }
+        guard let normalizedGender = CrmContract.normalizeStep4Gender(genderCode) else {
+            localError = "Vui lòng chọn giới tính (Nam, Nữ hoặc Khác)."
+            return
+        }
+        let cleanSecondaryPhone: String = secondaryPhoneInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedSecondaryPhone: String?
+        if cleanSecondaryPhone.isEmpty {
+            normalizedSecondaryPhone = nil
+        } else if cleanSecondaryPhone.contains("*") {
+            localError = "Số điện thoại phụ không hợp lệ (không được nhập ký tự che ***)."
+            return
+        } else if let validPhone = CrmContract.normalizePhone(cleanSecondaryPhone) {
+            normalizedSecondaryPhone = validPhone
+        } else {
+            localError = "Số điện thoại phụ chưa hợp lệ (cần 10–11 chữ số bắt đầu bằng 0)."
+            return
+        }
+        let cleanAddress: String = addressInput.trimmingCharacters(in: .whitespacesAndNewlines)
 
         Task {
             let ok = await viewModel.convertCrmLeadTier1(
                 careCycleId: lead.careCycleId,
                 targetProjectId: targetProjectId,
-                useLinkedWorkerCccd: effectiveUseLinked,
-                cccd: finalCccd,
-                displayName: cleanDisplayName.isEmpty ? nil : cleanDisplayName,
+                useLinkedWorkerCccd: false,
+                cccd: normalizedCccd,
+                displayName: cleanDisplayName,
                 dateOfBirth: isoDob,
-                gender: genderInput.isEmpty ? nil : genderInput,
-                phone: cleanPhone.isEmpty ? nil : cleanPhone,
-                address: addressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : addressInput,
-                note: noteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : noteInput
+                gender: normalizedGender,
+                phone: normalizedSecondaryPhone,
+                address: cleanAddress.isEmpty ? nil : cleanAddress,
+                note: cleanNote.isEmpty ? nil : cleanNote
             )
             if ok {
                 HapticsManager.success()
@@ -6153,7 +6542,18 @@ private enum CrmDetailConverter {
             isAdsLocked: c.isAdsLocked,
             tags: c.tags,
             version: c.version,
-            createdAt: c.createdAt
+            createdAt: c.createdAt,
+            sourceChannelAccountId: c.sourceChannelAccountId,
+            sourceChannelName: c.sourceChannelName,
+            sourceExternalAccountId: c.sourceExternalAccountId,
+            sourceBranchId: c.sourceBranchId,
+            sourceBranchCode: c.sourceBranchCode,
+            sourceBranchName: c.sourceBranchName,
+            unconfiguredFacebookPage: c.unconfiguredFacebookPage,
+            latestEntryType: c.latestEntryType,
+            latestAdId: c.latestAdId,
+            latestAdName: c.latestAdName,
+            latestFbCampaignName: c.latestFbCampaignName
         )
     }
 }
@@ -6185,6 +6585,8 @@ private enum CrmPresetMapper {
         if let sched = query.scheduleFilter { payload["schedule_filter"] = .string(sched.rawValue) }
         if let minOff = query.minOffDays { payload["min_off_days"] = .int(minOff) }
         if let onlyPhone = query.onlyWithPhone { payload["only_with_phone"] = .bool(onlyPhone) }
+        if let sb = query.sourceBranchId, !sb.isEmpty { payload["source_branch_id"] = .string(sb) }
+        if let sc = query.sourceChannelAccountId, !sc.isEmpty { payload["source_channel_account_id"] = .string(sc) }
         return payload
     }
 
@@ -6238,6 +6640,8 @@ private enum CrmPresetMapper {
         next.scheduleFilter = str("schedule_filter", "scheduleFilter").flatMap { CrmScheduleFilter(rawValue: $0.uppercased()) }
         next.minOffDays = p["min_off_days"]?.intValue ?? p["minOffDays"]?.intValue
         next.onlyWithPhone = flag("only_with_phone", "onlyWithPhone")
+        next.sourceBranchId = str("source_branch_id", "sourceBranchId")
+        next.sourceChannelAccountId = str("source_channel_account_id", "sourceChannelAccountId")
         return next
     }
 }

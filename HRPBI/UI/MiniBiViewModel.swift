@@ -379,6 +379,7 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var isLoadingTransferNotifications: Bool = false
     @Published public var activeTransferDeepLinkEntryId: String? = nil
     @Published public var activeTransferDeepLinkProjectId: String? = nil
+    @Published public var activeTransferNotificationContext: WorkerTransferNotificationItem? = nil
     @Published public var transferDeepLinkErrorBanner: String? = nil
     @Published public var isNotificationSheetPresented: Bool = false
 
@@ -2065,6 +2066,7 @@ public final class MiniBiViewModel: ObservableObject {
         isLoadingTransferNotifications = false
         activeTransferDeepLinkEntryId = nil
         activeTransferDeepLinkProjectId = nil
+        activeTransferNotificationContext = nil
         transferDeepLinkErrorBanner = nil
         isWorkerIdentityLegacyFallback = directEntryService.isWorkerIdentityUnavailable
         directEntryService.clearCatalogCache()
@@ -2457,6 +2459,7 @@ public final class MiniBiViewModel: ObservableObject {
         isLoadingTransferNotifications = false
         activeTransferDeepLinkEntryId = nil
         activeTransferDeepLinkProjectId = nil
+        activeTransferNotificationContext = nil
         transferDeepLinkErrorBanner = nil
         announcedNotificationIds = []
         activeAttendanceTab = .checkIn
@@ -2520,7 +2523,19 @@ public final class MiniBiViewModel: ObservableObject {
                         intakeStatus: detail.intakeStatus,
                         isAdsLocked: detail.cycle.isAdsLocked,
                         tags: detail.cycle.tags,
-                        version: detail.cycle.version
+                        version: detail.cycle.version,
+                        createdAt: detail.cycle.createdAt,
+                        sourceChannelAccountId: detail.cycle.sourceChannelAccountId,
+                        sourceChannelName: detail.cycle.sourceChannelName,
+                        sourceExternalAccountId: detail.cycle.sourceExternalAccountId,
+                        sourceBranchId: detail.cycle.sourceBranchId,
+                        sourceBranchCode: detail.cycle.sourceBranchCode,
+                        sourceBranchName: detail.cycle.sourceBranchName,
+                        unconfiguredFacebookPage: detail.cycle.unconfiguredFacebookPage,
+                        latestEntryType: detail.cycle.latestEntryType,
+                        latestAdId: detail.cycle.latestAdId,
+                        latestAdName: detail.cycle.latestAdName,
+                        latestFbCampaignName: detail.cycle.latestFbCampaignName
                     )
                 }
                 return CrmCareCycleItem(
@@ -2610,7 +2625,9 @@ public final class MiniBiViewModel: ObservableObject {
                     resolvedAt: item.resolvedAt,
                     resolutionReason: item.resolutionReason,
                     createdAt: item.createdAt,
-                    notificationKind: item.notificationKind
+                    notificationKind: item.notificationKind,
+                    targetProjectName: item.targetProjectName,
+                    targetFirstWorkDate: item.targetFirstWorkDate
                 )
             }
             unreadTransferNotificationCount = transferNotifications.filter { !$0.isRead }.count
@@ -2643,7 +2660,9 @@ public final class MiniBiViewModel: ObservableObject {
                         resolvedAt: item.resolvedAt,
                         resolutionReason: item.resolutionReason,
                         createdAt: item.createdAt,
-                        notificationKind: item.notificationKind
+                        notificationKind: item.notificationKind,
+                        targetProjectName: item.targetProjectName,
+                        targetFirstWorkDate: item.targetFirstWorkDate
                     )
                 }
                 unreadTransferNotificationCount = 0
@@ -2701,6 +2720,9 @@ public final class MiniBiViewModel: ObservableObject {
         activeWorkerSearchWorkerId = nil
         activeTransferDeepLinkEntryId = item.sourceEntryId
         activeTransferDeepLinkProjectId = item.sourceProjectId
+        activeTransferNotificationContext = transferNotifications.first(where: {
+            !$0.notificationId.isEmpty && $0.notificationId == item.notificationId
+        }) ?? item
 
         isLoadingWorkers = true
         let workersRes = await repository.fetchWorkers(
@@ -2772,8 +2794,64 @@ public final class MiniBiViewModel: ObservableObject {
     public func clearTransferDeepLinkFilter() async {
         activeTransferDeepLinkEntryId = nil
         activeTransferDeepLinkProjectId = nil
+        activeTransferNotificationContext = nil
         transferDeepLinkErrorBanner = nil
         await loadWorkers(resetPage: true, force: true)
+    }
+
+    /// Resolves smart off-date guidance by combining episode fields (`suggested_off_date`, `subsequent_episode_*`) with any matched transfer notification (`target_first_work_date`, `target_project_name` / catalog lookup).
+    public func resolveSmartOffDateGuidance(
+        for detail: WorkerEntryDetail?,
+        fallbackWorker: WorkerItem? = nil,
+        todayVN: String = LeaveContract.todayVietnamIsoDate()
+    ) -> WorkerSmartOffDateGuidance {
+        func nonEmpty(_ val: String?) -> String? {
+            let t = (val ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        let candidateEntryIds: [String] = ([
+            nonEmpty(detail?.entryId),
+            nonEmpty(fallbackWorker?.entryId),
+            nonEmpty(fallbackWorker?.maNld)
+        ] as [String?]).compactMap { $0 }
+
+        let matchedTransferNotification: WorkerTransferNotificationItem? = {
+            if let active = activeTransferNotificationContext,
+               !active.isTemporaryLoanNotification,
+               let srcId = nonEmpty(active.sourceEntryId),
+               candidateEntryIds.contains(where: { $0.caseInsensitiveCompare(srcId) == .orderedSame }) {
+                return active
+            }
+            return transferNotifications.first { item in
+                guard !item.isTemporaryLoanNotification,
+                      let srcId = nonEmpty(item.sourceEntryId) else {
+                    return false
+                }
+                return candidateEntryIds.contains { $0.caseInsensitiveCompare(srcId) == .orderedSame }
+            }
+        }()
+
+        let resolvedTargetProjectName: String? = {
+            if let explicit = nonEmpty(matchedTransferNotification?.targetProjectName) {
+                return explicit
+            }
+            if let targetPid = nonEmpty(matchedTransferNotification?.targetProjectId) {
+                return directEntryOptions.catalogProjects.first {
+                    $0.projectId.caseInsensitiveCompare(targetPid) == .orderedSame
+                }?.displayName
+            }
+            return nil
+        }()
+
+        return DirectEntryContract.resolveSmartOffDateGuidance(
+            firstWorkDate: nonEmpty(detail?.firstWorkDate) ?? nonEmpty(fallbackWorker?.ngayVaoLam),
+            suggestedOffDate: nonEmpty(detail?.suggestedOffDate) ?? nonEmpty(fallbackWorker?.suggestedOffDate),
+            subsequentEpisodeFirstWorkDate: nonEmpty(detail?.subsequentEpisodeFirstWorkDate) ?? nonEmpty(fallbackWorker?.subsequentEpisodeFirstWorkDate),
+            subsequentEpisodeProjectName: nonEmpty(detail?.subsequentEpisodeProjectName) ?? nonEmpty(fallbackWorker?.subsequentEpisodeProjectName),
+            targetFirstWorkDate: nonEmpty(matchedTransferNotification?.targetFirstWorkDate),
+            targetProjectName: resolvedTargetProjectName,
+            todayVN: todayVN
+        )
     }
 
     public func refreshNotifications() async {
@@ -4350,7 +4428,8 @@ public final class MiniBiViewModel: ObservableObject {
                         episodeCount: refreshed.episodeCount,
                         activeEpisodes: refreshed.episodes,
                         loanHomeCandidates: refreshed.loanHomeCandidates,
-                        piiRedacted: refreshed.piiRedacted
+                        piiRedacted: refreshed.piiRedacted,
+                        createdByDisplayName: refreshed.createdByDisplayName
                     )
                     updated.patchIdempotencyKey = nil
                     newWorkerDraftRows[curIdx] = updated
@@ -6004,7 +6083,7 @@ public final class MiniBiViewModel: ObservableObject {
         }
         let cleanEntryId = entryId.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        let intentKey = "change_req|\(cleanEntryId)|v\(expectedVersion)|\(cleanReason)|\(input.phone.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let intentKey = "change_req|\(cleanEntryId)|v\(expectedVersion)|\(cleanReason)|\(input.phone.trimmingCharacters(in: .whitespacesAndNewlines))|\(input.statusCode)|\(input.statusEffectiveDateUi)|\(input.leaveReason.trimmingCharacters(in: .whitespacesAndNewlines))"
         let idemKey: String
         if let existing = workerChangeRequestIdempotencyByIntent[intentKey] {
             idemKey = existing
@@ -11551,6 +11630,10 @@ public final class MiniBiViewModel: ObservableObject {
               let token = captureSessionToken() else {
             return
         }
+        if let existingId = crmSelectedLeadDetail?.cycle.careCycleId,
+           existingId.caseInsensitiveCompare(careCycleId) != .orderedSame {
+            crmSelectedLeadDetail = nil
+        }
         crmLeadDetailLoading = true
         crmLeadDetailError = nil
         let res = await crmService.fetchLeadDetail(
@@ -11701,7 +11784,21 @@ public final class MiniBiViewModel: ObservableObject {
               let token = captureSessionToken() else {
             return false
         }
-        let intent = "convert|\(careCycleId)|\(targetProjectId)|\(useLinkedWorkerCccd)|\(cccd ?? "")"
+        let c1: String = cccd ?? ""
+        let c2: String = displayName ?? ""
+        let c3: String = dateOfBirth ?? ""
+        let c4: String = gender ?? ""
+        let c5: String = phone ?? ""
+        let c6: String = address ?? ""
+        let c7: String = note ?? ""
+        let intentParts: [String] = [
+            "convert",
+            careCycleId,
+            targetProjectId,
+            useLinkedWorkerCccd ? "true" : "false",
+            c1, c2, c3, c4, c5, c6, c7
+        ]
+        let intent = intentParts.joined(separator: "|")
         let idemKey = resolveCrmIdempotencyKey(intent: intent)
         crmMutationBusy = true
         crmMutationError = nil
@@ -12702,10 +12799,12 @@ public final class MiniBiViewModel: ObservableObject {
                             )
                         }
                     } else if let targetCycleId = CrmContract.normalizeUuid(resolvedThread.resolvedCareCycleId) ?? normalizedCycleId {
+                        self.closeCrmInboxThread()
                         self.crmSelectedSubTab = .profiles
                         await self.loadCrmLeadDetail(careCycleId: targetCycleId)
                     }
                 } else if let fallbackCycleId = normalizedCycleId {
+                    self.closeCrmInboxThread()
                     self.crmSelectedSubTab = .profiles
                     await self.loadCrmLeadDetail(careCycleId: fallbackCycleId)
                 }

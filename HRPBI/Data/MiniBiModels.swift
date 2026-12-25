@@ -2052,6 +2052,7 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
     public let version: Int
     public let cccdLocked: Bool
     public let createdAt: String
+    public let createdByDisplayName: String?
     public let updatedAt: String
     public let allowedActions: WorkerIdentityAllowedActions
     public let episodeCount: Int
@@ -2063,17 +2064,28 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         case workerId, workerCode, identityStatus, displayName, dateOfBirth, gender
         case phone, phoneMasked, address, nationalIdKind, nationalId, nationalIdMasked
         case cccdRef, nationalIdIssuedAt, nationalIdIssuedPlace, version, cccdLocked
-        case createdAt, updatedAt, allowedActions, episodeCount, activeEpisodes, loanHomeCandidates
+        case createdAt, createdByDisplayName, updatedAt, allowedActions, episodeCount, activeEpisodes, loanHomeCandidates
+        case workerIdSnake = "worker_id"
+        case workerCodeSnake = "worker_code"
+        case displayNameSnake = "display_name"
+        case createdAtSnake = "created_at"
+        case createdByDisplayNameSnake = "created_by_display_name"
+        case updatedAtSnake = "updated_at"
         case piiRedacted = "pii_redacted"
         case piiRedactedCamel = "piiRedacted"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.workerId = try c.decode(String.self, forKey: .workerId)
-        self.workerCode = try c.decodeIfPresent(String.self, forKey: .workerCode) ?? ""
+        self.workerId = try c.decodeIfPresent(String.self, forKey: .workerId)
+            ?? c.decode(String.self, forKey: .workerIdSnake)
+        self.workerCode = try c.decodeIfPresent(String.self, forKey: .workerCode)
+            ?? c.decodeIfPresent(String.self, forKey: .workerCodeSnake)
+            ?? ""
         self.identityStatus = try c.decodeIfPresent(String.self, forKey: .identityStatus) ?? "VERIFIED"
-        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+            ?? c.decodeIfPresent(String.self, forKey: .displayNameSnake)
+            ?? ""
         self.dateOfBirth = try c.decodeIfPresent(String.self, forKey: .dateOfBirth)
         self.gender = try c.decodeIfPresent(String.self, forKey: .gender)
         self.phone = try c.decodeIfPresent(String.self, forKey: .phone)
@@ -2087,8 +2099,16 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         self.nationalIdIssuedPlace = try c.decodeIfPresent(String.self, forKey: .nationalIdIssuedPlace)
         self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         self.cccdLocked = try c.decodeIfPresent(Bool.self, forKey: .cccdLocked) ?? false
-        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+            ?? c.decodeIfPresent(String.self, forKey: .createdAtSnake)
+            ?? ""
+        let rawCreator = try c.decodeIfPresent(String.self, forKey: .createdByDisplayName)
+            ?? c.decodeIfPresent(String.self, forKey: .createdByDisplayNameSnake)
+        let cleanCreator = rawCreator?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.createdByDisplayName = (cleanCreator?.isEmpty == false) ? cleanCreator : nil
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+            ?? c.decodeIfPresent(String.self, forKey: .updatedAtSnake)
+            ?? ""
         self.allowedActions = try c.decodeIfPresent(WorkerIdentityAllowedActions.self, forKey: .allowedActions) ?? WorkerIdentityAllowedActions()
         self.episodeCount = try c.decodeIfPresent(Int.self, forKey: .episodeCount) ?? 0
         self.activeEpisodes = try c.decodeIfPresent([WorkerProfileEpisodeSummary].self, forKey: .activeEpisodes) ?? []
@@ -2118,6 +2138,7 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         try c.encode(version, forKey: .version)
         try c.encode(cccdLocked, forKey: .cccdLocked)
         try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(createdByDisplayName, forKey: .createdByDisplayName)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(allowedActions, forKey: .allowedActions)
         try c.encode(episodeCount, forKey: .episodeCount)
@@ -2150,7 +2171,8 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         episodeCount: Int = 0,
         activeEpisodes: [WorkerProfileEpisodeSummary] = [],
         loanHomeCandidates: [WorkerLoanHomeCandidate] = [],
-        piiRedacted: Bool = false
+        piiRedacted: Bool = false,
+        createdByDisplayName: String? = nil
     ) {
         self.workerId = workerId
         self.workerCode = workerCode
@@ -2170,6 +2192,8 @@ public struct WorkerProfileSummary: Identifiable, Codable, Equatable, Sendable {
         self.version = version
         self.cccdLocked = cccdLocked
         self.createdAt = createdAt
+        let cleanCreator = createdByDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.createdByDisplayName = (cleanCreator?.isEmpty == false) ? cleanCreator : nil
         self.updatedAt = updatedAt
         self.allowedActions = allowedActions
         self.episodeCount = episodeCount
@@ -2289,6 +2313,7 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
     public let version: Int
     public let cccdLocked: Bool
     public let createdAt: String
+    public let createdByDisplayName: String?
     public let updatedAt: String
     public let allowedActions: WorkerIdentityAllowedActions
     public let episodeCount: Int
@@ -2324,7 +2349,8 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
         episodes: [WorkerProfileEpisodeSummary] = [],
         revisions: [WorkerProfileRevision]? = nil,
         loanHomeCandidates: [WorkerLoanHomeCandidate] = [],
-        piiRedacted: Bool = false
+        piiRedacted: Bool = false,
+        createdByDisplayName: String? = nil
     ) {
         self.workerId = workerId
         self.requestedWorkerId = requestedWorkerId ?? workerId
@@ -2346,6 +2372,8 @@ public struct WorkerProfileDetail: Identifiable, Equatable, Sendable {
         self.version = version
         self.cccdLocked = cccdLocked
         self.createdAt = createdAt
+        let cleanCreator = createdByDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.createdByDisplayName = (cleanCreator?.isEmpty == false) ? cleanCreator : nil
         self.updatedAt = updatedAt
         self.allowedActions = allowedActions
         self.episodeCount = episodeCount
@@ -2456,7 +2484,7 @@ public struct WorkerSearchPage: Equatable, Sendable {
     }
 }
 
-public struct WorkerTransferNotificationItem: Identifiable, Equatable, Sendable {
+public struct WorkerTransferNotificationItem: Identifiable, Codable, Equatable, Sendable {
     public var id: String { notificationId }
     public let notificationId: String
     public let eventKey: String
@@ -2467,6 +2495,8 @@ public struct WorkerTransferNotificationItem: Identifiable, Equatable, Sendable 
     public let sourceProjectName: String
     public let targetEntryId: String
     public let targetProjectId: String
+    public let targetProjectName: String?
+    public let targetFirstWorkDate: String?
     public let actionSummary: String
     public let deepLinkPath: String
     public let channelState: String
@@ -2490,6 +2520,53 @@ public struct WorkerTransferNotificationItem: Identifiable, Equatable, Sendable 
         return !resolvedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case notificationId = "notification_id"
+        case eventKey = "event_key"
+        case workerId = "worker_id"
+        case workerDisplayName = "worker_display_name"
+        case sourceEntryId = "source_entry_id"
+        case sourceProjectId = "source_project_id"
+        case sourceProjectName = "source_project_name"
+        case targetEntryId = "target_entry_id"
+        case targetProjectId = "target_project_id"
+        case targetProjectName = "target_project_name"
+        case targetFirstWorkDate = "target_first_work_date"
+        case actionSummary = "action_summary"
+        case deepLinkPath = "deep_link_path"
+        case channelState = "channel_state"
+        case readAt = "read_at"
+        case resolvedAt = "resolved_at"
+        case resolutionReason = "resolution_reason"
+        case createdAt = "created_at"
+        case notificationKind = "notification_kind"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            notificationId: try c.decodeIfPresent(String.self, forKey: .notificationId) ?? "",
+            eventKey: try c.decodeIfPresent(String.self, forKey: .eventKey) ?? "",
+            workerId: try c.decodeIfPresent(String.self, forKey: .workerId) ?? "",
+            workerDisplayName: try c.decodeIfPresent(String.self, forKey: .workerDisplayName) ?? "",
+            sourceEntryId: try c.decodeIfPresent(String.self, forKey: .sourceEntryId) ?? "",
+            sourceProjectId: try c.decodeIfPresent(String.self, forKey: .sourceProjectId) ?? "",
+            sourceProjectName: try c.decodeIfPresent(String.self, forKey: .sourceProjectName) ?? "",
+            targetEntryId: try c.decodeIfPresent(String.self, forKey: .targetEntryId) ?? "",
+            targetProjectId: try c.decodeIfPresent(String.self, forKey: .targetProjectId) ?? "",
+            actionSummary: try c.decodeIfPresent(String.self, forKey: .actionSummary) ?? "",
+            deepLinkPath: try c.decodeIfPresent(String.self, forKey: .deepLinkPath) ?? "",
+            channelState: try c.decodeIfPresent(String.self, forKey: .channelState) ?? "",
+            readAt: try c.decodeIfPresent(String.self, forKey: .readAt),
+            resolvedAt: try c.decodeIfPresent(String.self, forKey: .resolvedAt),
+            resolutionReason: try c.decodeIfPresent(String.self, forKey: .resolutionReason),
+            createdAt: try c.decodeIfPresent(String.self, forKey: .createdAt) ?? "",
+            notificationKind: try c.decodeIfPresent(String.self, forKey: .notificationKind),
+            targetProjectName: try c.decodeIfPresent(String.self, forKey: .targetProjectName),
+            targetFirstWorkDate: try c.decodeIfPresent(String.self, forKey: .targetFirstWorkDate)
+        )
+    }
+
     public init(
         notificationId: String,
         eventKey: String = "",
@@ -2507,7 +2584,9 @@ public struct WorkerTransferNotificationItem: Identifiable, Equatable, Sendable 
         resolvedAt: String? = nil,
         resolutionReason: String? = nil,
         createdAt: String = "",
-        notificationKind: String? = nil
+        notificationKind: String? = nil,
+        targetProjectName: String? = nil,
+        targetFirstWorkDate: String? = nil
     ) {
         self.notificationId = notificationId
         self.eventKey = eventKey
@@ -2518,6 +2597,10 @@ public struct WorkerTransferNotificationItem: Identifiable, Equatable, Sendable 
         self.sourceProjectName = sourceProjectName
         self.targetEntryId = targetEntryId
         self.targetProjectId = targetProjectId
+        let cleanTargetProj = targetProjectName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.targetProjectName = (cleanTargetProj?.isEmpty == false) ? cleanTargetProj : nil
+        let cleanTargetDate = targetFirstWorkDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.targetFirstWorkDate = (cleanTargetDate?.isEmpty == false) ? cleanTargetDate : nil
         self.actionSummary = actionSummary
         self.deepLinkPath = deepLinkPath
         self.channelState = channelState
@@ -3382,6 +3465,13 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
     public let isBorrowedId: Bool
     public let borrowedHolderFullName: String?
     public let borrowedHolderCccdMasked: String?
+    // Smart off-date & subsequent episode fields (PR #139 / PR #140)
+    public let suggestedOffDate: String?
+    public let subsequentEpisodeFirstWorkDate: String?
+    public let subsequentEpisodeProjectName: String?
+    // Root profile audit fields when surfaced on unassigned root rows
+    public let createdByDisplayName: String?
+    public let createdAt: String?
 
     public var isTemporaryLoan: Bool {
         assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
@@ -3521,7 +3611,12 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         pendingLoanTargetProjectName: String? = nil,
         isBorrowedId: Bool = false,
         borrowedHolderFullName: String? = nil,
-        borrowedHolderCccdMasked: String? = nil
+        borrowedHolderCccdMasked: String? = nil,
+        suggestedOffDate: String? = nil,
+        subsequentEpisodeFirstWorkDate: String? = nil,
+        subsequentEpisodeProjectName: String? = nil,
+        createdByDisplayName: String? = nil,
+        createdAt: String? = nil
     ) {
         self.entryId = entryId
         self.maNld = maNld
@@ -3587,6 +3682,16 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         self.isBorrowedId = isBorrowedId
         self.borrowedHolderFullName = borrowedHolderFullName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderFullName : nil
         self.borrowedHolderCccdMasked = borrowedHolderCccdMasked?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderCccdMasked : nil
+        let cleanSuggestedOff = suggestedOffDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.suggestedOffDate = (cleanSuggestedOff?.isEmpty == false) ? cleanSuggestedOff : nil
+        let cleanNextStart = subsequentEpisodeFirstWorkDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.subsequentEpisodeFirstWorkDate = (cleanNextStart?.isEmpty == false) ? cleanNextStart : nil
+        let cleanNextProj = subsequentEpisodeProjectName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.subsequentEpisodeProjectName = (cleanNextProj?.isEmpty == false) ? cleanNextProj : nil
+        let cleanCreatedBy = createdByDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.createdByDisplayName = (cleanCreatedBy?.isEmpty == false) ? cleanCreatedBy : nil
+        let cleanCreatedAt = createdAt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.createdAt = (cleanCreatedAt?.isEmpty == false) ? cleanCreatedAt : nil
     }
 }
 
@@ -3696,6 +3801,10 @@ public struct WorkerEntryDetail: Equatable, Sendable {
     public let borrowedHolderFullName: String?
     public let borrowedHolderCccdMasked: String?
     public let borrowedHolderCccd: String?
+    // Smart off-date & subsequent episode fields (PR #139 / PR #140)
+    public let suggestedOffDate: String?
+    public let subsequentEpisodeFirstWorkDate: String?
+    public let subsequentEpisodeProjectName: String?
 
     public var isTemporaryLoan: Bool {
         assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
@@ -3833,7 +3942,10 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         isBorrowedId: Bool = false,
         borrowedHolderFullName: String? = nil,
         borrowedHolderCccdMasked: String? = nil,
-        borrowedHolderCccd: String? = nil
+        borrowedHolderCccd: String? = nil,
+        suggestedOffDate: String? = nil,
+        subsequentEpisodeFirstWorkDate: String? = nil,
+        subsequentEpisodeProjectName: String? = nil
     ) {
         self.entryId = entryId
         self.submissionId = submissionId
@@ -3897,6 +4009,12 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         self.borrowedHolderFullName = borrowedHolderFullName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderFullName : nil
         self.borrowedHolderCccdMasked = borrowedHolderCccdMasked?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderCccdMasked : nil
         self.borrowedHolderCccd = borrowedHolderCccd?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? borrowedHolderCccd : nil
+        let cleanSuggestedOff = suggestedOffDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.suggestedOffDate = (cleanSuggestedOff?.isEmpty == false) ? cleanSuggestedOff : nil
+        let cleanNextStart = subsequentEpisodeFirstWorkDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.subsequentEpisodeFirstWorkDate = (cleanNextStart?.isEmpty == false) ? cleanNextStart : nil
+        let cleanNextProj = subsequentEpisodeProjectName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.subsequentEpisodeProjectName = (cleanNextProj?.isEmpty == false) ? cleanNextProj : nil
     }
 }
 
