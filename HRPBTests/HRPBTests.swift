@@ -19338,7 +19338,10 @@ final class HRPBTests: XCTestCase {
         vm.currentUser = MiniBiUser(id: "agent-dl-1", username: "tvv.dl", fullName: "TVV DeepLink")
         vm.isAuthenticated = true
         await vm.loadCrmAccess()
-        try await Task.sleep(nanoseconds: 80_000_000)
+        for _ in 0..<25 {
+            if vm.crmInboxActiveThread?.conversation?.conversationId == convCold { break }
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
 
         XCTAssertNil(pushManager.pendingDeepLink, "Consumed cold-start deep-link MUST be cleared")
         XCTAssertEqual(bridge.requestAuthCallCount, 1, "Authenticated HRP staff MUST trigger push authorization + registerForRemoteNotifications")
@@ -19356,7 +19359,10 @@ final class HRPBTests: XCTestCase {
             ]
         )
         XCTAssertTrue(warmTapHandled)
-        try await Task.sleep(nanoseconds: 80_000_000)
+        for _ in 0..<25 {
+            if vm.crmInboxActiveThread?.conversation?.conversationId == convWarm { break }
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
         XCTAssertEqual(vm.currentDestination, .crm)
         XCTAssertEqual(vm.crmSelectedSubTab, .inbox)
         XCTAssertEqual(vm.crmInboxSelectedConversationId, convWarm)
@@ -22749,13 +22755,14 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(updatedSummary.profileBanner?.jobTitle, "Kế toán dự án")
         XCTAssertTrue(HomeQuickLaunchStore.coldStartByCard[.cardBod0Pii]?.contains("salary-advances") == true)
 
+        let supClient = makeMockHttpClientForHost(baseUrl)
         let supVm = MiniBiViewModel(
             repository: MiniBiRepository(
-                httpClient: client,
+                httpClient: supClient,
                 keychain: KeychainStore(serviceName: "com.aistudio.minibi.sup.\(UUID().uuidString)")
             ),
-            directEntryService: deService,
-            workReportsService: WorkReportsAndReportingService(httpClient: client)
+            directEntryService: DirectEntryService(httpClient: supClient),
+            workReportsService: WorkReportsAndReportingService(httpClient: supClient)
         )
         supVm.currentUser = MiniBiUser(
             id: "u-sup-01",
