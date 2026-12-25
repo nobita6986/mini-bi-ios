@@ -21401,4 +21401,1006 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(fallbackAttr.fanpageName, "Fanpage Cũ")
         XCTAssertEqual(fallbackAttr.adsHeadline, "Chiến Dịch Tháng 9 · Quảng cáo KCN VSIP")
     }
+
+    // MARK: - PR #142 (Migrations #386–#389) Synchronization Tests
+
+    func testPr142Sync_AlphanumericBankAccountValidationAcrossDirectEntryEditAndChangeProposals() throws {
+        let expectedError = "Số tài khoản chỉ gồm chữ cái không dấu và chữ số (1–64 ký tự, không chứa dấu cách)."
+        XCTAssertEqual(DirectEntryContract.invalidPaymentAccountMessageVi, expectedError)
+
+        // 1. DirectEntryContract helpers: alphanumeric 1..64 allowed; spaces, accents, empty, >64 rejected
+        let max64Alnum = String(repeating: "AB12", count: 16) // 64 chars
+        let over64Alnum = max64Alnum + "Z" // 65 chars
+
+        XCTAssertTrue(DirectEntryContract.isValidPaymentAccountNumber("AB12345678"))
+        XCTAssertTrue(DirectEntryContract.isValidPaymentAccountNumber("0123456789"))
+        XCTAssertTrue(DirectEntryContract.isValidPaymentAccountNumber("A"))
+        XCTAssertTrue(DirectEntryContract.isValidPaymentAccountNumber(max64Alnum))
+        XCTAssertNil(DirectEntryContract.validatePaymentAccountNumber("AB12345678"))
+        XCTAssertNil(DirectEntryContract.validatePaymentAccountNumber("", allowEmpty: true))
+
+        for invalid in ["", "   ", "AB 123456", "ÁB123456", "Đ123456", "AB-123456", "AB_123", over64Alnum] {
+            XCTAssertFalse(
+                DirectEntryContract.isValidPaymentAccountNumber(invalid),
+                "Expected '\(invalid)' to be rejected"
+            )
+            XCTAssertEqual(
+                DirectEntryContract.validatePaymentAccountNumber(invalid, allowEmpty: false),
+                expectedError
+            )
+        }
+
+        let sanitized = DirectEntryContract.sanitizePaymentAccountInput(
+            " Áb 12-34_56\n" + String(repeating: "Z", count: 70)
+        )
+        XCTAssertEqual(sanitized.count, 64)
+        XCTAssertTrue(sanitized.hasPrefix("b123456ZZZZ"))
+        XCTAssertTrue(DirectEntryContract.isValidPaymentAccountNumber(sanitized))
+
+        // 2. NewWorkerEntryDraft intake validation
+        var draft = NewWorkerEntryDraft()
+        draft.projectId = "proj-1"
+        draft.duAn = "Samsung Bắc Ninh"
+        draft.recruiterId = "11111111-2222-4333-8444-555555555555"
+        draft.nguoiTuyen = "Nguyễn Tuyển Dụng"
+        draft.laborTypeKey = "SEASONAL"
+        draft.nganhNghe = "Thời vụ"
+        draft.ngayVaoLam = "01/12/2026"
+        draft.trangThai = "Đang làm"
+        draft.soCccd = "034098001234"
+        draft.hoTen = "Nguyễn Văn An"
+        draft.nganHang = "Vietcombank"
+        draft.bankAccountHolder = "NGUYEN VAN AN"
+        draft.soTaiKhoan = "AB12345678"
+        XCTAssertNil(draft.validateIntakeError())
+        XCTAssertNil(draft.validateAndroidContractError())
+
+        draft.soTaiKhoan = "AB 123456"
+        XCTAssertEqual(draft.validateIntakeError(), expectedError)
+        XCTAssertEqual(draft.validateAndroidContractError(), expectedError)
+
+        draft.soTaiKhoan = "ÁB123456"
+        XCTAssertEqual(draft.validateIntakeError(), expectedError)
+
+        // 3. DirectEdit validation & Change-Request PAYMENT proposal builder
+        let baseline = DirectEntryService.parseWorkerEntryDetail([
+            "entry": [
+                "id": "eeeeeeee-1111-4111-8111-111111111101",
+                "version": 2,
+                "project_id": "LUXSHARE-BG",
+                "project_display": "Luxshare Bắc Giang",
+                "first_work_date": "2026-12-01",
+                "employee_code": "hrp-2026-000111",
+                "recruiter_id": "11111111-2222-4333-8444-555555555555",
+                "recruiter_display": "Trần Tuyển Dụng",
+                "provider_type": "hrp",
+                "labor_type": "SEASONAL",
+                "display_name": "Nguyễn Văn An",
+                "payment": [
+                    "state": "provided",
+                    "bank_id": "VCB",
+                    "bank_name": "Vietcombank",
+                    "account_number": "0011001234567",
+                    "account_holder_name": "NGUYEN VAN AN"
+                ],
+                "employment_status": [
+                    "status": "ON",
+                    "effective_date": "2026-12-01",
+                    "version": 1
+                ]
+            ]
+        ])
+
+        var form = DirectEntryService.buildDirectEditFormInput(from: baseline)
+        form.soTaiKhoan = "AB12345678"
+        form.chuTaiKhoan = "NGUYEN VAN AN"
+        form.nganHang = "Vietcombank"
+        XCTAssertTrue(DirectEntryService.validateDirectEditFormFields(baseline: baseline, input: form).isEmpty)
+
+        let changeReqOk = DirectEntryService.buildChangeRequestPayloads(
+            entryId: baseline.entryId,
+            expectedVersion: baseline.version,
+            baseline: baseline,
+            input: form,
+            reason: "Cập nhật số tài khoản chữ và số",
+            idempotencyKey: "idem-alnum-bank-123456"
+        )
+        switch changeReqOk {
+        case .success(let payloads, _):
+            let paymentPayload = try XCTUnwrap(payloads.first(where: { ($0["section"] as? String) == "PAYMENT" }))
+            let proposal = try XCTUnwrap(paymentPayload["proposal"] as? [String: Any])
+            XCTAssertEqual(proposal["account_number"] as? String, "AB12345678")
+        case .failure(let msg, _, _, _):
+            XCTFail("Expected alphanumeric account_number to succeed, got failure: \(msg)")
+        }
+
+        for badAcct in ["AB 123456", "ÁB123456", over64Alnum] {
+            var badForm = form
+            badForm.soTaiKhoan = badAcct
+            let fieldErrors = DirectEntryService.validateDirectEditFormFields(baseline: baseline, input: badForm)
+            XCTAssertEqual(fieldErrors["account_number"], expectedError)
+
+            let badChangeReq = DirectEntryService.buildChangeRequestPayloads(
+                entryId: baseline.entryId,
+                expectedVersion: baseline.version,
+                baseline: baseline,
+                input: badForm,
+                reason: "Thử STK lỗi",
+                idempotencyKey: "idem-bad-bank-123456"
+            )
+            if case .failure(let msg, _, _, _) = badChangeReq {
+                XCTAssertEqual(msg, expectedError)
+            } else {
+                XCTFail("Expected buildChangeRequestPayloads to reject '\(badAcct)'")
+            }
+        }
+    }
+
+    func testPr142Sync_SalaryAdvanceRecentOffWorkersCreatorFilterBankQrDisbursementAndHistoryPreview() async throws {
+        // 1. Workers OFF <= 31 days + worker_code (NLD-...) + Codable backward-compatible defaults
+        let workersResp = SalaryAdvanceContract.parseProjectWorkersResponse([
+            "ok": true,
+            "data": [
+                "workers": [
+                    [
+                        "worker_entry_id": "w-on-1",
+                        "employee_code": "hrp-2026-000101",
+                        "worker_code": "NLD-0001234",
+                        "display_name": "Nguyễn Đang Làm",
+                        "employment_status": "ON",
+                        "provider_type": "hrp",
+                        "has_portrait": true,
+                        "is_eligible": true,
+                        "ineligible_reasons": [],
+                        "bank_transfer_eligible": true
+                    ],
+                    [
+                        "worker_entry_id": "w-off-recent",
+                        "employee_code": "hrp-2026-000102",
+                        "worker_code": "NLD-0005678",
+                        "display_name": "Trần Vừa Nghỉ",
+                        "employment_status": "OFF",
+                        "off_leave_date": "2026-12-10",
+                        "off_days_since_leave": 15,
+                        "is_recent_off_eligible": true,
+                        "provider_type": "hrp",
+                        "has_portrait": true,
+                        "is_eligible": true,
+                        "ineligible_reasons": ["WORKER_STATUS_OFF"],
+                        "bank_transfer_eligible": true
+                    ],
+                    [
+                        "worker_entry_id": "w-off-old",
+                        "employee_code": "hrp-2026-000103",
+                        "worker_code": "NLD-0009999",
+                        "display_name": "Lê Nghỉ Lâu",
+                        "employment_status": "OFF",
+                        "off_leave_date": "2026-10-01",
+                        "off_days_since_leave": 85,
+                        "is_recent_off_eligible": false,
+                        "provider_type": "hrp",
+                        "has_portrait": true,
+                        "is_eligible": false,
+                        "ineligible_reasons": ["WORKER_STATUS_OFF"],
+                        "bank_transfer_eligible": false
+                    ],
+                    [
+                        "worker_entry_id": "w-unconfirmed",
+                        "display_name": "Phạm Chờ Xác Nhận",
+                        "employment_status": "UNCONFIRMED",
+                        "provider_type": "hrp"
+                    ],
+                    [
+                        "worker_entry_id": "w-vendor",
+                        "display_name": "Hoàng Vendor",
+                        "employment_status": "ON",
+                        "provider_type": "vendor"
+                    ]
+                ],
+                "has_more": false
+            ]
+        ])
+
+        let selectable = SalaryAdvanceContract.filterSelectableProjectWorkers(workersResp.workers)
+        XCTAssertEqual(
+            selectable.map(\.workerEntryId),
+            ["w-on-1", "w-off-recent"],
+            "OFF <= 31 days (is_recent_off_eligible = true) MUST remain visible while OFF > 31 days, UNCONFIRMED, and vendor remain hidden"
+        )
+
+        XCTAssertEqual(
+            SalaryAdvanceContract.workerIneligibleReasonLabel("WORKER_STATUS_OFF"),
+            "NLĐ đã nghỉ việc (OFF) quá 31 ngày"
+        )
+
+        let recentOffWorker = try XCTUnwrap(selectable.first(where: { $0.workerEntryId == "w-off-recent" }))
+        XCTAssertEqual(recentOffWorker.workerCode, "NLD-0005678")
+        XCTAssertEqual(recentOffWorker.offLeaveDate, "2026-12-10")
+        XCTAssertEqual(recentOffWorker.offDaysSinceLeave, 15)
+        XCTAssertTrue(recentOffWorker.isRecentOffEligible)
+
+        let recentOffDesc = SalaryAdvanceContract.describeWorkerEligibility(recentOffWorker)
+        XCTAssertTrue(recentOffDesc.isEligible)
+        XCTAssertTrue(recentOffDesc.isWarningTone)
+        XCTAssertEqual(recentOffDesc.statusLabel, "Đã nghỉ ≤ 31 ngày (nghỉ 10/12/2026)")
+        XCTAssertNil(recentOffDesc.blockingMessage)
+
+        // Search matching by worker_code (NLD-...)
+        XCTAssertTrue(SalaryAdvanceContract.matchesWorkerSearchQuery(worker: recentOffWorker, query: "NLD-0005678"))
+        XCTAssertTrue(SalaryAdvanceContract.matchesWorkerSearchQuery(worker: recentOffWorker, query: "0005678"))
+        XCTAssertFalse(SalaryAdvanceContract.matchesWorkerSearchQuery(worker: recentOffWorker, query: "NLD-0009999"))
+
+        // Codable backward compatibility when additive fields are omitted
+        let legacyWorkerJson = #"{"worker_entry_id":"w-legacy","display_name":"NLĐ Cũ","employment_status":"ON","has_portrait":true,"is_eligible":true}"#
+        let decodedLegacyWorker = try JSONDecoder().decode(SalaryAdvanceWorkerOption.self, from: Data(legacyWorkerJson.utf8))
+        XCTAssertEqual(decodedLegacyWorker.workerEntryId, "w-legacy")
+        XCTAssertNil(decodedLegacyWorker.workerCode)
+        XCTAssertNil(decodedLegacyWorker.offLeaveDate)
+        XCTAssertNil(decodedLegacyWorker.offDaysSinceLeave)
+        XCTAssertFalse(decodedLegacyWorker.isRecentOffEligible)
+
+        // 2. Context `request_creators` + `created_by_user_id` query building
+        let ctx = SalaryAdvanceContract.parseContextResponse([
+            "ok": true,
+            "data": [
+                "is_project_accountant": true,
+                "assigned_accountant_projects": [
+                    ["project_id": "proj-1", "display_name": "Samsung Bắc Ninh"]
+                ],
+                "request_creators": [
+                    ["user_id": "pm-01", "display_name": "Nguyễn QLDA 01"],
+                    ["user_id": "pm-02", "display_name": "Trần QLDA 02"]
+                ]
+            ]
+        ])
+        XCTAssertTrue(SalaryAdvanceContract.canOpenSalaryAdvanceWorkspace(ctx))
+        XCTAssertEqual(SalaryAdvanceContract.defaultQueue(for: ctx), "ACCOUNTANT")
+        XCTAssertEqual(ctx.requestCreators.count, 2)
+        XCTAssertEqual(ctx.requestCreators[0].userId, "pm-01")
+        XCTAssertEqual(ctx.requestCreators[0].displayName, "Nguyễn QLDA 01")
+
+        let queryWithCreator = SalaryAdvanceContract.buildListRequestsQueryItems(
+            queue: "ACCOUNTANT",
+            createdByUserId: "pm-01"
+        )
+        XCTAssertEqual(queryWithCreator.first(where: { $0.name == "created_by_user_id" })?.value, "pm-01")
+
+        let queryAllCreators = SalaryAdvanceContract.buildListRequestsQueryItems(
+            queue: "ACCOUNTANT",
+            createdByUserId: "ALL"
+        )
+        XCTAssertNil(queryAllCreators.first(where: { $0.name == "created_by_user_id" }))
+
+        // 3. `worker_bank_qr`, `CONFIRM_DISBURSED`, `DISBURSEMENT_CONFIRMED`, safe unknown event types, & history preview URL
+        let detail = SalaryAdvanceContract.parseRequestDetail([
+            "ok": true,
+            "data": [
+                "request": [
+                    "request_id": "req-sa-389",
+                    "project_id": "proj-1",
+                    "project_display_name": "Samsung Bắc Ninh",
+                    "worker_entry_id": "w-off-recent",
+                    "worker_employee_code": "hrp-2026-000102",
+                    "worker_code": "NLD-0005678",
+                    "worker_display_name": "Trần Vừa Nghỉ",
+                    "requested_amount_vnd": "1500000",
+                    "payment_method": "BANK_TRANSFER",
+                    "request_state": "APPROVED",
+                    "evidence_review_state": "NOT_UPLOADED",
+                    "version": 4,
+                    "worker_bank_qr": [
+                        "document_id": "doc-bankqr-77",
+                        "version": 2,
+                        "mime_type": "image/png",
+                        "size_bytes": 184320
+                    ],
+                    "can_confirm_disbursed": true,
+                    "disbursed_by_user_id": "acc-01",
+                    "disbursed_by_display_name": "Lê Kế Toán",
+                    "disbursed_at": "2026-12-25T08:30:00Z",
+                    "disbursed_note": "Đã chuyển khoản VCB đợt sáng",
+                    "allowed_actions": [
+                        "can_upload_evidence": true,
+                        "can_reject": true,
+                        "can_confirm_disbursed": true
+                    ]
+                ],
+                "events": [
+                    [
+                        "event_id": "ev-disb-1",
+                        "event_seq": 1,
+                        "event_type": "DISBURSEMENT_CONFIRMED",
+                        "actor_user_id": "acc-01",
+                        "actor_display_name": "Lê Kế Toán",
+                        "actor_role": "PROJECT_ACCOUNTANT",
+                        "to_request_state": "APPROVED",
+                        "to_evidence_review_state": "NOT_UPLOADED",
+                        "message_text": "Đã chuyển khoản VCB đợt sáng",
+                        "created_at": "2026-12-25T08:30:00Z"
+                    ],
+                    [
+                        "event_id": "ev-future-2",
+                        "event_seq": 2,
+                        "event_type": "FUTURE_AUDIT_EVENT_2027",
+                        "actor_user_id": "sys",
+                        "actor_display_name": "System",
+                        "created_at": "2026-12-25T09:00:00Z"
+                    ]
+                ]
+            ]
+        ])
+
+        let bankQr = try XCTUnwrap(detail.request.workerBankQr)
+        XCTAssertEqual(bankQr.documentId, "doc-bankqr-77")
+        XCTAssertEqual(bankQr.version, 2)
+        XCTAssertEqual(bankQr.mimeType, "image/png")
+        XCTAssertEqual(bankQr.sizeBytes, 184320)
+        XCTAssertEqual(
+            SalaryAdvanceContract.buildWorkerBankQrPreviewPath(requestId: "req-sa-389", documentId: bankQr.documentId),
+            "/api/salary-advance/requests/req-sa-389/bank-qr?doc=doc-bankqr-77"
+        )
+
+        XCTAssertTrue(detail.request.canConfirmDisbursed)
+        XCTAssertEqual(detail.request.disbursedByUserId, "acc-01")
+        XCTAssertEqual(detail.request.disbursedByDisplayName, "Lê Kế Toán")
+        XCTAssertEqual(detail.request.disbursedAt, "2026-12-25T08:30:00Z")
+        XCTAssertEqual(detail.request.disbursedNote, "Đã chuyển khoản VCB đợt sáng")
+        XCTAssertTrue(detail.request.allowedActions.canUploadEvidence)
+        XCTAssertTrue(detail.request.allowedActions.canReject)
+
+        XCTAssertEqual(detail.events.count, 2)
+        XCTAssertEqual(SalaryAdvanceContract.eventTypeLabel("DISBURSEMENT_CONFIRMED"), "Xác nhận đã chi tiền")
+        XCTAssertTrue(SalaryAdvanceContract.eventTypeIsSuccessTone("DISBURSEMENT_CONFIRMED"))
+        XCTAssertEqual(detail.events[1].eventType, "FUTURE_AUDIT_EVENT_2027")
+        XCTAssertEqual(SalaryAdvanceContract.eventTypeLabel("FUTURE_AUDIT_EVENT_2027"), "FUTURE_AUDIT_EVENT_2027")
+
+        let unknownEventJson = #"{"event_id":"ev-unk-99","event_seq":3,"event_type":"UNKNOWN_FUTURE_TYPE_V3","created_at":"2026-12-25T10:00:00Z"}"#
+        let decodedUnknownEvent = try JSONDecoder().decode(SalaryAdvanceEventItem.self, from: Data(unknownEventJson.utf8))
+        XCTAssertEqual(decodedUnknownEvent.eventType, "UNKNOWN_FUTURE_TYPE_V3")
+
+        // History items current_evidence_version & exact /[evidenceRef]/preview path
+        let history = SalaryAdvanceContract.parseWorkerHistoryResponse([
+            "ok": true,
+            "data": [
+                "worker_entry_id": "w-off-recent",
+                "total_count": 2,
+                "total_amount_vnd": "3000000",
+                "items": [
+                    [
+                        "request_id": "SA-HIST-100",
+                        "created_at": "2026-12-05T03:00:00Z",
+                        "requested_amount_vnd": "1500000",
+                        "payment_method": "CASH",
+                        "request_state": "APPROVED",
+                        "evidence_review_state": "REVIEWED",
+                        "current_evidence_version": 2,
+                        "evidence_kind": "CASH_HANDOVER_PHOTO"
+                    ],
+                    [
+                        "request_id": "SA-HIST-101",
+                        "created_at": "2026-12-12T03:00:00Z",
+                        "requested_amount_vnd": "1500000",
+                        "payment_method": "BANK_TRANSFER",
+                        "request_state": "APPROVED",
+                        "evidence_review_state": "NOT_UPLOADED"
+                    ]
+                ]
+            ]
+        ])
+        XCTAssertEqual(history.items.count, 2)
+        XCTAssertEqual(history.items[0].currentEvidenceVersion, 2)
+        XCTAssertEqual(history.items[0].evidenceKind, "CASH_HANDOVER_PHOTO")
+        XCTAssertNil(history.items[1].currentEvidenceVersion)
+        XCTAssertEqual(
+            SalaryAdvanceContract.buildEvidencePhotoPreviewPath(
+                requestId: history.items[0].requestId,
+                evidenceVersion: try XCTUnwrap(history.items[0].currentEvidenceVersion)
+            ),
+            "/api/salary-advance/requests/SA-HIST-100/evidence/2/preview"
+        )
+
+        // HTTP verification for CONFIRM_DISBURSED transition action & listRequests created_by_user_id
+        let baseUrl = "https://sa-pr142-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let client = makeMockHttpClientForHost(baseUrl)
+        let saService = SalaryAdvanceService(httpClient: client)
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            if req.url?.path == "/api/salary-advance/requests" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"requests":[],"has_more":false}}"#)
+            }
+            if req.url?.path == "/api/salary-advance/requests/req-sa-389/actions" && req.httpMethod == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"request":{"request_id":"req-sa-389","request_state":"APPROVED","version":5,"can_confirm_disbursed":false,"disbursed_at":"2026-12-25T08:35:00Z"}}}"#
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false}"#)
+        }
+
+        _ = await saService.listRequests(queue: "ACCOUNTANT", createdByUserId: "pm-01")
+        let listReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: { $0.url.contains("/api/salary-advance/requests?") })
+        )
+        XCTAssertTrue(listReq.url.contains("created_by_user_id=pm-01"))
+
+        let confirmRes = await saService.submitTransitionAction(
+            requestId: "req-sa-389",
+            action: "CONFIRM_DISBURSED",
+            expectedVersion: 4,
+            messageText: "Đã chi tiền mặt cho QLDA",
+            idempotencyKey: "idem-confirm-disb-0001"
+        )
+        guard case .success(let updatedDetail, _) = confirmRes else {
+            XCTFail("Expected CONFIRM_DISBURSED to succeed")
+            return
+        }
+        XCTAssertEqual(updatedDetail.request.version, 5)
+        let actionReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: {
+                $0.method == "POST" && $0.url.hasSuffix("/api/salary-advance/requests/req-sa-389/actions")
+            })
+        )
+        XCTAssertEqual(Self.headerValue(actionReq.headers, name: "Idempotency-Key"), "idem-confirm-disb-0001")
+        let actionBody = try XCTUnwrap(Self.parseJsonDictionary(actionReq.bodyString))
+        XCTAssertEqual(actionBody["action"] as? String, "CONFIRM_DISBURSED")
+        XCTAssertEqual(actionBody["expected_version"] as? Int, 4)
+        XCTAssertEqual(actionBody["note"] as? String, "Đã chi tiền mặt cho QLDA")
+    }
+
+    func testPr142Sync_DirectEntryBankQrLeaveMetadataAdminDeleteEpisodeAndSelfApproverSkipReason() async throws {
+        // 1. BANK_QR Document Type & strict JPEG/PNG <= 10 MiB validation (NO PDF)
+        XCTAssertTrue(DirectEntryContract.allSupportedDocumentTypes.contains("BANK_QR"))
+        XCTAssertEqual(
+            DirectEntryContract.documentTypeLabelVi("BANK_QR"),
+            "Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)"
+        )
+
+        let validJpeg = Self.makeTinyJpegData()
+        let validPng = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01])
+        let fakePdfBytes = Data("%PDF-1.7 fake qr pdf".utf8)
+
+        XCTAssertNil(
+            DirectEntryContract.validateDocumentUpload(
+                docType: "BANK_QR",
+                mimeType: "image/jpeg",
+                sizeBytes: validJpeg.count,
+                rawData: validJpeg
+            )
+        )
+        XCTAssertNil(
+            DirectEntryContract.validateDocumentUpload(
+                docType: "BANK_QR",
+                mimeType: "image/png",
+                sizeBytes: validPng.count,
+                rawData: validPng
+            )
+        )
+
+        let pdfMimeRejected = try XCTUnwrap(
+            DirectEntryContract.validateDocumentUpload(
+                docType: "BANK_QR",
+                mimeType: "application/pdf",
+                sizeBytes: fakePdfBytes.count,
+                rawData: fakePdfBytes
+            )
+        )
+        XCTAssertEqual(pdfMimeRejected.errorCode, "UNSUPPORTED_MEDIA_TYPE")
+
+        let pdfMagicDisguisedRejected = try XCTUnwrap(
+            DirectEntryContract.validateDocumentUpload(
+                docType: "BANK_QR",
+                mimeType: "image/jpeg",
+                sizeBytes: fakePdfBytes.count,
+                rawData: fakePdfBytes
+            )
+        )
+        XCTAssertEqual(pdfMagicDisguisedRejected.errorCode, "UNSUPPORTED_MEDIA_TYPE")
+
+        let oversizedRejected = try XCTUnwrap(
+            DirectEntryContract.validateDocumentUpload(
+                docType: "BANK_QR",
+                mimeType: "image/png",
+                sizeBytes: DirectEntryContract.bankQrMaxBytes + 1
+            )
+        )
+        XCTAssertEqual(oversizedRejected.errorCode, "FILE_TOO_LARGE")
+
+        let baseUrl = "https://de-pr142-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let client = makeMockHttpClientForHost(baseUrl)
+        let deService = DirectEntryService(httpClient: client)
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/entries/ep-388/documents" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "document_id": "doc-qr-1",
+                      "entry_version": 3,
+                      "upload_url": "\(baseUrl)/r2-put/doc-qr-1"
+                    }
+                    """
+                )
+            }
+            if path == "/r2-put/doc-qr-1" && method == "PUT" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: "{}")
+            }
+            if path == "/api/direct-entry/entries/ep-388/documents/doc-qr-1/finalize" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"entry_version":4}"#)
+            }
+            if path == "/api/direct-entry/entries/ep-388/admin-delete" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"deleted":true}}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false}"#)
+        }
+
+        // Upload service rejects PDF for BANK_QR with 0 HTTP requests
+        let pdfAtt = LocalAttachmentItem(fileName: "qr.pdf", mimeType: "application/pdf", data: fakePdfBytes)
+        let (pdfUploadRes, _) = await deService.uploadEntryDocumentAttachmentsWithVersion(
+            entryIdUuid: "ep-388",
+            docType: DirectEntryContract.docTypeBankQr,
+            attachments: [pdfAtt],
+            initialEntryVersion: 2
+        )
+        if case .failure(_, _, let code, _) = pdfUploadRes {
+            XCTAssertEqual(code, "UNSUPPORTED_MEDIA_TYPE")
+        } else {
+            XCTFail("BANK_QR upload MUST reject PDF attachments")
+        }
+        XCTAssertTrue(Self.recordedUrls(forBaseUrl: baseUrl).isEmpty)
+
+        // Upload service accepts single JPEG for BANK_QR
+        let jpgAtt = LocalAttachmentItem(fileName: "bank-qr.jpg", mimeType: "image/jpeg", data: validJpeg)
+        let (jpgUploadRes, nextVer) = await deService.uploadEntryDocumentAttachmentsWithVersion(
+            entryIdUuid: "ep-388",
+            docType: DirectEntryContract.docTypeBankQr,
+            attachments: [jpgAtt],
+            initialEntryVersion: 2
+        )
+        if case .success(let docId, _) = jpgUploadRes {
+            XCTAssertEqual(docId, "doc-qr-1")
+            XCTAssertEqual(nextVer, 4)
+        } else {
+            XCTFail("Valid JPEG BANK_QR upload should succeed")
+        }
+
+        // 2. Explicit `leave_date`, `leave_reason`, & `can_admin_delete_episode` decoding
+        let offDetail = DirectEntryService.parseWorkerEntryDetail([
+            "entry": [
+                "id": "ep-388",
+                "version": 4,
+                "display_name": "Đặng Văn Nghỉ",
+                "employment_status": [
+                    "status": "OFF",
+                    "effective_date": "2026-12-20",
+                    "leave_date": "2026-12-20",
+                    "leave_reason": "Về quê có việc gia đình",
+                    "version": 2
+                ],
+                "can_admin_delete_episode": true,
+                "documents": [
+                    [
+                        "document_id": "doc-qr-1",
+                        "document_type": "BANK_QR",
+                        "mime_type": "image/jpeg",
+                        "version": 1
+                    ]
+                ]
+            ]
+        ])
+        XCTAssertEqual(offDetail.employmentStatus, "OFF")
+        XCTAssertEqual(offDetail.employmentLeaveDate, "2026-12-20")
+        XCTAssertEqual(offDetail.leaveDate, "2026-12-20")
+        XCTAssertEqual(offDetail.employmentLeaveReason, "Về quê có việc gia đình")
+        XCTAssertEqual(offDetail.leaveReason, "Về quê có việc gia đình")
+        XCTAssertTrue(offDetail.canAdminDeleteEpisode)
+        let parsedQrDoc = try XCTUnwrap(offDetail.documents["BANK_QR"])
+        XCTAssertEqual(
+            parsedQrDoc.previewPath,
+            "/api/direct-entry/entries/ep-388/documents/doc-qr-1/content?disposition=inline"
+        )
+
+        let defaultDetail = DirectEntryService.parseWorkerEntryDetail(["entry": ["id": "ep-default"]])
+        XCTAssertFalse(defaultDetail.canAdminDeleteEpisode)
+        XCTAssertNil(defaultDetail.employmentLeaveDate)
+
+        let directoryRow = MiniBiRepository.parseWorkerItem([
+            "entry_id": "ep-388",
+            "display_name": "Đặng Văn Nghỉ",
+            "employment_status": [
+                "status": "OFF",
+                "leave_date": "2026-12-20",
+                "leave_reason": "Về quê có việc gia đình"
+            ],
+            "can_admin_delete_episode": true
+        ])
+        XCTAssertTrue(directoryRow.canAdminDeleteEpisode)
+        XCTAssertEqual(directoryRow.employmentLeaveDate, "2026-12-20")
+        XCTAssertEqual(directoryRow.employmentLeaveReason, "Về quê có việc gia đình")
+
+        let defaultRow = MiniBiRepository.parseWorkerItem(["entry_id": "ep-default", "display_name": "NLĐ Bình Thường"])
+        XCTAssertFalse(defaultRow.canAdminDeleteEpisode)
+
+        // 3. BoD/Admin Episode Deletion (`POST /api/direct-entry/entries/{entryId}/admin-delete`) & 7 error mappings
+        MockURLProtocol.resetRecordedUrls()
+        let shortReasonRes = await deService.adminDeleteWorkerEpisode(
+            entryId: "ep-388",
+            expectedVersion: 4,
+            reason: "ab"
+        )
+        if case .failure(let msg, _, let code, _) = shortReasonRes {
+            XCTAssertEqual(code, "EPISODE_DELETE_REASON_INVALID")
+            XCTAssertEqual(msg, "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự.")
+        } else {
+            XCTFail("Reason < 3 chars MUST be rejected before network call")
+        }
+        XCTAssertTrue(Self.recordedUrls(forBaseUrl: baseUrl).isEmpty)
+
+        let deleteOk = await deService.adminDeleteWorkerEpisode(
+            entryId: "ep-388",
+            expectedVersion: 4,
+            reason: "  Nhập trùng đợt làm việc tại dự án  ",
+            idempotencyKey: "idem-ep-del-0001"
+        )
+        if case .success(let deleted, _) = deleteOk {
+            XCTAssertTrue(deleted)
+        } else {
+            XCTFail("Valid adminDeleteWorkerEpisode request should succeed")
+        }
+        let delReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: {
+                $0.method == "POST" && $0.url.hasSuffix("/api/direct-entry/entries/ep-388/admin-delete")
+            })
+        )
+        let delBody = try XCTUnwrap(Self.parseJsonDictionary(delReq.bodyString))
+        XCTAssertEqual(delBody["expected_version"] as? Int, 4)
+        XCTAssertEqual(delBody["reason"] as? String, "Nhập trùng đợt làm việc tại dự án")
+        XCTAssertEqual(delBody["idempotency_key"] as? String, "idem-ep-del-0001")
+
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_HAS_SALARY_ADVANCES"],
+            "Không thể xóa đợt làm việc đã phát sinh yêu cầu ứng lương."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_HAS_ACTIVE_LOAN"],
+            "Không thể xóa đợt làm việc đang có điều động tăng cường hoạt động."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_HAS_PAYROLL_RECORDS"],
+            "Không thể xóa đợt làm việc đã phát sinh dữ liệu chấm công hoặc bảng lương."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_DELETE_REASON_INVALID"],
+            "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_DELETE_FORBIDDEN"],
+            "Bạn không có quyền xóa đợt làm việc này."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_ALREADY_DELETED"],
+            "Đợt làm việc này đã được xóa trước đó."
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["EPISODE_VERSION_CONFLICT"],
+            "Dữ liệu đợt làm việc vừa thay đổi. Hệ thống đã tải lại phiên bản mới nhất."
+        )
+
+        // 4. [P2] Approvals Self-Approver Skip Reason
+        XCTAssertEqual(
+            LeaveContract.leaveFallbackReasonLabel("SELF_REQUESTER_IS_APPROVER"),
+            "Người đề xuất là cấp duyệt bước này"
+        )
+        XCTAssertEqual(
+            BackendHttpClient.codeMessagesVi["SELF_REQUESTER_IS_APPROVER"],
+            "Người đề xuất là cấp duyệt bước này"
+        )
+    }
+
+    @MainActor
+    func testPr142Sync_AssetHandoverPushRoutingHomeMyAssetsSummaryAndAssetHoldingsService() async throws {
+        // 1. Home `my_assets_summary` decoding & Quick-Launch `"my-assets"`
+        let homeSummary = HomeService.parseHomeSummaryResponse([
+            "ok": true,
+            "data": [
+                "my_assets_summary": [
+                    "active_count": 3,
+                    "unacknowledged_count": 1,
+                    "total_estimated_value_vnd": 28_500_000
+                ]
+            ]
+        ])
+        let myAssets = try XCTUnwrap(homeSummary.myAssetsSummary)
+        XCTAssertEqual(myAssets.activeCount, 3)
+        XCTAssertEqual(myAssets.unacknowledgedCount, 1)
+        XCTAssertEqual(myAssets.totalEstimatedValueVnd, 28_500_000, accuracy: 0.01)
+        XCTAssertTrue(myAssets.hasVisibleHoldings)
+
+        let homeWithoutAssets = HomeService.parseHomeSummaryResponse(["ok": true, "data": [:]])
+        XCTAssertNil(homeWithoutAssets.myAssetsSummary)
+
+        let myAssetsCatalogItem = try XCTUnwrap(HomeQuickLaunchStore.catalogById["my-assets"])
+        XCTAssertEqual(myAssetsCatalogItem.shortLabel, "Tài sản của tôi")
+        XCTAssertEqual(myAssetsCatalogItem.routeKind, .myAssetsSheet)
+        XCTAssertTrue(
+            HomeQuickLaunchStore.isCatalogEntryAllowed(
+                entryId: "my-assets",
+                capabilities: HomeCapabilitiesSummary()
+            )
+        )
+
+        // 2. AssetHoldingsService JSON decoding (`person-holdings`, `acknowledge`, `notifications`) & Codable round-trip
+        let baseUrl = "https://assets-pr142-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let activeHost = CrmInboxLocalReadStore.normalizeServerHost(baseUrl)
+        let client = makeMockHttpClientForHost(baseUrl)
+        let assetService = AssetHoldingsService(httpClient: client)
+
+        let holdingsResponseJson = """
+        {
+          "ok": true,
+          "data": {
+            "person_id": "person-001",
+            "active_holdings": [
+              {
+                "holding_id": "hold-unack-1",
+                "asset_id": "asset-mac-01",
+                "asset_code": "TS-IT-0001",
+                "display_name": "MacBook Air M3 16GB",
+                "asset_class": "PHYSICAL",
+                "cost_category_code": "IT_LAPTOP",
+                "warehouse_name": "Kho CNTT Hà Nội",
+                "assigned_quantity": 1,
+                "serial_or_imei": "C02XYZ9988",
+                "unit_estimated_value_vnd": 26500000,
+                "assigned_at": "2026-12-25T07:00:00Z",
+                "assigned_by_display_name": "Phạm Quản Trị TS",
+                "acknowledged_at": null,
+                "handover_note": "Bàn giao kèm sạc 35W",
+                "version": 2
+              },
+              {
+                "holding_id": "hold-ack-2",
+                "asset_id": "asset-sim-02",
+                "asset_code": "TS-SIM-0045",
+                "display_name": "SIM Hotline Tuyển dụng",
+                "asset_class": "INTANGIBLE",
+                "assigned_quantity": 1,
+                "sim_phone_number": "0988112233",
+                "sim_carrier": "Viettel",
+                "account_identifier": "zalo-oa-seat-05",
+                "seat_or_sub_identifier": "SEAT-05",
+                "unit_estimated_value_vnd": 2000000,
+                "assigned_at": "2026-12-01T02:00:00Z",
+                "assigned_by_display_name": "Phạm Quản Trị TS",
+                "acknowledged_at": "2026-12-01T02:30:00Z",
+                "version": 3
+              }
+            ],
+            "historical_holdings": [],
+            "summary": {
+              "active_count": 2,
+              "unacknowledged_count": 1,
+              "total_estimated_value_vnd": 28500000
+            }
+          }
+        }
+        """
+
+        let notificationsResponseJson = """
+        {
+          "ok": true,
+          "data": {
+            "unread_count": 1,
+            "items": [
+              {
+                "notification_id": "anotif-1",
+                "event_type": "asset_handover_pending",
+                "title": "Bàn giao tài sản mới",
+                "body": "MacBook Air M3 16GB (TS-IT-0001) đang chờ bạn xác nhận.",
+                "asset_id": "asset-mac-01",
+                "asset_code": "TS-IT-0001",
+                "holding_id": "hold-unack-1",
+                "deep_link_path": "/assets?tab=my-holdings",
+                "read_at": null,
+                "created_at": "2026-12-25T07:00:05Z"
+              }
+            ]
+          }
+        }
+        """
+
+        // Verify Codable decoding directly on `data` slices
+        let rootDict = try XCTUnwrap(Self.parseJsonDictionary(holdingsResponseJson))
+        let dataObj = try XCTUnwrap(rootDict["data"])
+        let dataSliceBytes = try JSONSerialization.data(withJSONObject: dataObj)
+        let codableHoldings = try JSONDecoder().decode(AssetPersonHoldingsData.self, from: dataSliceBytes)
+        XCTAssertEqual(codableHoldings.personId, "person-001")
+        XCTAssertEqual(codableHoldings.activeHoldings.count, 2)
+        XCTAssertFalse(codableHoldings.activeHoldings[0].isAcknowledged)
+        XCTAssertTrue(codableHoldings.activeHoldings[1].isAcknowledged)
+        XCTAssertEqual(codableHoldings.summary.unacknowledgedCount, 1)
+
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/assets/person-holdings" && method == "GET" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: holdingsResponseJson)
+            }
+            if path == "/api/assets/asset-mac-01/acknowledge" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"acknowledged":true}}"#)
+            }
+            if path == "/api/assets/notifications" && method == "GET" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: notificationsResponseJson)
+            }
+            if path == "/api/assets/notifications" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{"updated":true}}"#)
+            }
+            if path == "/api/home/summary" && method == "GET" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: #"{"ok":true,"data":{"my_assets_summary":{"active_count":2,"unacknowledged_count":0,"total_estimated_value_vnd":28500000}}}"#
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"data":{}}"#)
+        }
+
+        let holdingsRes = await assetService.fetchPersonHoldings()
+        guard case .success(let holdingsData, _) = holdingsRes else {
+            XCTFail("fetchPersonHoldings should succeed")
+            return
+        }
+        XCTAssertEqual(holdingsData.activeHoldings.count, 2)
+        XCTAssertEqual(holdingsData.activeHoldings[0].serialOrImei, "C02XYZ9988")
+        XCTAssertEqual(holdingsData.activeHoldings[1].simPhoneNumber, "0988112233")
+        XCTAssertEqual(holdingsData.summary.unacknowledgedCount, 1)
+
+        let ackRes = await assetService.acknowledgeHolding(
+            assetId: "asset-mac-01",
+            holdingId: "hold-unack-1",
+            expectedVersion: 2,
+            idempotencyKey: "idem-asset-ack-0001"
+        )
+        if case .success(let ackOk, _) = ackRes {
+            XCTAssertTrue(ackOk)
+        } else {
+            XCTFail("acknowledgeHolding should succeed")
+        }
+        let ackReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: {
+                $0.method == "POST" && $0.url.hasSuffix("/api/assets/asset-mac-01/acknowledge")
+            })
+        )
+        XCTAssertEqual(Self.headerValue(ackReq.headers, name: "Idempotency-Key"), "idem-asset-ack-0001")
+        let ackBody = try XCTUnwrap(Self.parseJsonDictionary(ackReq.bodyString))
+        XCTAssertEqual(ackBody["holding_id"] as? String, "hold-unack-1")
+        XCTAssertEqual(ackBody["expected_version"] as? Int, 2)
+
+        let notifsRes = await assetService.fetchNotifications(limit: 30)
+        guard case .success(let notifsData, _) = notifsRes else {
+            XCTFail("fetchNotifications should succeed")
+            return
+        }
+        XCTAssertEqual(notifsData.unreadCount, 1)
+        XCTAssertEqual(notifsData.items.first?.notificationId, "anotif-1")
+        XCTAssertFalse(notifsData.items.first?.isRead ?? true)
+
+        _ = await assetService.markNotificationRead(notificationId: "anotif-1")
+        _ = await assetService.markAllNotificationsRead()
+        let notifPosts = Self.recordedRequests(forBaseUrl: baseUrl).filter {
+            $0.method == "POST" && $0.url.hasSuffix("/api/assets/notifications")
+        }
+        XCTAssertEqual(notifPosts.count, 2)
+        let markOneBody = try XCTUnwrap(Self.parseJsonDictionary(notifPosts[0].bodyString))
+        XCTAssertEqual(markOneBody["notification_id"] as? String, "anotif-1")
+        XCTAssertEqual(markOneBody["mark_all"] as? Bool, false)
+        let markAllBody = try XCTUnwrap(Self.parseJsonDictionary(notifPosts[1].bodyString))
+        XCTAssertEqual(markAllBody["mark_all"] as? Bool, true)
+
+        // 3. APNs Push Routing (`asset_handover_pending` / `asset_handover_acknowledged` / `/assets` + `server_host` validation)
+        let pendingPushInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": [
+                    "title": "Tài sản mới chờ xác nhận",
+                    "body": "MacBook Air M3 16GB (TS-IT-0001)"
+                ],
+                "sound": "default"
+            ],
+            "event_type": "asset_handover_pending",
+            "asset_id": "asset-mac-01",
+            "asset_code": "TS-IT-0001",
+            "holding_id": "hold-unack-1",
+            "deep_link_path": "/assets?tab=my-holdings",
+            "server_host": activeHost
+        ]
+        let parsedPending = try XCTUnwrap(AssetPushPayload.parse(userInfo: pendingPushInfo))
+        XCTAssertEqual(parsedPending.eventType, .assetHandoverPending)
+        XCTAssertEqual(parsedPending.assetId, "asset-mac-01")
+        XCTAssertEqual(parsedPending.assetCode, "TS-IT-0001")
+        XCTAssertEqual(parsedPending.holdingId, "hold-unack-1")
+        XCTAssertEqual(parsedPending.deepLinkPath, "/assets?tab=my-holdings")
+        XCTAssertEqual(parsedPending.serverHost, activeHost)
+        XCTAssertNil(CrmPushPayload.parse(userInfo: pendingPushInfo), "Asset push MUST NOT be misclassified as CRM push")
+
+        let ackPushInfo: [AnyHashable: Any] = [
+            "aps": ["alert": "Đã xác nhận bàn giao TS-IT-0001"],
+            "event_type": "asset_handover_acknowledged",
+            "asset_id": "asset-mac-01",
+            "server_host": activeHost
+        ]
+        XCTAssertEqual(AssetPushPayload.parse(userInfo: ackPushInfo)?.eventType, .assetHandoverAcknowledged)
+
+        let deepLinkOnlyPush: [AnyHashable: Any] = [
+            "aps": ["alert": "Kiểm tra tài sản đang giữ"],
+            "deep_link_path": "/assets?tab=my-holdings",
+            "server_host": activeHost
+        ]
+        XCTAssertEqual(AssetPushPayload.parse(userInfo: deepLinkOnlyPush)?.eventType, .assetDeepLink)
+
+        let suiteName = "com.aistudio.minibi.push.assets.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        let bridge = MockPushNotificationBridge()
+        let pushManager = PushNotificationManager(
+            httpClient: client,
+            keychain: KeychainStore(serviceName: "com.aistudio.minibi.push.assets.\(UUID().uuidString)"),
+            userDefaults: testDefaults,
+            systemBridge: bridge
+        )
+        let remMgr = TaskReminderManager(
+            userDefaults: testDefaults,
+            storageKey: "push.assets.rem.\(UUID().uuidString)",
+            scheduleSystemNotifications: false,
+            playSystemAudioPreview: false
+        )
+        let vm = MiniBiViewModel(
+            repository: MiniBiRepository(
+                httpClient: client,
+                keychain: KeychainStore(serviceName: "com.aistudio.minibi.push.assets.repo.\(UUID().uuidString)")
+            ),
+            directEntryService: DirectEntryService(httpClient: client),
+            workReportsService: WorkReportsAndReportingService(httpClient: client),
+            taskReminderManager: remMgr,
+            draftStoreDefaults: testDefaults,
+            assetHoldingsService: assetService,
+            pushNotificationManager: pushManager
+        )
+        _ = client.setBaseUrl(baseUrl)
+        vm.currentUser = MiniBiUser(id: "staff-asset-01", username: "nv.asset", fullName: "NV Tài Sản")
+        vm.isAuthenticated = true
+
+        // Mismatched server_host MUST be suppressed and ignored on tap
+        var mismatchedInfo = pendingPushInfo
+        mismatchedInfo["server_host"] = "other-env.hrpartner.test"
+        XCTAssertEqual(pushManager.resolveWillPresentOptions(userInfo: mismatchedInfo), [])
+        let mismatchedHandled = await pushManager.handleNotificationResponse(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            userInfo: mismatchedInfo
+        )
+        XCTAssertFalse(mismatchedHandled)
+        XCTAssertFalse(vm.isMyAssetsSheetPresented)
+
+        // Matching server_host presents foreground banner and routes notification tap directly to "Tài sản của tôi" sheet
+        XCTAssertEqual(
+            pushManager.resolveWillPresentOptions(userInfo: pendingPushInfo),
+            [.banner, .list, .sound, .badge]
+        )
+        let matchedHandled = await pushManager.handleNotificationResponse(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            userInfo: pendingPushInfo
+        )
+        XCTAssertTrue(matchedHandled)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertTrue(vm.isMyAssetsSheetPresented)
+        XCTAssertEqual(vm.myAssetsHighlightedHoldingId, "hold-unack-1")
+        XCTAssertEqual(vm.myAssetsHighlightedAssetId, "asset-mac-01")
+        XCTAssertEqual(vm.myAssetsHoldingsData?.activeHoldings.count, 2)
+        XCTAssertEqual(vm.myAssetsNotificationsUnreadCount, 1)
+    }
 }

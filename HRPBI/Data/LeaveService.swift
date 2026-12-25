@@ -1244,7 +1244,9 @@ public enum LeaveContract {
               !clean.isEmpty else {
             return nil
         }
-        switch clean {
+        switch clean.uppercased() {
+        case "SELF_REQUESTER_IS_APPROVER":
+            return "Người đề xuất là cấp duyệt bước này"
         case "DEPARTMENT_APPROVER_NOT_CONFIGURED":
             return "Bộ phận chưa cấu hình người duyệt hiện hành"
         case "TEAM_WITHOUT_ACTIVE_LEADER":

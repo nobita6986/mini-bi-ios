@@ -364,6 +364,10 @@ public struct MainContainerView: View {
             CrmHandoffsQuickSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
         }
+        .sheet(isPresented: hrpOnlySheetBinding($viewModel.isMyAssetsSheetPresented)) {
+            MyAssetsSheet(viewModel: viewModel)
+                .hrpSheetPresentation(detents: [.medium, .large])
+        }
         .sheet(isPresented: safariBinding) {
             if let url = viewModel.activeSafariWebUrl {
                 HrpSafariSheet(url: url)
@@ -496,6 +500,42 @@ private struct MoreDestinationsSheet: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("more_destination_\(dest.rawValue)")
                 }
+
+                Section {
+                    let unackCount = viewModel.homeSummary?.myAssetsSummary?.unacknowledgedCount ?? 0
+                    Button {
+                        HapticsManager.selection()
+                        dismiss()
+                        Task { await viewModel.openMyAssetsSheet() }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "laptopcomputer.and.iphone")
+                                .font(.body.weight(.semibold))
+                                .foregroundColor(unackCount > 0 ? SemanticColors.warningText : theme.primary)
+                                .frame(width: 28, height: 28)
+                            Text("Tài sản của tôi")
+                                .font(.body.weight(.medium))
+                                .foregroundColor(SemanticColors.textPrimary)
+                            Spacer()
+                            if unackCount > 0 {
+                                Text("\(unackCount) chờ ký nhận")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(SemanticColors.warningBg)
+                                    .foregroundColor(SemanticColors.warningText)
+                                    .clipShape(Capsule())
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textMuted)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("more_destination_my_assets")
+                }
             }
             .navigationTitle("Tính năng khác")
             .navigationBarTitleDisplayMode(.inline)
@@ -578,6 +618,54 @@ private struct AccountMenuSheet: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(SemanticColors.textPrimary)
                                 Text("Xem thông tin nhân sự, phòng ban và chỉ số cá nhân")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textMuted)
+                        }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                .fill(Color.white)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    // Quick Action: My Assets ("Tài sản của tôi")
+                    let myAssetsUnack = viewModel.homeSummary?.myAssetsSummary?.unacknowledgedCount ?? 0
+                    Button {
+                        HapticsManager.selection()
+                        dismiss()
+                        Task { await viewModel.openMyAssetsSheet() }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "laptopcomputer.and.iphone")
+                                .font(.body.weight(.semibold))
+                                .foregroundColor(myAssetsUnack > 0 ? SemanticColors.warningText : theme.primary)
+                                .frame(width: 26)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("Tài sản của tôi")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(SemanticColors.textPrimary)
+                                    if myAssetsUnack > 0 {
+                                        Text("\(myAssetsUnack) chờ ký nhận")
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(SemanticColors.warningBg)
+                                            .foregroundColor(SemanticColors.warningText)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Text("Xem thiết bị bàn giao, xác nhận ký nhận và thông báo")
                                     .font(.caption)
                                     .foregroundColor(SemanticColors.textMuted)
                             }

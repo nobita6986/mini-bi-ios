@@ -329,7 +329,16 @@ public final class BackendHttpClient: @unchecked Sendable {
         "CHANNEL_SEND_FAILED": "Gửi tin nhắn qua kênh thất bại. Vui lòng thử lại.",
         "CHANNEL_TOKEN_MISSING": "Kênh chưa được cấu hình Access Token.",
         "CRM_TOKEN_CRYPTO_NOT_CONFIGURED": "Máy chủ chưa cấu hình khóa mã hóa token kênh.",
-        "CRM_TOKEN_DECRYPT_FAILED": "Không giải mã được token kênh. Vui lòng liên hệ Quản trị viên."
+        "CRM_TOKEN_DECRYPT_FAILED": "Không giải mã được token kênh. Vui lòng liên hệ Quản trị viên.",
+        // PR #142 — BoD/Admin Episode Deletion, Asset Handover & Self-Approver Skip Reason
+        "EPISODE_HAS_SALARY_ADVANCES": "Không thể xóa đợt làm việc đã phát sinh yêu cầu ứng lương.",
+        "EPISODE_HAS_ACTIVE_LOAN": "Không thể xóa đợt làm việc đang có điều động tăng cường hoạt động.",
+        "EPISODE_HAS_PAYROLL_RECORDS": "Không thể xóa đợt làm việc đã phát sinh dữ liệu chấm công hoặc bảng lương.",
+        "EPISODE_DELETE_REASON_INVALID": "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự.",
+        "EPISODE_DELETE_FORBIDDEN": "Bạn không có quyền xóa đợt làm việc này.",
+        "EPISODE_ALREADY_DELETED": "Đợt làm việc này đã được xóa trước đó.",
+        "EPISODE_VERSION_CONFLICT": "Dữ liệu đợt làm việc vừa thay đổi. Hệ thống đã tải lại phiên bản mới nhất.",
+        "SELF_REQUESTER_IS_APPROVER": "Người đề xuất là cấp duyệt bước này"
     ]
 
     public init(

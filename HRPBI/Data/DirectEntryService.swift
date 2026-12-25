@@ -10,6 +10,125 @@ public enum DirectEntryContract {
     public static let docTypeCccdBack = "CCCD_BACK"
     public static let docTypeEmploymentContract = "EMPLOYMENT_CONTRACT"
     public static let docTypeSafetyCard = "SAFETY_CARD"
+    public static let docTypeBankQr = "BANK_QR"
+
+    public static let docTypeBankQrLabelVi = "Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)"
+    public static let bankQrMaxBytes: Int = 10 * 1024 * 1024 // 10 MiB
+    public static let bankQrAllowedMimeTypes: Set<String> = ["image/jpeg", "image/png"]
+
+    public static let allSupportedDocumentTypes: [String] = [
+        docTypeWorkerPortrait,
+        docTypeCccdFront,
+        docTypeCccdBack,
+        docTypeEmploymentContract,
+        docTypeSafetyCard,
+        docTypeBankQr
+    ]
+
+    public static let invalidPaymentAccountMessageVi = "Số tài khoản chỉ gồm chữ cái không dấu và chữ số (1–64 ký tự, không chứa dấu cách)."
+    private static let paymentAccountRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9]{1,64}$"#)
+
+    /// Strictly validates `^[A-Za-z0-9]{1,64}$` (1..64 ASCII letters or digits, no spaces, no accents).
+    public static func isValidPaymentAccountNumber(_ raw: String) -> Bool {
+        guard !raw.isEmpty else { return false }
+        let range = NSRange(location: 0, length: raw.utf16.count)
+        return paymentAccountRegex.firstMatch(in: raw, options: [], range: range) != nil
+    }
+
+    /// Validates payment account number; returns Vietnamese error string when invalid, or `nil` when valid.
+    public static func validatePaymentAccountNumber(_ raw: String?, allowEmpty: Bool = false) -> String? {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return allowEmpty ? nil : invalidPaymentAccountMessageVi
+        }
+        // Reject leading/trailing or internal spaces if caller passed un-trimmed internal spaces
+        return isValidPaymentAccountNumber(trimmed) ? nil : invalidPaymentAccountMessageVi
+    }
+
+    /// Filters keyboard/paste input to ASCII `[A-Za-z0-9]` capped at 64 characters.
+    public static func sanitizePaymentAccountInput(_ raw: String) -> String {
+        let filtered = raw.unicodeScalars.filter {
+            ($0.value >= 0x30 && $0.value <= 0x39)
+                || ($0.value >= 0x41 && $0.value <= 0x5A)
+                || ($0.value >= 0x61 && $0.value <= 0x7A)
+        }
+        return String(String.UnicodeScalarView(filtered).prefix(64))
+    }
+
+    public static func documentTypeLabelVi(_ docType: String) -> String {
+        switch docType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case docTypeWorkerPortrait: return "Ảnh chân dung NLĐ"
+        case docTypeCccdFront: return "CCCD mặt trước"
+        case docTypeCccdBack: return "CCCD mặt sau"
+        case docTypeEmploymentContract: return "Hợp đồng lao động"
+        case docTypeSafetyCard: return "Thẻ an toàn"
+        case docTypeBankQr: return docTypeBankQrLabelVi
+        default: return docType
+        }
+    }
+
+    /// Validates Direct Entry document uploads, enforcing strict `BANK_QR` constraints (`image/jpeg` | `image/png`, NO PDF, <= 10 MiB).
+    public static func validateDocumentUpload(
+        docType: String,
+        mimeType: String,
+        sizeBytes: Int,
+        rawData: Data? = nil
+    ) -> (errorCode: String, message: String)? {
+        let normalizedType = docType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanMime = (mimeType.split(separator: ";").first.map(String.init) ?? mimeType)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        if normalizedType == docTypeBankQr {
+            if let rawData, rawData.count >= 4,
+               Array(rawData.prefix(4)) == [0x25, 0x50, 0x44, 0x46] { // "%PDF"
+                return (
+                    "UNSUPPORTED_MEDIA_TYPE",
+                    "Ảnh mã QR nhận tiền chỉ hỗ trợ định dạng JPG hoặc PNG (không nhận PDF)."
+                )
+            }
+            guard bankQrAllowedMimeTypes.contains(cleanMime) else {
+                return (
+                    "UNSUPPORTED_MEDIA_TYPE",
+                    "Ảnh mã QR nhận tiền chỉ hỗ trợ định dạng JPG hoặc PNG (không nhận PDF)."
+                )
+            }
+            guard sizeBytes > 0 else {
+                return (
+                    "UNSUPPORTED_MEDIA_TYPE",
+                    "Tệp ảnh mã QR nhận tiền không hợp lệ hoặc bị rỗng."
+                )
+            }
+            guard sizeBytes <= bankQrMaxBytes else {
+                return (
+                    "FILE_TOO_LARGE",
+                    "Ảnh mã QR nhận tiền vượt quá dung lượng tối đa 10 MB."
+                )
+            }
+            return nil
+        }
+
+        guard sizeBytes > 0 else {
+            return ("UNSUPPORTED_MEDIA_TYPE", "Tệp đính kèm không hợp lệ hoặc bị rỗng.")
+        }
+        guard sizeBytes <= bankQrMaxBytes else {
+            return (
+                "FILE_TOO_LARGE",
+                BackendHttpClient.codeMessagesVi["FILE_TOO_LARGE"] ?? "Tệp đính kèm vượt quá dung lượng tối đa 10 MB."
+            )
+        }
+        return nil
+    }
+
+    /// Validates BoD/Admin episode deletion reason (`3..500` trimmed chars).
+    public static func validateEpisodeDeleteReason(_ raw: String?) -> String? {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3 && trimmed.count <= 500 else {
+            return BackendHttpClient.codeMessagesVi["EPISODE_DELETE_REASON_INVALID"]
+                ?? "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự."
+        }
+        return nil
+    }
 
     public static let reviewStatusMatched = "MATCHED"
     public static let reviewStatusMismatch = "MISMATCH"
@@ -1544,11 +1663,59 @@ public final class DirectEntryService: @unchecked Sendable {
             return (.failure(message: "Không có tệp đính kèm để tải lên."), fallbackVersion)
         }
 
+        let normalizedDocType = docType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if normalizedDocType == DirectEntryContract.docTypeBankQr {
+            guard attachments.count == 1 else {
+                return (
+                    .failure(
+                        message: "Ảnh mã QR nhận tiền chỉ cho phép tải lên 1 tệp ảnh JPG hoặc PNG.",
+                        httpStatus: 400,
+                        errorCode: "UNSUPPORTED_MEDIA_TYPE"
+                    ),
+                    fallbackVersion
+                )
+            }
+            let rawAtt = attachments[0]
+            if rawAtt.isPdf {
+                return (
+                    .failure(
+                        message: "Ảnh mã QR nhận tiền chỉ hỗ trợ định dạng JPG hoặc PNG (không nhận PDF).",
+                        httpStatus: 400,
+                        errorCode: "UNSUPPORTED_MEDIA_TYPE"
+                    ),
+                    fallbackVersion
+                )
+            }
+            if let err = DirectEntryContract.validateDocumentUpload(
+                docType: normalizedDocType,
+                mimeType: rawAtt.mimeType,
+                sizeBytes: rawAtt.data.count,
+                rawData: rawAtt.data
+            ) {
+                return (
+                    .failure(message: err.message, httpStatus: 400, errorCode: err.errorCode),
+                    fallbackVersion
+                )
+            }
+        }
+
         let prepared: PreparedContractUploadPayload
         do {
             prepared = try PdfContractMerger.prepareContractUploadPayload(attachments: attachments)
         } catch {
             return (.failure(message: error.localizedDescription), fallbackVersion)
+        }
+
+        if let err = DirectEntryContract.validateDocumentUpload(
+            docType: normalizedDocType,
+            mimeType: prepared.mimeType,
+            sizeBytes: prepared.data.count,
+            rawData: prepared.data
+        ) {
+            return (
+                .failure(message: err.message, httpStatus: 400, errorCode: err.errorCode),
+                fallbackVersion
+            )
         }
 
         let cleanEntryId = entryIdUuid.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1692,7 +1859,7 @@ public final class DirectEntryService: @unchecked Sendable {
     private static let employeeCodeRegex = try! NSRegularExpression(pattern: #"^hrp-\d{4}-\d{6}$"#, options: [.caseInsensitive])
     private static let safeCatalogIdRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9_.\-]{1,128}$"#)
     private static let laborTypeKeyRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9_\-]{1,64}$"#)
-    private static let paymentAccountDigitsRegex = try! NSRegularExpression(pattern: #"^\d{1,64}$"#)
+    private static let paymentAccountDigitsRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9]{1,64}$"#)
 
     private static func matchesRegex(_ regex: NSRegularExpression, _ text: String) -> Bool {
         let range = NSRange(location: 0, length: text.utf16.count)
@@ -1876,6 +2043,13 @@ public final class DirectEntryService: @unchecked Sendable {
         let allowedObj = entryObj["allowed_actions"] as? [String: Any]
         let canDirectEdit = allowedObj?.optBool("direct_edit", "privileged_edit", defaultValue: false)
             ?? entryObj.optBool("can_direct_edit", defaultValue: false)
+        let canAdminDeleteEpisode = entryObj.optBool(
+            "can_admin_delete_episode",
+            defaultValue: root.optBool(
+                "can_admin_delete_episode",
+                defaultValue: allowedObj?.optBool("can_admin_delete_episode", "admin_delete_episode", "admin_delete", defaultValue: false) ?? false
+            )
+        )
 
         let wdObj = (entryObj["worker_details"] as? [String: Any])
             ?? (entryObj["worker"] as? [String: Any])
@@ -1939,16 +2113,41 @@ public final class DirectEntryService: @unchecked Sendable {
         let accountHolderName = paymentObj?.optNullableString("account_holder_name")
 
         let empObj = entryObj["employment_status"] as? [String: Any]
-        let employmentStatus = (empObj?.optString("status") ?? entryObj.optString("employment_status", defaultValue: "ON")).uppercased()
-        let rawEffectiveDate = (empObj?.optString("effective_date") ?? "").ifEmpty(
-            entryObj.optString("employment_effective_date", defaultValue: firstWorkDate)
-        ).ifEmpty(firstWorkDate)
+        let employmentObj = entryObj["employment"] as? [String: Any]
+        let statusObj = entryObj["status"] as? [String: Any]
+        let employmentStatus = (
+            empObj?.optString("status")
+            ?? employmentObj?.optString("status", "employment_status")
+            ?? statusObj?.optString("status", "code")
+            ?? entryObj.optString("employment_status", defaultValue: "ON")
+        ).uppercased()
+        let rawLeaveDate = empObj?.optNullableString("leave_date")
+            ?? employmentObj?.optNullableString("leave_date")
+            ?? statusObj?.optNullableString("leave_date")
+            ?? entryObj.optNullableString("leave_date", "employment_leave_date")
+        let employmentLeaveDate: String? = {
+            guard let raw = rawLeaveDate?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            if let normalized = DirectEntryContract.normalizeIsoDate(raw) {
+                return normalized
+            }
+            return (raw.count >= 10 && raw.contains("-")) ? String(raw.prefix(10)) : raw
+        }()
+        let rawEffectiveDate = (empObj?.optString("effective_date") ?? "")
+            .ifEmpty(employmentObj?.optString("effective_date") ?? "")
+            .ifEmpty(statusObj?.optString("effective_date") ?? "")
+            .ifEmpty(employmentLeaveDate ?? "")
+            .ifEmpty(entryObj.optString("employment_effective_date", defaultValue: firstWorkDate))
+            .ifEmpty(firstWorkDate)
         let employmentEffectiveDate = (rawEffectiveDate.count >= 10 && rawEffectiveDate.contains("-"))
             ? String(rawEffectiveDate.prefix(10))
             : rawEffectiveDate
         let employmentStatusVersion = max(1, empObj?.optInt("version", defaultValue: 1) ?? 1)
-        let employmentLeaveReason = empObj?.optNullableString("leave_reason")
-            ?? entryObj.optNullableString("employment_leave_reason", "leave_reason")
+        let employmentLeaveReason = empObj?.optNullableString("leave_reason", "leave_reason_text")
+            ?? employmentObj?.optNullableString("leave_reason", "leave_reason_text")
+            ?? statusObj?.optNullableString("leave_reason", "leave_reason_text")
+            ?? entryObj.optNullableString("employment_leave_reason", "leave_reason", "leave_reason_text")
 
         let portraitWrapper = entryObj["worker_portrait"] as? [String: Any]
         let currentPortraitObj = (portraitWrapper?["current"] as? [String: Any]) ?? portraitWrapper
@@ -1979,6 +2178,10 @@ public final class DirectEntryService: @unchecked Sendable {
                 }
                 if (dType == "CCCD_FRONT" || dType == "CCCD_BACK") && (mime.isEmpty || mime.hasPrefix("image/")) {
                     return "/api/direct-entry/entries/\(entryId)/documents/\(docId)/cccd-preview"
+                }
+                if dType == "BANK_QR" && (mime.isEmpty || mime.hasPrefix("image/")) {
+                    return d.optNullableString("download_path", "download_url", "file_url")
+                        ?? "/api/direct-entry/entries/\(entryId)/documents/\(docId)/download"
                 }
                 return nil
             }()
@@ -2084,6 +2287,7 @@ public final class DirectEntryService: @unchecked Sendable {
             employmentStatus: employmentStatus,
             employmentEffectiveDate: employmentEffectiveDate,
             employmentStatusVersion: employmentStatusVersion,
+            employmentLeaveDate: employmentLeaveDate,
             employmentLeaveReason: employmentLeaveReason,
             portraitPreviewPath: portraitPreviewPath,
             portraitDownloadPath: portraitDownloadPath,
@@ -2091,6 +2295,7 @@ public final class DirectEntryService: @unchecked Sendable {
             workerDetailsStates: wdStates,
             fileVersions: fileVers,
             canDirectEdit: canDirectEdit,
+            canAdminDeleteEpisode: canAdminDeleteEpisode,
             workerId: entryObj.optNullableString("worker_id"),
             workerCode: entryObj.optNullableString("worker_code"),
             workerProfileVersion: entryObj.optNullableInt("worker_profile_version"),
@@ -2269,7 +2474,7 @@ public final class DirectEntryService: @unchecked Sendable {
 
         let cleanAccount = input.accountNumber.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanAccount.isEmpty && !matchesRegex(paymentAccountDigitsRegex, cleanAccount) {
-            errors["account_number"] = "Số tài khoản chỉ được chứa chữ số (1–64 chữ số), không chứa dấu cách hay ký tự chữ."
+            errors["account_number"] = DirectEntryContract.invalidPaymentAccountMessageVi
         }
 
         let cleanBankName = input.bankName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2600,6 +2805,7 @@ public final class DirectEntryService: @unchecked Sendable {
             employmentStatus: detail.employmentStatus,
             employmentEffectiveDate: detail.employmentEffectiveDate,
             employmentStatusVersion: detail.employmentStatusVersion,
+            employmentLeaveDate: detail.employmentLeaveDate,
             employmentLeaveReason: detail.employmentLeaveReason,
             portraitPreviewPath: detail.portraitPreviewPath,
             portraitDownloadPath: detail.portraitDownloadPath,
@@ -2607,6 +2813,7 @@ public final class DirectEntryService: @unchecked Sendable {
             workerDetailsStates: detail.workerDetailsStates,
             fileVersions: detail.fileVersions,
             canDirectEdit: detail.canDirectEdit,
+            canAdminDeleteEpisode: detail.canAdminDeleteEpisode,
             workerId: detail.workerId,
             workerCode: detail.workerCode,
             workerProfileVersion: detail.workerProfileVersion,
@@ -2635,7 +2842,7 @@ public final class DirectEntryService: @unchecked Sendable {
     public static func describePrivilegedEditInvalidError(patch: [String: Any]) -> String {
         let keys = Set(patch.keys)
         if keys == ["payment"] {
-            return "Không lưu được Thông tin tài khoản ngân hàng: Máy chủ từ chối giá trị ngân hàng hoặc thiếu thông tin. Hãy kiểm tra Số tài khoản (chỉ gồm chữ số), chọn một Ngân hàng từ danh sách gợi ý VietQR (ví dụ: Vietcombank, BIDV, Techcombank...) và nhập Tên chủ tài khoản."
+            return "Không lưu được Thông tin tài khoản ngân hàng: Máy chủ từ chối giá trị ngân hàng hoặc thiếu thông tin. Hãy kiểm tra Số tài khoản (chữ không dấu / số), chọn một Ngân hàng từ danh sách gợi ý VietQR (ví dụ: Vietcombank, BIDV, Techcombank...) và nhập Tên chủ tài khoản."
         }
         var hints: [String] = []
         if keys.contains("employee_code") {
@@ -2652,7 +2859,7 @@ public final class DirectEntryService: @unchecked Sendable {
             hints.append("• Thông tin cá nhân: Kiểm tra Họ và tên, Số CCCD (đúng 9 hoặc 12 chữ số), Ngày sinh và Ngày cấp CCCD (DD/MM/YYYY).")
         }
         if keys.contains("payment") {
-            hints.append("• Thông tin tài khoản ngân hàng: Kiểm tra Số tài khoản (chỉ gồm chữ số), chọn Ngân hàng từ danh sách gợi ý VietQR và nhập Tên chủ tài khoản.")
+            hints.append("• Thông tin tài khoản ngân hàng: Kiểm tra Số tài khoản (chữ không dấu / số), chọn Ngân hàng từ danh sách gợi ý VietQR và nhập Tên chủ tài khoản.")
         }
         if hints.isEmpty {
             return "Dữ liệu chỉnh sửa chưa hợp lệ. Vui lòng kiểm tra lại các trường vừa thay đổi."
@@ -2679,6 +2886,48 @@ public final class DirectEntryService: @unchecked Sendable {
         }
         let detail = Self.parseWorkerEntryDetail(root)
         return .success(detail, statusCode: response.statusCode)
+    }
+
+    /// `POST /api/direct-entry/entries/{entryId}/admin-delete` (PR #142 / Migration #388 BoD/Admin Episode Deletion).
+    public func adminDeleteWorkerEpisode(
+        entryId: String,
+        expectedVersion: Int,
+        reason: String,
+        idempotencyKey: String? = nil
+    ) async -> MiniBiApiResult<Bool> {
+        let cleanId = entryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else {
+            return .failure(message: "Không tìm thấy mã định danh đợt làm việc NLĐ.")
+        }
+        let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let reasonErr = DirectEntryContract.validateEpisodeDeleteReason(trimmedReason) {
+            return .failure(
+                message: reasonErr,
+                httpStatus: 400,
+                errorCode: "EPISODE_DELETE_REASON_INVALID"
+            )
+        }
+        let cleanIdemKey = DirectEntryContract.sanitizeIdempotencyKey(idempotencyKey)
+        let encoded = cleanId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanId
+        let body: [String: Any] = [
+            "expected_version": max(1, expectedVersion),
+            "reason": trimmedReason,
+            "idempotency_key": cleanIdemKey
+        ]
+        let response = await httpClient.request(
+            method: "POST",
+            path: "/api/direct-entry/entries/\(encoded)/admin-delete",
+            jsonBody: body,
+            additionalHeaders: ["Idempotency-Key": cleanIdemKey]
+        )
+        guard response.isSuccess else {
+            return .failure(
+                message: response.errorMessage ?? "Không thể xóa đợt làm việc này.",
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode
+            )
+        }
+        return .success(true, statusCode: response.statusCode)
     }
 
     public func submitPrivilegedEdit(
@@ -2855,6 +3104,15 @@ public final class DirectEntryService: @unchecked Sendable {
                     errorCode: "WORKER_PHONE_INVALID"
                 )
             }
+        }
+
+        let cleanAccount = input.accountNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanAccount.isEmpty && !DirectEntryContract.isValidPaymentAccountNumber(cleanAccount) {
+            return .failure(
+                message: DirectEntryContract.invalidPaymentAccountMessageVi,
+                httpStatus: 400,
+                errorCode: "PAYMENT_DETAILS_INVALID"
+            )
         }
 
         let patch = buildDirectEditPatch(
@@ -3643,6 +3901,13 @@ public final class DirectEntryService: @unchecked Sendable {
                 body["payment"] = ["state": validState]
             } else {
                 let accNum = payment.accountNumber?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !accNum.isEmpty && !DirectEntryContract.isValidPaymentAccountNumber(accNum) {
+                    return .failure(
+                        message: DirectEntryContract.invalidPaymentAccountMessageVi,
+                        httpStatus: 400,
+                        errorCode: "PAYMENT_DETAILS_INVALID"
+                    )
+                }
                 let bankId = payment.bankId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let bankName = payment.bankName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let holder = payment.accountHolderName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

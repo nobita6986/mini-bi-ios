@@ -2954,6 +2954,9 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         } else if cccdDigits.count != 12 {
             return "Số CCCD bắt buộc gồm đúng 12 chữ số."
         }
+        if let bankErr = DirectEntryContract.validatePaymentAccountNumber(soTaiKhoan, allowEmpty: true) {
+            return bankErr
+        }
         return nil
     }
 
@@ -3023,6 +3026,9 @@ public struct NewWorkerEntryDraft: Identifiable, Equatable, Sendable, Codable {
         }
         if let borrowedErr = validateBorrowedIdFields() {
             return borrowedErr
+        }
+        if let bankErr = DirectEntryContract.validatePaymentAccountNumber(soTaiKhoan, allowEmpty: true) {
+            return bankErr
         }
         return nil
     }
@@ -3472,6 +3478,8 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
     // Root profile audit fields when surfaced on unassigned root rows
     public let createdByDisplayName: String?
     public let createdAt: String?
+    // PR #142 BoD/Admin Episode Deletion capability
+    public let canAdminDeleteEpisode: Bool
 
     public var isTemporaryLoan: Bool {
         assignmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "TEMPORARY_LOAN"
@@ -3616,7 +3624,8 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         subsequentEpisodeFirstWorkDate: String? = nil,
         subsequentEpisodeProjectName: String? = nil,
         createdByDisplayName: String? = nil,
-        createdAt: String? = nil
+        createdAt: String? = nil,
+        canAdminDeleteEpisode: Bool = false
     ) {
         self.entryId = entryId
         self.maNld = maNld
@@ -3692,6 +3701,7 @@ public struct WorkerItem: Identifiable, Equatable, Sendable {
         self.createdByDisplayName = (cleanCreatedBy?.isEmpty == false) ? cleanCreatedBy : nil
         let cleanCreatedAt = createdAt?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.createdAt = (cleanCreatedAt?.isEmpty == false) ? cleanCreatedAt : nil
+        self.canAdminDeleteEpisode = canAdminDeleteEpisode
     }
 }
 
@@ -3772,13 +3782,17 @@ public struct WorkerEntryDetail: Equatable, Sendable {
     public let employmentStatus: String
     public let employmentEffectiveDate: String
     public let employmentStatusVersion: Int
+    public let employmentLeaveDate: String?
     public let employmentLeaveReason: String?
+    public var leaveDate: String? { employmentLeaveDate }
+    public var leaveReason: String? { employmentLeaveReason }
     public let portraitPreviewPath: String?
     public let portraitDownloadPath: String?
     public let documents: [WorkerDocumentSummary]
     public let workerDetailsStates: [String: String]
     public let fileVersions: [String: Int]
     public let canDirectEdit: Bool
+    public let canAdminDeleteEpisode: Bool
     // Additive Phase 4 Worker Identity fields
     public let workerId: String?
     public let workerCode: String?
@@ -3917,6 +3931,7 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         employmentStatus: String = "ON",
         employmentEffectiveDate: String = "",
         employmentStatusVersion: Int = 1,
+        employmentLeaveDate: String? = nil,
         employmentLeaveReason: String? = nil,
         portraitPreviewPath: String? = nil,
         portraitDownloadPath: String? = nil,
@@ -3924,6 +3939,7 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         workerDetailsStates: [String: String] = [:],
         fileVersions: [String: Int] = [:],
         canDirectEdit: Bool = false,
+        canAdminDeleteEpisode: Bool = false,
         workerId: String? = nil,
         workerCode: String? = nil,
         workerProfileVersion: Int? = nil,
@@ -3982,6 +3998,8 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         self.employmentStatus = employmentStatus
         self.employmentEffectiveDate = employmentEffectiveDate
         self.employmentStatusVersion = employmentStatusVersion
+        let cleanLeaveDate = employmentLeaveDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.employmentLeaveDate = (cleanLeaveDate?.isEmpty == false) ? cleanLeaveDate : nil
         self.employmentLeaveReason = employmentLeaveReason
         self.portraitPreviewPath = portraitPreviewPath
         self.portraitDownloadPath = portraitDownloadPath
@@ -3989,6 +4007,7 @@ public struct WorkerEntryDetail: Equatable, Sendable {
         self.workerDetailsStates = workerDetailsStates
         self.fileVersions = fileVersions
         self.canDirectEdit = canDirectEdit
+        self.canAdminDeleteEpisode = canAdminDeleteEpisode
         self.workerId = workerId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? workerId : nil
         self.workerCode = workerCode?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? workerCode : nil
         self.workerProfileVersion = workerProfileVersion

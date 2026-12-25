@@ -36,6 +36,30 @@ public struct SalaryAdvanceManagedProjectOption: Identifiable, Equatable, Sendab
     }
 }
 
+public struct SalaryAdvanceRequestCreatorOption: Identifiable, Equatable, Sendable, Codable {
+    public var id: String { userId }
+    public let userId: String
+    public let displayName: String
+
+    enum CodingKeys: String, CodingKey {
+        case userId = "user_id"
+        case displayName = "display_name"
+    }
+
+    public init(userId: String, displayName: String) {
+        self.userId = userId
+        self.displayName = displayName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let uid = (try c.decodeIfPresent(String.self, forKey: .userId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (try c.decodeIfPresent(String.self, forKey: .displayName) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.userId = uid
+        self.displayName = name.isEmpty ? uid : name
+    }
+}
+
 public struct SalaryAdvanceActorContext: Equatable, Sendable {
     public let appUserId: String
     public let displayName: String
@@ -46,6 +70,7 @@ public struct SalaryAdvanceActorContext: Equatable, Sendable {
     public let isProjectAccountant: Bool
     public let isSupervisoryViewer: Bool
     public let managedProjects: [SalaryAdvanceManagedProjectOption]
+    public let requestCreators: [SalaryAdvanceRequestCreatorOption]
 
     public var activeManagedProjects: [SalaryAdvanceManagedProjectOption] {
         managedProjects.filter { $0.active && !$0.projectId.isEmpty }
@@ -60,7 +85,8 @@ public struct SalaryAdvanceActorContext: Equatable, Sendable {
         isProjectManager: Bool = false,
         isProjectAccountant: Bool = false,
         isSupervisoryViewer: Bool = false,
-        managedProjects: [SalaryAdvanceManagedProjectOption] = []
+        managedProjects: [SalaryAdvanceManagedProjectOption] = [],
+        requestCreators: [SalaryAdvanceRequestCreatorOption] = []
     ) {
         self.appUserId = appUserId
         self.displayName = displayName
@@ -71,16 +97,26 @@ public struct SalaryAdvanceActorContext: Equatable, Sendable {
         self.isProjectAccountant = isProjectAccountant
         self.isSupervisoryViewer = isSupervisoryViewer
         self.managedProjects = managedProjects
+        self.requestCreators = requestCreators
     }
 }
 
-public struct SalaryAdvanceWorkerBankAccountSummary: Equatable, Sendable {
+public struct SalaryAdvanceWorkerBankAccountSummary: Equatable, Sendable, Codable {
     public let hasBankAccount: Bool
     public let bankId: String?
     public let institutionName: String?
     public let accountNumber: String?
     public let accountHolderName: String?
     public let isSelfOwned: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case hasBankAccount = "has_bank_account"
+        case bankId = "bank_id"
+        case institutionName = "institution_name"
+        case accountNumber = "account_number"
+        case accountHolderName = "account_holder_name"
+        case isSelfOwned = "is_self_owned"
+    }
 
     public init(
         hasBankAccount: Bool,
@@ -97,14 +133,32 @@ public struct SalaryAdvanceWorkerBankAccountSummary: Equatable, Sendable {
         self.accountHolderName = accountHolderName
         self.isSelfOwned = isSelfOwned
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.hasBankAccount = try c.decodeIfPresent(Bool.self, forKey: .hasBankAccount) ?? false
+        self.bankId = try c.decodeIfPresent(String.self, forKey: .bankId)
+        self.institutionName = try c.decodeIfPresent(String.self, forKey: .institutionName)
+        self.accountNumber = try c.decodeIfPresent(String.self, forKey: .accountNumber)
+        self.accountHolderName = try c.decodeIfPresent(String.self, forKey: .accountHolderName)
+        self.isSelfOwned = try c.decodeIfPresent(Bool.self, forKey: .isSelfOwned) ?? false
+    }
 }
 
-public struct SalaryAdvanceWorkerRollingAdvanceSummary: Equatable, Sendable {
+public struct SalaryAdvanceWorkerRollingAdvanceSummary: Equatable, Sendable, Codable {
     public let windowDays: Int
     public let windowFromDate: String
     public let windowToDate: String
     public let totalCount: Int
     public let totalAmountVnd: String
+
+    enum CodingKeys: String, CodingKey {
+        case windowDays = "window_days"
+        case windowFromDate = "window_from_date"
+        case windowToDate = "window_to_date"
+        case totalCount = "total_count"
+        case totalAmountVnd = "total_amount_vnd"
+    }
 
     public init(
         windowDays: Int = 30,
@@ -119,12 +173,24 @@ public struct SalaryAdvanceWorkerRollingAdvanceSummary: Equatable, Sendable {
         self.totalCount = totalCount
         self.totalAmountVnd = totalAmountVnd
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.windowDays = try c.decodeIfPresent(Int.self, forKey: .windowDays) ?? 30
+        self.windowFromDate = try c.decodeIfPresent(String.self, forKey: .windowFromDate) ?? ""
+        self.windowToDate = try c.decodeIfPresent(String.self, forKey: .windowToDate) ?? ""
+        self.totalCount = max(0, try c.decodeIfPresent(Int.self, forKey: .totalCount) ?? 0)
+        self.totalAmountVnd = try c.decodeIfPresent(String.self, forKey: .totalAmountVnd) ?? "0"
+    }
 }
 
-public struct SalaryAdvanceWorkerOption: Identifiable, Equatable, Sendable {
+public typealias SalaryAdvanceWorkerEligibilitySummary = SalaryAdvanceWorkerOption
+
+public struct SalaryAdvanceWorkerOption: Identifiable, Equatable, Sendable, Codable {
     public var id: String { workerEntryId }
     public let workerEntryId: String
     public let employeeCode: String
+    public let workerCode: String?
     public let displayName: String
     public let employmentStatus: String
     public let firstWorkDate: String
@@ -140,10 +206,38 @@ public struct SalaryAdvanceWorkerOption: Identifiable, Equatable, Sendable {
     public let isBorrowedId: Bool
     public let borrowedHolderFullName: String?
     public let borrowedHolderCccdMasked: String?
+    public let offLeaveDate: String?
+    public let offDaysSinceLeave: Int?
+    public let isRecentOffEligible: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case workerEntryId = "worker_entry_id"
+        case employeeCode = "employee_code"
+        case workerCode = "worker_code"
+        case displayName = "display_name"
+        case employmentStatus = "employment_status"
+        case firstWorkDate = "first_work_date"
+        case providerType = "provider_type"
+        case recruiterDisplayName = "recruiter_display_name"
+        case hasPortrait = "has_portrait"
+        case isEligible = "is_eligible"
+        case ineligibleReasons = "ineligible_reasons"
+        case bankTransferEligible = "bank_transfer_eligible"
+        case bankIneligibleReason = "bank_ineligible_reason"
+        case bankAccount = "bank_account"
+        case advance30dSummary = "advance_30d_summary"
+        case isBorrowedId = "is_borrowed_id"
+        case borrowedHolderFullName = "borrowed_holder_full_name"
+        case borrowedHolderCccdMasked = "borrowed_holder_cccd_masked"
+        case offLeaveDate = "off_leave_date"
+        case offDaysSinceLeave = "off_days_since_leave"
+        case isRecentOffEligible = "is_recent_off_eligible"
+    }
 
     public init(
         workerEntryId: String,
         employeeCode: String,
+        workerCode: String? = nil,
         displayName: String,
         employmentStatus: String = "ON",
         firstWorkDate: String = "",
@@ -158,10 +252,15 @@ public struct SalaryAdvanceWorkerOption: Identifiable, Equatable, Sendable {
         advance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary? = nil,
         isBorrowedId: Bool = false,
         borrowedHolderFullName: String? = nil,
-        borrowedHolderCccdMasked: String? = nil
+        borrowedHolderCccdMasked: String? = nil,
+        offLeaveDate: String? = nil,
+        offDaysSinceLeave: Int? = nil,
+        isRecentOffEligible: Bool = false
     ) {
         self.workerEntryId = workerEntryId
         self.employeeCode = employeeCode
+        let cleanWCode = workerCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.workerCode = (cleanWCode?.isEmpty == false) ? cleanWCode : nil
         self.displayName = displayName
         self.employmentStatus = employmentStatus
         self.firstWorkDate = firstWorkDate
@@ -177,6 +276,37 @@ public struct SalaryAdvanceWorkerOption: Identifiable, Equatable, Sendable {
         self.isBorrowedId = isBorrowedId
         self.borrowedHolderFullName = borrowedHolderFullName
         self.borrowedHolderCccdMasked = borrowedHolderCccdMasked
+        let cleanOffDate = offLeaveDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.offLeaveDate = (cleanOffDate?.isEmpty == false) ? cleanOffDate : nil
+        self.offDaysSinceLeave = offDaysSinceLeave
+        self.isRecentOffEligible = isRecentOffEligible
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.workerEntryId = try c.decodeIfPresent(String.self, forKey: .workerEntryId) ?? ""
+        self.employeeCode = try c.decodeIfPresent(String.self, forKey: .employeeCode) ?? ""
+        let rawWCode = try c.decodeIfPresent(String.self, forKey: .workerCode)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.workerCode = (rawWCode?.isEmpty == false) ? rawWCode : nil
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? "(Chưa có họ tên)"
+        self.employmentStatus = try c.decodeIfPresent(String.self, forKey: .employmentStatus) ?? "ON"
+        self.firstWorkDate = try c.decodeIfPresent(String.self, forKey: .firstWorkDate) ?? ""
+        self.providerType = try c.decodeIfPresent(String.self, forKey: .providerType) ?? "hrp"
+        self.recruiterDisplayName = try c.decodeIfPresent(String.self, forKey: .recruiterDisplayName)
+        self.hasPortrait = try c.decodeIfPresent(Bool.self, forKey: .hasPortrait) ?? false
+        self.isEligible = try c.decodeIfPresent(Bool.self, forKey: .isEligible) ?? false
+        self.ineligibleReasons = try c.decodeIfPresent([String].self, forKey: .ineligibleReasons) ?? []
+        self.bankTransferEligible = try c.decodeIfPresent(Bool.self, forKey: .bankTransferEligible) ?? false
+        self.bankIneligibleReason = try c.decodeIfPresent(String.self, forKey: .bankIneligibleReason)
+        self.bankAccount = try c.decodeIfPresent(SalaryAdvanceWorkerBankAccountSummary.self, forKey: .bankAccount)
+        self.advance30dSummary = try c.decodeIfPresent(SalaryAdvanceWorkerRollingAdvanceSummary.self, forKey: .advance30dSummary)
+        self.isBorrowedId = try c.decodeIfPresent(Bool.self, forKey: .isBorrowedId) ?? false
+        self.borrowedHolderFullName = try c.decodeIfPresent(String.self, forKey: .borrowedHolderFullName)
+        self.borrowedHolderCccdMasked = try c.decodeIfPresent(String.self, forKey: .borrowedHolderCccdMasked)
+        let rawOffDate = try c.decodeIfPresent(String.self, forKey: .offLeaveDate)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.offLeaveDate = (rawOffDate?.isEmpty == false) ? rawOffDate : nil
+        self.offDaysSinceLeave = try c.decodeIfPresent(Int.self, forKey: .offDaysSinceLeave)
+        self.isRecentOffEligible = try c.decodeIfPresent(Bool.self, forKey: .isRecentOffEligible) ?? false
     }
 }
 
@@ -216,6 +346,8 @@ public struct SalaryAdvanceWorkerHistoryItem: Identifiable, Equatable, Sendable 
     public let effectiveDate: String
     public let effectiveAt: String
     public let createdAt: String
+    public let currentEvidenceVersion: Int?
+    public let evidenceKind: String?
 
     public init(
         requestId: String,
@@ -232,7 +364,9 @@ public struct SalaryAdvanceWorkerHistoryItem: Identifiable, Equatable, Sendable 
         createdByDisplayName: String? = nil,
         effectiveDate: String = "",
         effectiveAt: String = "",
-        createdAt: String = ""
+        createdAt: String = "",
+        currentEvidenceVersion: Int? = nil,
+        evidenceKind: String? = nil
     ) {
         self.requestId = requestId
         self.requestState = requestState
@@ -249,6 +383,9 @@ public struct SalaryAdvanceWorkerHistoryItem: Identifiable, Equatable, Sendable 
         self.effectiveDate = effectiveDate
         self.effectiveAt = effectiveAt
         self.createdAt = createdAt
+        self.currentEvidenceVersion = (currentEvidenceVersion ?? 0) >= 1 ? currentEvidenceVersion : nil
+        let cleanKind = evidenceKind?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.evidenceKind = (cleanKind?.isEmpty == false) ? cleanKind : nil
     }
 }
 
@@ -301,6 +438,23 @@ public struct SalaryAdvanceEligibilityDescription: Equatable, Sendable {
     public let portraitStatusLabel: String
     public let reasonLabels: [String]
     public let blockingMessage: String?
+    public let isWarningTone: Bool
+
+    public init(
+        isEligible: Bool,
+        statusLabel: String,
+        portraitStatusLabel: String,
+        reasonLabels: [String],
+        blockingMessage: String?,
+        isWarningTone: Bool = false
+    ) {
+        self.isEligible = isEligible
+        self.statusLabel = statusLabel
+        self.portraitStatusLabel = portraitStatusLabel
+        self.reasonLabels = reasonLabels
+        self.blockingMessage = blockingMessage
+        self.isWarningTone = isWarningTone
+    }
 }
 
 public struct SalaryAdvanceBankStatusDescription: Equatable, Sendable {
@@ -357,6 +511,42 @@ public struct SalaryAdvanceWorkerPortraitMeta: Equatable, Sendable {
     public var available: Bool { !documentId.isEmpty }
 }
 
+public struct SalaryAdvanceWorkerBankQrMeta: Equatable, Sendable, Codable {
+    public let documentId: String
+    public let version: Int
+    public let mimeType: String
+    public let sizeBytes: Int64
+
+    public var available: Bool { !documentId.isEmpty }
+
+    enum CodingKeys: String, CodingKey {
+        case documentId = "document_id"
+        case version
+        case mimeType = "mime_type"
+        case sizeBytes = "size_bytes"
+    }
+
+    public init(
+        documentId: String,
+        version: Int = 1,
+        mimeType: String = "image/jpeg",
+        sizeBytes: Int64 = 0
+    ) {
+        self.documentId = documentId
+        self.version = max(1, version)
+        self.mimeType = mimeType
+        self.sizeBytes = max(0, sizeBytes)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.documentId = try c.decodeIfPresent(String.self, forKey: .documentId) ?? ""
+        self.version = max(1, try c.decodeIfPresent(Int.self, forKey: .version) ?? 1)
+        self.mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType) ?? "image/jpeg"
+        self.sizeBytes = max(0, try c.decodeIfPresent(Int64.self, forKey: .sizeBytes) ?? 0)
+    }
+}
+
 public struct SalaryAdvanceCurrentEvidenceMeta: Equatable, Sendable {
     public let evidenceVersion: Int
     public let evidenceKind: String
@@ -386,6 +576,7 @@ public struct SalaryAdvanceAllowedActions: Equatable, Sendable {
     public let canReject: Bool
     public let canMarkHandledExternally: Bool
     public let canReviewEvidence: Bool
+    public let canConfirmDisbursed: Bool
 
     public var canUploadCashEvidence: Bool { canUploadEvidence }
 
@@ -398,7 +589,8 @@ public struct SalaryAdvanceAllowedActions: Equatable, Sendable {
         canApprove: Bool = false,
         canReject: Bool = false,
         canMarkHandledExternally: Bool = false,
-        canReviewEvidence: Bool = false
+        canReviewEvidence: Bool = false,
+        canConfirmDisbursed: Bool = false
     ) {
         self.canPostMessage = canPostMessage
         self.canProvideInfo = canProvideInfo
@@ -409,6 +601,7 @@ public struct SalaryAdvanceAllowedActions: Equatable, Sendable {
         self.canReject = canReject
         self.canMarkHandledExternally = canMarkHandledExternally
         self.canReviewEvidence = canReviewEvidence
+        self.canConfirmDisbursed = canConfirmDisbursed
     }
 }
 
@@ -427,12 +620,14 @@ public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
     public let projectDisplayName: String
     public let workerEntryId: String
     public let workerEmployeeCode: String
+    public let workerCode: String?
     public let workerDisplayName: String
     public let workerFirstWorkDate: String?
     public let workerRecruiterDisplayName: String?
     public let workerRecruiterCode: String?
     public let workerProviderType: String?
     public let workerPortrait: SalaryAdvanceWorkerPortraitMeta?
+    public let workerBankQr: SalaryAdvanceWorkerBankQrMeta?
     public let requestedAmountVnd: String
     public let paymentMethod: String
     public let paymentDestinationSnapshot: SalaryAdvancePaymentDestinationSnapshot?
@@ -464,6 +659,11 @@ public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
     public let isBorrowedId: Bool
     public let borrowedHolderFullName: String?
     public let borrowedHolderCccdMasked: String?
+    public let canConfirmDisbursed: Bool
+    public let disbursedByUserId: String?
+    public let disbursedByDisplayName: String?
+    public let disbursedAt: String?
+    public let disbursedNote: String?
 
     public init(
         requestId: String,
@@ -471,12 +671,14 @@ public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
         projectDisplayName: String,
         workerEntryId: String,
         workerEmployeeCode: String,
+        workerCode: String? = nil,
         workerDisplayName: String,
         workerFirstWorkDate: String? = nil,
         workerRecruiterDisplayName: String? = nil,
         workerRecruiterCode: String? = nil,
         workerProviderType: String? = nil,
         workerPortrait: SalaryAdvanceWorkerPortraitMeta? = nil,
+        workerBankQr: SalaryAdvanceWorkerBankQrMeta? = nil,
         requestedAmountVnd: String,
         paymentMethod: String,
         paymentDestinationSnapshot: SalaryAdvancePaymentDestinationSnapshot? = nil,
@@ -507,19 +709,27 @@ public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
         updatedAt: String,
         isBorrowedId: Bool = false,
         borrowedHolderFullName: String? = nil,
-        borrowedHolderCccdMasked: String? = nil
+        borrowedHolderCccdMasked: String? = nil,
+        canConfirmDisbursed: Bool = false,
+        disbursedByUserId: String? = nil,
+        disbursedByDisplayName: String? = nil,
+        disbursedAt: String? = nil,
+        disbursedNote: String? = nil
     ) {
         self.requestId = requestId
         self.projectId = projectId
         self.projectDisplayName = projectDisplayName
         self.workerEntryId = workerEntryId
         self.workerEmployeeCode = workerEmployeeCode
+        let cleanWCode = workerCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.workerCode = (cleanWCode?.isEmpty == false) ? cleanWCode : nil
         self.workerDisplayName = workerDisplayName
         self.workerFirstWorkDate = workerFirstWorkDate
         self.workerRecruiterDisplayName = workerRecruiterDisplayName
         self.workerRecruiterCode = workerRecruiterCode
         self.workerProviderType = workerProviderType
         self.workerPortrait = workerPortrait
+        self.workerBankQr = workerBankQr
         self.requestedAmountVnd = requestedAmountVnd
         self.paymentMethod = paymentMethod
         self.paymentDestinationSnapshot = paymentDestinationSnapshot
@@ -551,6 +761,11 @@ public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
         self.isBorrowedId = isBorrowedId
         self.borrowedHolderFullName = borrowedHolderFullName
         self.borrowedHolderCccdMasked = borrowedHolderCccdMasked
+        self.canConfirmDisbursed = canConfirmDisbursed || allowedActions.canConfirmDisbursed
+        self.disbursedByUserId = disbursedByUserId
+        self.disbursedByDisplayName = disbursedByDisplayName
+        self.disbursedAt = disbursedAt
+        self.disbursedNote = disbursedNote
     }
 
     public var workerStartDate: String? { workerFirstWorkDate }
@@ -572,7 +787,7 @@ public struct SalaryAdvanceRequestListResponse: Equatable, Sendable {
     public let badgeCountCapped: Bool
 }
 
-public struct SalaryAdvanceEventItem: Identifiable, Equatable, Sendable {
+public struct SalaryAdvanceEventItem: Identifiable, Equatable, Sendable, Codable {
     public var id: String { eventId }
     public let eventId: String
     public let eventSeq: Int
@@ -596,6 +811,95 @@ public struct SalaryAdvanceEventItem: Identifiable, Equatable, Sendable {
 
     public var actorUsername: String? { nil }
     public var actorRoleContext: String { actorRole }
+
+    enum CodingKeys: String, CodingKey {
+        case eventId = "event_id"
+        case eventSeq = "event_seq"
+        case eventType = "event_type"
+        case actorUserId = "actor_user_id"
+        case actorDisplayName = "actor_display_name"
+        case actorRole = "actor_role"
+        case fromRequestState = "from_request_state"
+        case toRequestState = "to_request_state"
+        case fromEvidenceReviewState = "from_evidence_review_state"
+        case toEvidenceReviewState = "to_evidence_review_state"
+        case messageText = "message_text"
+        case evidenceVersion = "evidence_version"
+        case evidenceKind = "evidence_kind"
+        case evidenceMimeType = "evidence_mime_type"
+        case evidenceSizeBytes = "evidence_size_bytes"
+        case evidenceChecksumSha256 = "evidence_checksum_sha256"
+        case reviewedWorkerPortraitDocumentId = "reviewed_worker_portrait_document_id"
+        case reviewedWorkerPortraitVersion = "reviewed_worker_portrait_version"
+        case createdAt = "created_at"
+    }
+
+    public init(
+        eventId: String,
+        eventSeq: Int = 1,
+        eventType: String,
+        actorUserId: String = "",
+        actorDisplayName: String = "",
+        actorRole: String = "",
+        fromRequestState: String? = nil,
+        toRequestState: String = "",
+        fromEvidenceReviewState: String? = nil,
+        toEvidenceReviewState: String = "",
+        messageText: String? = nil,
+        evidenceVersion: Int? = nil,
+        evidenceKind: String? = nil,
+        evidenceMimeType: String? = nil,
+        evidenceSizeBytes: Int64? = nil,
+        evidenceChecksumSha256: String? = nil,
+        reviewedWorkerPortraitDocumentId: String? = nil,
+        reviewedWorkerPortraitVersion: Int? = nil,
+        createdAt: String = ""
+    ) {
+        self.eventId = eventId
+        self.eventSeq = eventSeq
+        self.eventType = eventType
+        self.actorUserId = actorUserId
+        self.actorDisplayName = actorDisplayName
+        self.actorRole = actorRole
+        self.fromRequestState = fromRequestState
+        self.toRequestState = toRequestState
+        self.fromEvidenceReviewState = fromEvidenceReviewState
+        self.toEvidenceReviewState = toEvidenceReviewState
+        self.messageText = messageText
+        self.evidenceVersion = evidenceVersion
+        self.evidenceKind = evidenceKind
+        self.evidenceMimeType = evidenceMimeType
+        self.evidenceSizeBytes = evidenceSizeBytes
+        self.evidenceChecksumSha256 = evidenceChecksumSha256
+        self.reviewedWorkerPortraitDocumentId = reviewedWorkerPortraitDocumentId
+        self.reviewedWorkerPortraitVersion = reviewedWorkerPortraitVersion
+        self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            eventId: try c.decodeIfPresent(String.self, forKey: .eventId) ?? "",
+            eventSeq: max(1, try c.decodeIfPresent(Int.self, forKey: .eventSeq) ?? 1),
+            eventType: try c.decodeIfPresent(String.self, forKey: .eventType) ?? "",
+            actorUserId: try c.decodeIfPresent(String.self, forKey: .actorUserId) ?? "",
+            actorDisplayName: try c.decodeIfPresent(String.self, forKey: .actorDisplayName) ?? "",
+            actorRole: try c.decodeIfPresent(String.self, forKey: .actorRole) ?? "",
+            fromRequestState: try c.decodeIfPresent(String.self, forKey: .fromRequestState),
+            toRequestState: try c.decodeIfPresent(String.self, forKey: .toRequestState) ?? "",
+            fromEvidenceReviewState: try c.decodeIfPresent(String.self, forKey: .fromEvidenceReviewState),
+            toEvidenceReviewState: try c.decodeIfPresent(String.self, forKey: .toEvidenceReviewState) ?? "",
+            messageText: try c.decodeIfPresent(String.self, forKey: .messageText),
+            evidenceVersion: try c.decodeIfPresent(Int.self, forKey: .evidenceVersion),
+            evidenceKind: try c.decodeIfPresent(String.self, forKey: .evidenceKind),
+            evidenceMimeType: try c.decodeIfPresent(String.self, forKey: .evidenceMimeType),
+            evidenceSizeBytes: try c.decodeIfPresent(Int64.self, forKey: .evidenceSizeBytes),
+            evidenceChecksumSha256: try c.decodeIfPresent(String.self, forKey: .evidenceChecksumSha256),
+            reviewedWorkerPortraitDocumentId: try c.decodeIfPresent(String.self, forKey: .reviewedWorkerPortraitDocumentId),
+            reviewedWorkerPortraitVersion: try c.decodeIfPresent(Int.self, forKey: .reviewedWorkerPortraitVersion),
+            createdAt: try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        )
+    }
 }
 
 public struct SalaryAdvanceEvidenceVersionItem: Identifiable, Equatable, Sendable {
@@ -746,15 +1050,42 @@ public enum SalaryAdvanceContract {
         return context.isProjectManager && !context.activeManagedProjects.isEmpty
     }
 
+    public static func canOpenSalaryAdvanceWorkspace(_ context: SalaryAdvanceActorContext?) -> Bool {
+        guard let context else { return false }
+        return canShowPmSalaryAdvanceEntry(context)
+            || context.isProjectAccountant
+            || context.isBod
+            || context.isFullAdmin
+            || context.isSupervisoryViewer
+    }
+
+    public static func defaultQueue(for context: SalaryAdvanceActorContext?) -> String {
+        if canShowPmSalaryAdvanceEntry(context) {
+            return "PM"
+        }
+        if context?.isProjectAccountant == true {
+            return "ACCOUNTANT"
+        }
+        if context?.isBod == true || context?.isFullAdmin == true || context?.isSupervisoryViewer == true {
+            return "SUPERVISORY"
+        }
+        return "PM"
+    }
+
     public static func shouldHideProjectWorkerFromSelection(_ worker: SalaryAdvanceWorkerOption) -> Bool {
-        if worker.employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "OFF" {
+        let statusUpper = worker.employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if statusUpper == "OFF" && !worker.isRecentOffEligible {
+            return true
+        }
+        if statusUpper == "UNCONFIRMED" {
             return true
         }
         if worker.providerType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "vendor" {
             return true
         }
-        if worker.ineligibleReasons.contains("WORKER_STATUS_OFF") ||
-            worker.ineligibleReasons.contains("WORKER_VENDOR_RECRUITED") {
+        if (worker.ineligibleReasons.contains("WORKER_STATUS_OFF") && !worker.isRecentOffEligible) ||
+            worker.ineligibleReasons.contains("WORKER_VENDOR_RECRUITED") ||
+            worker.ineligibleReasons.contains("WORKER_STATUS_UNCONFIRMED") {
             return true
         }
         return false
@@ -767,7 +1098,7 @@ public enum SalaryAdvanceContract {
     public static func workerIneligibleReasonLabel(_ code: String) -> String {
         switch code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
         case "WORKER_STATUS_OFF":
-            return "Đang ở trạng thái Đã nghỉ việc"
+            return "NLĐ đã nghỉ việc (OFF) quá 31 ngày"
         case "WORKER_STATUS_UNCONFIRMED":
             return "Chưa xác nhận đi làm (Đang chờ việc)"
         case "WORKER_VENDOR_RECRUITED":
@@ -801,15 +1132,39 @@ public enum SalaryAdvanceContract {
     }
 
     public static func describeWorkerEligibility(_ worker: SalaryAdvanceWorkerOption) -> SalaryAdvanceEligibilityDescription {
-        let reasons = worker.ineligibleReasons.map { workerIneligibleReasonLabel($0) }
+        let effectiveReasonCodes = worker.ineligibleReasons.filter { code in
+            !(worker.isRecentOffEligible && code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "WORKER_STATUS_OFF")
+        }
+        let reasons = effectiveReasonCodes.map { workerIneligibleReasonLabel($0) }
         let portraitStatusLabel = worker.hasPortrait ? "Đã có ảnh chân dung" : "Thiếu ảnh chân dung"
-        if worker.isEligible && reasons.isEmpty {
+        let statusUpper = worker.employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let isRecentOff = statusUpper == "OFF" && worker.isRecentOffEligible
+
+        if (worker.isEligible || (isRecentOff && effectiveReasonCodes.isEmpty)) && reasons.isEmpty {
+            if isRecentOff {
+                let label: String
+                if let rawOff = worker.offLeaveDate?.trimmingCharacters(in: .whitespacesAndNewlines), !rawOff.isEmpty {
+                    let uiOff = DirectEntryContract.isoDateToUiDate(rawOff)
+                    label = "Đã nghỉ ≤ 31 ngày (nghỉ \(uiOff.isEmpty ? rawOff : uiOff))"
+                } else {
+                    label = "Đã nghỉ ≤ 31 ngày"
+                }
+                return SalaryAdvanceEligibilityDescription(
+                    isEligible: true,
+                    statusLabel: label,
+                    portraitStatusLabel: portraitStatusLabel,
+                    reasonLabels: [],
+                    blockingMessage: nil,
+                    isWarningTone: true
+                )
+            }
             return SalaryAdvanceEligibilityDescription(
                 isEligible: true,
                 statusLabel: "Đủ điều kiện ứng lương",
                 portraitStatusLabel: portraitStatusLabel,
                 reasonLabels: [],
-                blockingMessage: nil
+                blockingMessage: nil,
+                isWarningTone: false
             )
         }
         let joined = reasons.isEmpty ? "Chưa đủ điều kiện ứng lương" : reasons.joined(separator: "; ")
@@ -818,7 +1173,8 @@ public enum SalaryAdvanceContract {
             statusLabel: "Chưa đủ điều kiện",
             portraitStatusLabel: portraitStatusLabel,
             reasonLabels: reasons,
-            blockingMessage: "Không thể gửi yêu cầu ứng lương: \(joined)."
+            blockingMessage: "Không thể gửi yêu cầu ứng lương: \(joined).",
+            isWarningTone: false
         )
     }
 
@@ -932,8 +1288,19 @@ public enum SalaryAdvanceContract {
             return "Kế toán xác nhận đã đối chiếu chứng từ"
         case "EVIDENCE_RETAKE_REQUESTED":
             return "Kế toán yêu cầu gửi lại ảnh chứng từ"
+        case "DISBURSEMENT_CONFIRMED":
+            return "Xác nhận đã chi tiền"
         default:
             return eventType ?? ""
+        }
+    }
+
+    public static func eventTypeIsSuccessTone(_ eventType: String?) -> Bool {
+        switch eventType?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "DISBURSEMENT_CONFIRMED", "REQUEST_APPROVED", "EVIDENCE_REVIEWED":
+            return true
+        default:
+            return false
         }
     }
 
@@ -1090,6 +1457,7 @@ public enum SalaryAdvanceContract {
         let searchable = [
             normalizeVietnameseForSearch(worker.displayName),
             normalizeVietnameseForSearch(worker.employeeCode),
+            normalizeVietnameseForSearch(worker.workerCode),
             normalizeVietnameseForSearch(worker.recruiterDisplayName),
             normalizeVietnameseForSearch(worker.borrowedHolderFullName),
             normalizeVietnameseForSearch(worker.borrowedHolderCccdMasked)
@@ -1121,6 +1489,58 @@ public enum SalaryAdvanceContract {
             return "/api/salary-advance/requests/\(encodedReq)/worker-portrait?expected_document_id=\(encodedDoc)"
         }
         return "/api/salary-advance/requests/\(encodedReq)/worker-portrait"
+    }
+
+    public static func buildWorkerBankQrPreviewPath(requestId: String, documentId: String? = nil) -> String {
+        let encodedReq = requestId.trimmingCharacters(in: .whitespacesAndNewlines).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestId
+        if let docId = documentId?.trimmingCharacters(in: .whitespacesAndNewlines), !docId.isEmpty {
+            let encodedDoc = docId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? docId
+            return "/api/salary-advance/requests/\(encodedReq)/bank-qr?doc=\(encodedDoc)"
+        }
+        return "/api/salary-advance/requests/\(encodedReq)/bank-qr"
+    }
+
+    public static func buildListRequestsQueryItems(
+        queue: String = "PM",
+        projectFilter: String = "ALL",
+        requestStateFilter: String = "ALL",
+        evidenceStateFilter: String = "ALL",
+        createdByUserId: String? = nil,
+        search: String = "",
+        cursor: String? = nil,
+        pageSize: Int = 20,
+        includeBadge: Bool = true
+    ) -> [URLQueryItem] {
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "queue", value: queue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()),
+            URLQueryItem(name: "page_size", value: String(min(100, max(1, pageSize)))),
+            URLQueryItem(name: "include_badge", value: includeBadge ? "1" : "0")
+        ]
+        let cleanProject = projectFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanProject.isEmpty && cleanProject.uppercased() != "ALL" {
+            queryItems.append(URLQueryItem(name: "project_id", value: cleanProject))
+        }
+        let cleanRequestState = requestStateFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanRequestState.isEmpty && cleanRequestState.uppercased() != "ALL" {
+            queryItems.append(URLQueryItem(name: "request_state", value: cleanRequestState))
+        }
+        let cleanEvidenceState = evidenceStateFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanEvidenceState.isEmpty && cleanEvidenceState.uppercased() != "ALL" {
+            queryItems.append(URLQueryItem(name: "evidence_review_state", value: cleanEvidenceState))
+        }
+        if let rawCreator = createdByUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawCreator.isEmpty,
+           rawCreator.uppercased() != "ALL" {
+            queryItems.append(URLQueryItem(name: "created_by_user_id", value: rawCreator))
+        }
+        let cleanSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSearch.isEmpty {
+            queryItems.append(URLQueryItem(name: "search", value: cleanSearch))
+        }
+        if let cleanCursor = cursor?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanCursor.isEmpty {
+            queryItems.append(URLQueryItem(name: "cursor", value: cleanCursor))
+        }
+        return queryItems
     }
 
     public static func buildEvidencePhotoPreviewPath(requestId: String, evidenceVersion: Int) -> String {
@@ -1268,12 +1688,16 @@ public enum SalaryAdvanceContract {
         guard cleanIdem.count >= 8 else {
             throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Mã chống gửi trùng không hợp lệ."])
         }
-        return [
+        var payload: [String: Any] = [
             "action": cleanAction,
             "expected_version": max(1, expectedVersion),
             "message_text": cleanMsg.isEmpty ? NSNull() : cleanMsg,
             "idempotency_key": cleanIdem
         ]
+        if !cleanMsg.isEmpty {
+            payload["note"] = cleanMsg
+        }
+        return payload
     }
 
     public static func buildReserveEvidenceUploadPayload(
@@ -1379,6 +1803,14 @@ public enum SalaryAdvanceContract {
                 accountantDisplayName: item.optNullableString("accountant_display_name")
             )
         }
+        let requestCreators = data.optObjectArray("request_creators").compactMap { item -> SalaryAdvanceRequestCreatorOption? in
+            let uid = item.optString("user_id", "app_user_id")
+            guard !uid.isEmpty else { return nil }
+            return SalaryAdvanceRequestCreatorOption(
+                userId: uid,
+                displayName: item.optString("display_name", defaultValue: uid)
+            )
+        }
         return SalaryAdvanceActorContext(
             appUserId: data.optString("app_user_id"),
             displayName: data.optString("display_name"),
@@ -1388,7 +1820,8 @@ public enum SalaryAdvanceContract {
             isProjectManager: data.optBool("is_project_manager"),
             isProjectAccountant: data.optBool("is_project_accountant"),
             isSupervisoryViewer: data.optBool("is_supervisory_viewer"),
-            managedProjects: projects
+            managedProjects: projects,
+            requestCreators: requestCreators
         )
     }
 
@@ -1421,24 +1854,38 @@ public enum SalaryAdvanceContract {
                     totalAmountVnd: sumObj.optString("total_amount_vnd", defaultValue: "0")
                 )
             }()
+            let eligObj = w["eligibility"] as? [String: Any]
+            let workerCode = w.optNullableString("worker_code") ?? eligObj?.optNullableString("worker_code")
+            let offLeaveDate = w.optNullableString("off_leave_date") ?? eligObj?.optNullableString("off_leave_date")
+            let offDaysSinceLeave = w.optNullableInt("off_days_since_leave") ?? eligObj?.optNullableInt("off_days_since_leave")
+            let isRecentOffEligible = w.optBool(
+                "is_recent_off_eligible",
+                defaultValue: eligObj?.optBool("is_recent_off_eligible", defaultValue: false) ?? false
+            )
             return SalaryAdvanceWorkerOption(
                 workerEntryId: entryId,
                 employeeCode: w.optString("employee_code"),
+                workerCode: workerCode,
                 displayName: w.optString("display_name", defaultValue: "(Chưa có họ tên)"),
                 employmentStatus: w.optString("employment_status", defaultValue: "ON"),
                 firstWorkDate: w.optString("first_work_date"),
                 providerType: w.optString("provider_type", defaultValue: "hrp"),
                 recruiterDisplayName: w.optNullableString("recruiter_display_name"),
                 hasPortrait: w.optBool("has_portrait", defaultValue: false),
-                isEligible: w.optBool("is_eligible", defaultValue: false),
-                ineligibleReasons: w.optStringArray("ineligible_reasons"),
+                isEligible: w.optBool("is_eligible", defaultValue: eligObj?.optBool("is_eligible", defaultValue: false) ?? false),
+                ineligibleReasons: w.optStringArray("ineligible_reasons").isEmpty
+                    ? (eligObj?.optStringArray("ineligible_reasons") ?? [])
+                    : w.optStringArray("ineligible_reasons"),
                 bankTransferEligible: w.optBool("bank_transfer_eligible", defaultValue: false),
                 bankIneligibleReason: w.optNullableString("bank_ineligible_reason"),
                 bankAccount: bankAccount,
                 advance30dSummary: summary30d,
                 isBorrowedId: isBorrowedId,
                 borrowedHolderFullName: borrowedHolderFullName,
-                borrowedHolderCccdMasked: borrowedHolderCccdMasked
+                borrowedHolderCccdMasked: borrowedHolderCccdMasked,
+                offLeaveDate: offLeaveDate,
+                offDaysSinceLeave: offDaysSinceLeave,
+                isRecentOffEligible: isRecentOffEligible
             )
         }
         return SalaryAdvanceProjectWorkersPage(
@@ -1454,6 +1901,7 @@ public enum SalaryAdvanceContract {
         let items = data.optObjectArray("items").compactMap { item -> SalaryAdvanceWorkerHistoryItem? in
             let reqId = item.optString("request_id")
             guard !reqId.isEmpty else { return nil }
+            let curEvVer = item.optInt("current_evidence_version", defaultValue: 0)
             return SalaryAdvanceWorkerHistoryItem(
                 requestId: reqId,
                 requestState: item.optString("request_state", defaultValue: "OPEN"),
@@ -1469,7 +1917,9 @@ public enum SalaryAdvanceContract {
                 createdByDisplayName: item.optNullableString("created_by_display_name"),
                 effectiveDate: item.optString("effective_date"),
                 effectiveAt: item.optString("effective_at"),
-                createdAt: item.optString("created_at")
+                createdAt: item.optString("created_at"),
+                currentEvidenceVersion: curEvVer >= 1 ? curEvVer : nil,
+                evidenceKind: item.optNullableString("evidence_kind")
             )
         }
         return SalaryAdvanceWorkerHistoryResponse(
@@ -1499,7 +1949,8 @@ public enum SalaryAdvanceContract {
             canApprove: obj.optBool("can_approve"),
             canReject: obj.optBool("can_reject"),
             canMarkHandledExternally: obj.optBool("can_mark_handled_externally"),
-            canReviewEvidence: obj.optBool("can_review_evidence", "can_confirm_cash_evidence")
+            canReviewEvidence: obj.optBool("can_review_evidence", "can_confirm_cash_evidence"),
+            canConfirmDisbursed: obj.optBool("can_confirm_disbursed")
         )
     }
 
@@ -1530,6 +1981,18 @@ public enum SalaryAdvanceContract {
                 mimeType: p.optString("mime_type", defaultValue: "image/jpeg"),
                 sizeBytes: p.optInt64("size_bytes") ?? 0,
                 checksumSha256: p.optString("checksum_sha256")
+            )
+        }()
+
+        let bankQrMeta: SalaryAdvanceWorkerBankQrMeta? = {
+            guard let q = obj["worker_bank_qr"] as? [String: Any] else { return nil }
+            let docId = q.optString("document_id")
+            guard !docId.isEmpty else { return nil }
+            return SalaryAdvanceWorkerBankQrMeta(
+                documentId: docId,
+                version: max(1, q.optInt("version", defaultValue: 1)),
+                mimeType: q.optString("mime_type", defaultValue: "image/jpeg"),
+                sizeBytes: q.optInt64("size_bytes") ?? 0
             )
         }()
 
@@ -1594,18 +2057,23 @@ public enum SalaryAdvanceContract {
             ?? fallback30d
             ?? SalaryAdvanceWorkerRollingAdvanceSummary()
 
+        let parsedActions = parseAllowedActions(obj["allowed_actions"] as? [String: Any])
+        let canConfirmDisbursed = obj.optBool("can_confirm_disbursed", defaultValue: parsedActions.canConfirmDisbursed)
+
         return SalaryAdvanceRequestSummary(
             requestId: obj.optString("request_id"),
             projectId: obj.optString("project_id"),
             projectDisplayName: obj.optString("project_display_name"),
             workerEntryId: obj.optString("worker_entry_id"),
             workerEmployeeCode: obj.optString("worker_employee_code"),
+            workerCode: obj.optNullableString("worker_code", "worker_profile_code"),
             workerDisplayName: obj.optString("worker_display_name"),
             workerFirstWorkDate: obj.optNullableString("worker_first_work_date", "worker_start_date"),
             workerRecruiterDisplayName: obj.optNullableString("worker_recruiter_display_name"),
             workerRecruiterCode: obj.optNullableString("worker_recruiter_code", "worker_recruiter_username"),
             workerProviderType: obj.optNullableString("worker_provider_type"),
             workerPortrait: portraitMeta,
+            workerBankQr: bankQrMeta,
             requestedAmountVnd: obj.optString("requested_amount_vnd", defaultValue: "0"),
             paymentMethod: obj.optString("payment_method", defaultValue: "CASH"),
             paymentDestinationSnapshot: paySnap,
@@ -1630,13 +2098,18 @@ public enum SalaryAdvanceContract {
             currentEvidence: currentEvidence,
             currentProjectAccountant: currentProjectAccountant,
             workerAdvance30dSummary: summary30d,
-            allowedActions: parseAllowedActions(obj["allowed_actions"] as? [String: Any]),
+            allowedActions: parsedActions,
             lastActivityAt: obj.optString("last_activity_at"),
             createdAt: obj.optString("created_at"),
             updatedAt: obj.optString("updated_at"),
             isBorrowedId: obj.optBool("is_borrowed_id", defaultValue: false),
             borrowedHolderFullName: obj.optNullableString("borrowed_holder_full_name"),
-            borrowedHolderCccdMasked: obj.optNullableString("borrowed_holder_cccd_masked")
+            borrowedHolderCccdMasked: obj.optNullableString("borrowed_holder_cccd_masked"),
+            canConfirmDisbursed: canConfirmDisbursed,
+            disbursedByUserId: obj.optNullableString("disbursed_by_user_id"),
+            disbursedByDisplayName: obj.optNullableString("disbursed_by_display_name"),
+            disbursedAt: obj.optNullableString("disbursed_at"),
+            disbursedNote: obj.optNullableString("disbursed_note")
         )
     }
 
@@ -1846,35 +2319,23 @@ public final class SalaryAdvanceService {
         projectFilter: String = "ALL",
         requestStateFilter: String = "ALL",
         evidenceStateFilter: String = "ALL",
+        createdByUserId: String? = nil,
         search: String = "",
         cursor: String? = nil,
         pageSize: Int = 20,
         includeBadge: Bool = true
     ) async -> MiniBiApiResult<SalaryAdvanceRequestListResponse> {
-        var queryItems: [URLQueryItem] = [
-            URLQueryItem(name: "queue", value: queue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()),
-            URLQueryItem(name: "page_size", value: String(min(100, max(1, pageSize)))),
-            URLQueryItem(name: "include_badge", value: includeBadge ? "1" : "0")
-        ]
-        let cleanProject = projectFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanProject.isEmpty && cleanProject.uppercased() != "ALL" {
-            queryItems.append(URLQueryItem(name: "project_id", value: cleanProject))
-        }
-        let cleanRequestState = requestStateFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanRequestState.isEmpty && cleanRequestState.uppercased() != "ALL" {
-            queryItems.append(URLQueryItem(name: "request_state", value: cleanRequestState))
-        }
-        let cleanEvidenceState = evidenceStateFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanEvidenceState.isEmpty && cleanEvidenceState.uppercased() != "ALL" {
-            queryItems.append(URLQueryItem(name: "evidence_review_state", value: cleanEvidenceState))
-        }
-        let cleanSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanSearch.isEmpty {
-            queryItems.append(URLQueryItem(name: "search", value: cleanSearch))
-        }
-        if let cleanCursor = cursor?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanCursor.isEmpty {
-            queryItems.append(URLQueryItem(name: "cursor", value: cleanCursor))
-        }
+        let queryItems = SalaryAdvanceContract.buildListRequestsQueryItems(
+            queue: queue,
+            projectFilter: projectFilter,
+            requestStateFilter: requestStateFilter,
+            evidenceStateFilter: evidenceStateFilter,
+            createdByUserId: createdByUserId,
+            search: search,
+            cursor: cursor,
+            pageSize: pageSize,
+            includeBadge: includeBadge
+        )
 
         let response = await httpClient.request(
             method: "GET",

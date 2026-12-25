@@ -183,6 +183,12 @@ public struct HomeScreen: View {
                             .padding(.horizontal, 16)
                     }
 
+                    // 5b. My Assets Summary Card ("Tài sản của tôi" — PR #142 / Migration #386)
+                    if let myAssets = summary.myAssetsSummary, myAssets.hasVisibleAssetsOrPending {
+                        myAssetsSummaryCard(myAssets: myAssets, theme: theme)
+                            .padding(.horizontal, 16)
+                    }
+
                     // 6. Ranked Business Cards (`P0 -> card_bod_0pii -> P1 -> card_attendance_self`)
                     let sections = summary.mobileCardSections()
                     ForEach(sections.primary) { rankedCard in
@@ -335,6 +341,63 @@ public struct HomeScreen: View {
         }
         .padding(16)
         .homeCalmCardSurface()
+    }
+
+    private func myAssetsSummaryCard(myAssets: HomeMyAssetsSummary, theme: MiniBiThemePalette) -> some View {
+        let hasUnack = myAssets.unacknowledgedCount > 0
+        return Button {
+            HapticsManager.selection()
+            Task { await viewModel.openMyAssetsSheet() }
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "laptopcomputer.and.iphone")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(hasUnack ? SemanticColors.warningText : theme.primary)
+                    .frame(width: 36, height: 36)
+                    .background(hasUnack ? SemanticColors.warningBg : theme.primaryLight)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text("Tài sản của tôi")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(SemanticColors.textPrimary)
+
+                        if hasUnack {
+                            Text("\(myAssets.unacknowledgedCount) chờ ký nhận")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(SemanticColors.warningBg)
+                                .foregroundColor(SemanticColors.warningText)
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    let valueSuffix = myAssets.totalEstimatedValueVnd > 0
+                        ? " · \(AssetHoldingsContract.formatEstimatedVnd(myAssets.totalEstimatedValueVnd))"
+                        : ""
+                    Text("Đang giữ \(myAssets.activeCount) tài sản\(valueSuffix)")
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.textSecondary)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(SemanticColors.textMuted)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .homeCalmCardSurface()
+            .overlay(
+                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                    .stroke(hasUnack ? SemanticColors.warningBorder : Color.clear, lineWidth: hasUnack ? 1.2 : 0)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("home_my_assets_summary_card")
     }
 
     private func homeEmptyCalmCard(theme: MiniBiThemePalette) -> some View {
