@@ -332,19 +332,24 @@ public struct AssetNotificationItem: Identifiable, Equatable, Sendable, Codable 
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let nId = (try c.decodeIfPresent(String.self, forKey: .notificationId))
-            ?? (try c.decodeIfPresent(String.self, forKey: .fallbackId))
-            ?? ""
-        let evType = (try c.decodeIfPresent(String.self, forKey: .eventType))
-            ?? (try c.decodeIfPresent(String.self, forKey: .notificationType))
-            ?? ""
+        let primaryId = try c.decodeIfPresent(String.self, forKey: .notificationId)
+        let fallbackId = try c.decodeIfPresent(String.self, forKey: .fallbackId)
+        let nId = primaryId ?? fallbackId ?? ""
+
+        let primaryEvType = try c.decodeIfPresent(String.self, forKey: .eventType)
+        let fallbackEvType = try c.decodeIfPresent(String.self, forKey: .notificationType)
+        let evType = primaryEvType ?? fallbackEvType ?? ""
+
         let title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        let body = (try c.decodeIfPresent(String.self, forKey: .body))
-            ?? (try c.decodeIfPresent(String.self, forKey: .message))
-            ?? (try c.decodeIfPresent(String.self, forKey: .actionSummary))
-            ?? ""
-        let assetName = (try c.decodeIfPresent(String.self, forKey: .assetDisplayName))
-            ?? (try c.decodeIfPresent(String.self, forKey: .displayName))
+
+        let primaryBody = try c.decodeIfPresent(String.self, forKey: .body)
+        let fallbackMessage = try c.decodeIfPresent(String.self, forKey: .message)
+        let fallbackActionSummary = try c.decodeIfPresent(String.self, forKey: .actionSummary)
+        let body = primaryBody ?? fallbackMessage ?? fallbackActionSummary ?? ""
+
+        let primaryAssetName = try c.decodeIfPresent(String.self, forKey: .assetDisplayName)
+        let fallbackAssetName = try c.decodeIfPresent(String.self, forKey: .displayName)
+        let assetName = primaryAssetName ?? fallbackAssetName
         let readAt = try c.decodeIfPresent(String.self, forKey: .readAt)
         let explicitIsRead = try c.decodeIfPresent(Bool.self, forKey: .isRead)
 
