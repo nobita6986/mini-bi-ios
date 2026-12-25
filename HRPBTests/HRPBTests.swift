@@ -21452,15 +21452,15 @@ final class HRPBTests: XCTestCase {
         draft.nganHang = "Vietcombank"
         draft.bankAccountHolder = "NGUYEN VAN AN"
         draft.soTaiKhoan = "AB12345678"
-        XCTAssertNil(draft.validateIntakeError())
+        XCTAssertNil(draft.validateIntakeError(isLegacyMode: false))
         XCTAssertNil(draft.validateAndroidContractError())
 
         draft.soTaiKhoan = "AB 123456"
-        XCTAssertEqual(draft.validateIntakeError(), expectedError)
+        XCTAssertEqual(draft.validateIntakeError(isLegacyMode: false), expectedError)
         XCTAssertEqual(draft.validateAndroidContractError(), expectedError)
 
         draft.soTaiKhoan = "ÁB123456"
-        XCTAssertEqual(draft.validateIntakeError(), expectedError)
+        XCTAssertEqual(draft.validateIntakeError(isLegacyMode: false), expectedError)
 
         // 3. DirectEdit validation & Change-Request PAYMENT proposal builder
         let baseline = DirectEntryService.parseWorkerEntryDetail([
@@ -21538,7 +21538,7 @@ final class HRPBTests: XCTestCase {
 
     func testPr142Sync_SalaryAdvanceRecentOffWorkersCreatorFilterBankQrDisbursementAndHistoryPreview() async throws {
         // 1. Workers OFF <= 31 days + worker_code (NLD-...) + Codable backward-compatible defaults
-        let workersResp = SalaryAdvanceContract.parseProjectWorkersResponse([
+        let workersResp = SalaryAdvanceContract.parseProjectWorkersPage([
             "ok": true,
             "data": [
                 "workers": [
@@ -21999,10 +21999,10 @@ final class HRPBTests: XCTestCase {
         XCTAssertEqual(offDetail.employmentLeaveReason, "Về quê có việc gia đình")
         XCTAssertEqual(offDetail.leaveReason, "Về quê có việc gia đình")
         XCTAssertTrue(offDetail.canAdminDeleteEpisode)
-        let parsedQrDoc = try XCTUnwrap(offDetail.documents["BANK_QR"])
+        let parsedQrDoc = try XCTUnwrap(offDetail.documents.first(where: { $0.documentType == "BANK_QR" }))
         XCTAssertEqual(
             parsedQrDoc.previewPath,
-            "/api/direct-entry/entries/ep-388/documents/doc-qr-1/content?disposition=inline"
+            "/api/direct-entry/entries/ep-388/documents/doc-qr-1/download"
         )
 
         let defaultDetail = DirectEntryService.parseWorkerEntryDetail(["entry": ["id": "ep-default"]])
@@ -22020,8 +22020,8 @@ final class HRPBTests: XCTestCase {
             "can_admin_delete_episode": true
         ])
         XCTAssertTrue(directoryRow.canAdminDeleteEpisode)
-        XCTAssertEqual(directoryRow.employmentLeaveDate, "2026-12-20")
-        XCTAssertEqual(directoryRow.employmentLeaveReason, "Về quê có việc gia đình")
+        XCTAssertEqual(directoryRow.ngayNghiViec, "2026-12-20")
+        XCTAssertEqual(directoryRow.lyDoNghi, "Về quê có việc gia đình")
 
         let defaultRow = MiniBiRepository.parseWorkerItem(["entry_id": "ep-default", "display_name": "NLĐ Bình Thường"])
         XCTAssertFalse(defaultRow.canAdminDeleteEpisode)
@@ -22105,9 +22105,15 @@ final class HRPBTests: XCTestCase {
     @MainActor
     func testPr142Sync_AssetHandoverPushRoutingHomeMyAssetsSummaryAndAssetHoldingsService() async throws {
         // 1. Home `my_assets_summary` decoding & Quick-Launch `"my-assets"`
-        let homeSummary = HomeService.parseHomeSummaryResponse([
+        let homeSummaryRes = HomeService.parseHomeSummaryResponse([
             "ok": true,
             "data": [
+                "today_vn": "2026-12-25",
+                "actor": [
+                    "app_user_id": "u-asset-1",
+                    "display_name": "NV Tài Sản"
+                ],
+                "capabilities": [:],
                 "my_assets_summary": [
                     "active_count": 3,
                     "unacknowledged_count": 1,
@@ -22115,14 +22121,32 @@ final class HRPBTests: XCTestCase {
                 ]
             ]
         ])
+        guard case .success(let homeSummary, _) = homeSummaryRes else {
+            XCTFail("Expected parseHomeSummaryResponse to succeed")
+            return
+        }
         let myAssets = try XCTUnwrap(homeSummary.myAssetsSummary)
         XCTAssertEqual(myAssets.activeCount, 3)
         XCTAssertEqual(myAssets.unacknowledgedCount, 1)
         XCTAssertEqual(myAssets.totalEstimatedValueVnd, 28_500_000, accuracy: 0.01)
         XCTAssertTrue(myAssets.hasVisibleHoldings)
 
-        let homeWithoutAssets = HomeService.parseHomeSummaryResponse(["ok": true, "data": [:]])
-        XCTAssertNil(homeWithoutAssets.myAssetsSummary)
+        let homeWithoutAssetsRes = HomeService.parseHomeSummaryResponse([
+            "ok": true,
+            "data": [
+                "today_vn": "2026-12-25",
+                "actor": [
+                    "app_user_id": "u-asset-1",
+                    "display_name": "NV Tài Sản"
+                ],
+                "capabilities": [:]
+            ]
+        ])
+        if case .success(let homeWithoutAssets, _) = homeWithoutAssetsRes {
+            XCTAssertNil(homeWithoutAssets.myAssetsSummary)
+        } else {
+            XCTFail("Expected parseHomeSummaryResponse without my_assets_summary to succeed")
+        }
 
         let myAssetsCatalogItem = try XCTUnwrap(HomeQuickLaunchStore.catalogById["my-assets"])
         XCTAssertEqual(myAssetsCatalogItem.shortLabel, "Tài sản của tôi")
