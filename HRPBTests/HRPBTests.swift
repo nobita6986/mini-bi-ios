@@ -22682,6 +22682,7 @@ final class HRPBTests: XCTestCase {
             }
             return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false}"#)
         }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
 
         let reviewRes = await saService.reviewEvidence(
             requestId: "req-bank-77",

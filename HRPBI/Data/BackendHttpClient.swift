@@ -304,7 +304,7 @@ public final class BackendHttpClient: @unchecked Sendable {
         "SALARY_ADVANCE_PROJECT_ACCOUNTANT_UNASSIGNED": "Dự án chưa được phân công kế toán xử lý tạm ứng.",
         "SALARY_ADVANCE_STATE_CONFLICT": "Trạng thái đơn tạm ứng đã thay đổi trước đó. Vui lòng tải lại để cập nhật.",
         "SALARY_ADVANCE_VERSION_CONFLICT": "Đơn tạm ứng vừa được cập nhật ở phiên khác. Vui lòng tải lại.",
-        "SALARY_ADVANCE_EVIDENCE_MIME_INVALID": "Định dạng ảnh chứng từ chuyển khoản không hợp lệ (chỉ hỗ trợ JPG, PNG, WEBP).",
+        "SALARY_ADVANCE_EVIDENCE_MIME_INVALID": "Định dạng ảnh chứng từ không hợp lệ (chỉ hỗ trợ JPG, PNG).",
         "SALARY_ADVANCE_EVIDENCE_SIZE_INVALID": "Dung lượng ảnh chứng từ vượt quá giới hạn cho phép.",
         "SALARY_ADVANCE_EVIDENCE_CHECKSUM_INVALID": "Mã kiểm tra (checksum) của ảnh chứng từ không khớp. Vui lòng tải lại.",
         "SALARY_ADVANCE_EVIDENCE_CONTENT_INVALID": "Nội dung tệp chứng từ không hợp lệ hoặc bị hỏng.",
@@ -345,7 +345,6 @@ public final class BackendHttpClient: @unchecked Sendable {
         "SALARY_ADVANCE_MESSAGE_REQUIRED": "Vui lòng nhập nội dung yêu cầu bổ sung thông tin (1–2.000 ký tự).",
         "SALARY_ADVANCE_REASON_REQUIRED": "Vui lòng nhập lý do từ chối hoặc yêu cầu chụp lại chứng từ (1–1.000 ký tự).",
         "SALARY_ADVANCE_REASON_TOO_LONG": "Lý do không được vượt quá 1.000 ký tự.",
-        "SALARY_ADVANCE_WORKER_PORTRAIT_MISSING": "Hồ sơ NLĐ hiện chưa có ảnh chân dung để đối chiếu chứng từ tiền mặt. Vui lòng cập nhật ảnh chân dung NLĐ trước khi xác nhận đã đối chiếu.",
         "SALARY_ADVANCE_PORTRAIT_LOCK_INVALID": "Thông tin đối chiếu ảnh chân dung NLĐ không hợp lệ với loại chứng từ đã tải lên.",
         "SELF_REQUESTER_IS_APPROVER": "Người đề xuất là cấp duyệt bước này"
     ]
