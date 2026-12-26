@@ -1305,12 +1305,27 @@ public final class MiniBiRepository {
             }
         }
 
-        let offDate = empStatusDict?.optString("effective_date") ?? obj.optString("employment_effective_date")
+        let employmentObj = obj["employment"] as? [String: Any]
+        let statusObj = obj["status"] as? [String: Any]
+        let explicitLeaveDate = empStatusDict?.optString("leave_date")
+            .ifEmpty(employmentObj?.optString("leave_date") ?? "")
+            .ifEmpty(statusObj?.optString("leave_date") ?? "")
+            .ifEmpty(obj.optString("leave_date")) ?? ""
+        let offDate = (empStatusDict?.optString("effective_date") ?? "")
+            .ifEmpty(explicitLeaveDate)
+            .ifEmpty(obj.optString("employment_effective_date"))
+        let explicitLeaveReason = (empStatusDict?.optString("leave_reason", "leave_reason_text") ?? "")
+            .ifEmpty(employmentObj?.optString("leave_reason", "leave_reason_text") ?? "")
+            .ifEmpty(statusObj?.optString("leave_reason", "leave_reason_text") ?? "")
         let allowedActionsObj = obj["allowed_actions"] as? [String: Any]
         let canView = allowedActionsObj?.optBool("view", defaultValue: true) ?? true
         let canProposeChange = allowedActionsObj?.optBool("propose_change", defaultValue: false) ?? false
         let canDirectEdit = allowedActionsObj?.optBool("direct_edit", "privileged_edit", defaultValue: false)
             ?? obj.optBool("can_direct_edit", defaultValue: false)
+        let canAdminDeleteEpisode = obj.optBool(
+            "can_admin_delete_episode",
+            defaultValue: allowedActionsObj?.optBool("can_admin_delete_episode", "admin_delete_episode", "admin_delete", defaultValue: false) ?? false
+        )
         let isProjectManager = obj.optBool("is_project_manager", defaultValue: false)
         let cleanStatusCode = ["ON", "OFF", "UNCONFIRMED"].contains(employmentStatusRaw) ? employmentStatusRaw : "ON"
 
@@ -1380,7 +1395,9 @@ public final class MiniBiRepository {
             quanLy: cleanManagerName,
             nguoiTuyen: recruiterName,
             ngayVaoLam: obj.optString("first_work_date", "ngay_vao_lam", "start_date"),
-            ngayNghiViec: obj.optString("ngay_nghi_viec", "resign_date", "off_date").ifEmpty(employmentStatusRaw == "OFF" ? offDate : ""),
+            ngayNghiViec: explicitLeaveDate
+                .ifEmpty(obj.optString("ngay_nghi_viec", "resign_date", "off_date"))
+                .ifEmpty(employmentStatusRaw == "OFF" ? offDate : ""),
             trangThai: trangThaiDisplay,
             sdt: phone,
             soCccd: cccd,
@@ -1395,7 +1412,7 @@ public final class MiniBiRepository {
             nganHang: bankName,
             chuTaiKhoan: accountHolder,
             ghiChu: Self.extractProvidedFieldValue(workerDetailsObj, "note", "ghi_chu").ifEmpty(obj.optString("note", "ghi_chu")),
-            lyDoNghi: obj.optString("ly_do_nghi", "resign_reason", "leave_reason"),
+            lyDoNghi: explicitLeaveReason.ifEmpty(obj.optString("ly_do_nghi", "resign_reason", "leave_reason", "leave_reason_text")),
             phanLoaiNghi: obj.optString("phan_loai_nghi", "resign_category", "leave_reason_category"),
             contractFileUrl: contractUrl,
             cccdFrontUrl: frontUrl,
@@ -1436,7 +1453,8 @@ public final class MiniBiRepository {
             subsequentEpisodeFirstWorkDate: DirectEntryContract.normalizeValidCalendarIsoDate(obj.optNullableString("subsequent_episode_first_work_date")),
             subsequentEpisodeProjectName: obj.optNullableString("subsequent_episode_project_name"),
             createdByDisplayName: obj.optNullableString("created_by_display_name"),
-            createdAt: obj.optNullableString("created_at")
+            createdAt: obj.optNullableString("created_at"),
+            canAdminDeleteEpisode: canAdminDeleteEpisode
         )
     }
 }

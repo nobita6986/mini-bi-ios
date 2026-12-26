@@ -186,6 +186,7 @@ public final class MiniBiViewModel: ObservableObject {
     public let homeService: HomeService
     public let crmService: CrmService
     public let crmInboxService: CrmInboxService
+    public let assetHoldingsService: AssetHoldingsService
     public let pushNotificationManager: PushNotificationManager
     private let draftStoreDefaults: UserDefaults
     private var isAppSceneActive: Bool = true
@@ -387,6 +388,7 @@ public final class MiniBiViewModel: ObservableObject {
         max(0, unreadTransferNotificationCount)
             + max(0, unreadCrmNotificationCount)
             + max(0, unreadNotificationCount)
+            + max(0, myAssetsNotificationsUnreadCount)
     }
 
     public var shouldShowTransferNotificationBell: Bool {
@@ -395,8 +397,10 @@ public final class MiniBiViewModel: ObservableObject {
                 || !isCrmUnavailable
                 || unreadTransferNotificationCount > 0
                 || unreadCrmNotificationCount > 0
+                || myAssetsNotificationsUnreadCount > 0
                 || !transferNotifications.isEmpty
                 || !crmNotifications.isEmpty
+                || !myAssetsNotifications.isEmpty
                 || !notifications.isEmpty
         )
     }
@@ -829,10 +833,25 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvanceRequestsNextCursor: String?
     @Published public var salaryAdvanceRequestsHasMore: Bool = false
     @Published public var salaryAdvancePmBadgeCount: Int = 0
+    @Published public var salaryAdvanceListQueue: String = "PM"
     @Published public var salaryAdvanceListProjectFilter: String = "ALL"
     @Published public var salaryAdvanceListStateFilter: String = "ALL"
     @Published public var salaryAdvanceListEvidenceFilter: String = "ALL"
+    @Published public var salaryAdvanceListCreatorFilter: String = "ALL"
     @Published public var salaryAdvanceListSearch: String = ""
+
+    // MARK: - My Assets & Handover Notifications ("Tài sản của tôi" — PR #142) State
+    @Published public var isMyAssetsSheetPresented: Bool = false
+    @Published public var myAssetsSelectedTab: String = "HOLDINGS"
+    @Published public var myAssetsHoldingsData: AssetPersonHoldingsData? = nil
+    @Published public var myAssetsLoading: Bool = false
+    @Published public var myAssetsError: String? = nil
+    @Published public var myAssetsAcknowledgingHoldingIds: Set<String> = []
+    @Published public var myAssetsHighlightedHoldingId: String? = nil
+    @Published public var myAssetsHighlightedAssetId: String? = nil
+    @Published public var myAssetsNotifications: [AssetNotificationItem] = []
+    @Published public var myAssetsNotificationsUnreadCount: Int = 0
+    @Published public var myAssetsNotificationsLoading: Bool = false
 
     // Salary Advance Request Detail, Messages, Actions & Evidence Upload State
     @Published public var salaryAdvanceSelectedRequestId: String?
@@ -848,11 +867,13 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvanceEvidenceCaptionDraft: String = ""
     @Published public var salaryAdvanceEvidenceUploading: Bool = false
     @Published public var salaryAdvanceEvidenceUploadProgress: String? = nil
+    @Published public var salaryAdvanceEvidenceReviewSubmitting: Bool = false
     @Published public var salaryAdvanceEvidenceError: String?
     private var salaryAdvanceMessageIdempotencyKey: String = UUID().uuidString.lowercased()
     private var salaryAdvanceActionIdempotencyKey: String = UUID().uuidString.lowercased()
     private var salaryAdvanceEvidenceReserveKey: String = UUID().uuidString.lowercased()
     private var salaryAdvanceEvidenceFinalizeKey: String = UUID().uuidString.lowercased()
+    private var salaryAdvanceEvidenceReviewIdempotencyKey: String = UUID().uuidString.lowercased()
 
     @Published public var salaryAdvanceHistoryOpen: Bool = false
     @Published public var salaryAdvanceHistoryTargetRequestId: String?
@@ -963,6 +984,7 @@ public final class MiniBiViewModel: ObservableObject {
         homeService: HomeService? = nil,
         crmService: CrmService? = nil,
         crmInboxService: CrmInboxService? = nil,
+        assetHoldingsService: AssetHoldingsService? = nil,
         pushNotificationManager: PushNotificationManager? = nil
     ) {
         self.repository = repository
@@ -982,6 +1004,7 @@ public final class MiniBiViewModel: ObservableObject {
         self.crmService = crmService ?? CrmService(httpClient: repository.httpClient)
         let resolvedCrmInboxService = crmInboxService ?? CrmInboxService(httpClient: repository.httpClient)
         self.crmInboxService = resolvedCrmInboxService
+        self.assetHoldingsService = assetHoldingsService ?? AssetHoldingsService(httpClient: repository.httpClient)
         if let pushNotificationManager {
             self.pushNotificationManager = pushNotificationManager
         } else if repository === MiniBiRepository.shared {
@@ -1084,6 +1107,18 @@ public final class MiniBiViewModel: ObservableObject {
         self.pushNotificationManager.onQuickReplySucceeded = { [weak self] convId, result, payload in
             guard let self else { return false }
             return await self.handleQuickReplySucceeded(conversationId: convId, result: result, payload: payload)
+        }
+
+        self.pushNotificationManager.onOpenAssetHandover = { [weak self] payload in
+            Task { @MainActor [weak self] in
+                self?.handleIncomingAssetPushDeepLink(payload)
+            }
+        }
+
+        self.pushNotificationManager.onForegroundAssetPush = { [weak self] payload in
+            Task { @MainActor [weak self] in
+                await self?.handleForegroundAssetPush(payload)
+            }
         }
 
         if !HrpBulletinContract.REMOTE_API_ENABLED {
@@ -1776,7 +1811,7 @@ public final class MiniBiViewModel: ObservableObject {
             if salaryAdvanceSheetOpen {
                 closeSalaryAdvanceSheet()
             }
-            if isAuthenticated && currentUser?.canAttemptPmSalaryAdvanceContext == true {
+            if isAuthenticated && (currentUser?.canAttemptPmSalaryAdvanceContext == true || canShowSalaryAdvanceEntryButton) {
                 Task { await loadSalaryAdvanceContext() }
             }
         } else if destination == .recruitment {
@@ -2077,6 +2112,7 @@ public final class MiniBiViewModel: ObservableObject {
         closeSalaryAdvanceSheet()
         salaryAdvanceRequests = []
         salaryAdvancePmBadgeCount = 0
+        salaryAdvanceListQueue = "PM"
         generalOverview = GeneralOverviewData()
         generalOverviewSnapshot = nil
         workforceDeepMetrics = WorkforceDeepMetricsData()
@@ -2245,6 +2281,18 @@ public final class MiniBiViewModel: ObservableObject {
         crmIdempotencyKeysByIntent.removeAll()
         temporaryLoanDecisionIdempotencyByIntent.removeAll()
         workerChangeRequestIdempotencyByIntent.removeAll()
+
+        isMyAssetsSheetPresented = false
+        myAssetsSelectedTab = "HOLDINGS"
+        myAssetsHoldingsData = nil
+        myAssetsLoading = false
+        myAssetsError = nil
+        myAssetsAcknowledgingHoldingIds.removeAll()
+        myAssetsHighlightedHoldingId = nil
+        myAssetsHighlightedAssetId = nil
+        myAssetsNotifications = []
+        myAssetsNotificationsUnreadCount = 0
+        myAssetsNotificationsLoading = false
     }
 
     public func onAuthenticatedSessionEstablished(user: MiniBiUser) {
@@ -2359,6 +2407,7 @@ public final class MiniBiViewModel: ObservableObject {
         isCrmUnavailable = crmService.crmUnavailableForHost
         syncPushNotificationRegistration(requestPermission: false)
         syncPushActiveConversationContext()
+        consumePendingAssetPushDeepLinkIfNeeded()
 
         // Load CRM access, Home summary, and unified notifications alongside initial destination bootstrap.
         let token = captureSessionToken()
@@ -2374,6 +2423,8 @@ public final class MiniBiViewModel: ObservableObject {
             await self.refreshTransferNotifications()
             guard self.isSessionValid(token) else { return }
             await self.refreshCrmNotifications()
+            guard self.isSessionValid(token) else { return }
+            await self.refreshAssetNotifications()
             guard self.isSessionValid(token) else { return }
             if HrpBulletinContract.REMOTE_API_ENABLED {
                 await self.loadBulletins(category: .all, reset: true, notifyNewItems: true)
@@ -2549,6 +2600,7 @@ public final class MiniBiViewModel: ObservableObject {
         }
         await refreshTransferNotifications()
         await refreshCrmNotifications()
+        await refreshAssetNotifications()
         if crmAccessLoaded {
             syncPushNotificationRegistration(requestPermission: false)
         }
@@ -5983,6 +6035,7 @@ public final class MiniBiViewModel: ObservableObject {
                 DirectEntryContract.docTypeCccdFront,
                 DirectEntryContract.docTypeCccdBack,
                 DirectEntryContract.docTypeEmploymentContract,
+                DirectEntryContract.docTypeBankQr,
             ]
             for docType in orderedDocTypes {
                 guard !Task.isCancelled, isSessionValid(token) else { return }
@@ -6205,19 +6258,38 @@ public final class MiniBiViewModel: ObservableObject {
         SalaryAdvanceContract.canShowPmSalaryAdvanceEntry(salaryAdvanceContext)
     }
 
+    public var canShowSalaryAdvanceEntryButton: Bool {
+        if SalaryAdvanceContract.canOpenSalaryAdvanceWorkspace(salaryAdvanceContext) {
+            return true
+        }
+        if currentUser?.hasCapability("salary_advance_supervisory_viewer") == true {
+            return true
+        }
+        guard let caps = homeSummary?.capabilities else { return false }
+        return caps.isProjectAccountant || caps.isProjectManager || caps.isBod || caps.isFullAdmin
+    }
+
     public var selectedSalaryAdvanceWorker: SalaryAdvanceWorkerOption? {
         guard let selectedId = salaryAdvanceSelectedWorkerId else { return nil }
         return salaryAdvanceWorkers.first(where: { $0.workerEntryId == selectedId })
     }
 
-    public func loadSalaryAdvanceContext(force: Bool = false) async {
+    public func loadSalaryAdvanceContext(force: Bool = false, allowNonPmActor: Bool = false) async {
         guard isAuthenticated,
               let user = currentUser,
-              user.canAttemptPmSalaryAdvanceContext,
+              !user.isPartner,
+              (allowNonPmActor
+                  || user.canAttemptPmSalaryAdvanceContext
+                  || user.hasCapability("salary_advance_supervisory_viewer")
+                  || homeSummary?.capabilities.isProjectAccountant == true
+                  || homeSummary?.capabilities.isBod == true
+                  || homeSummary?.capabilities.isFullAdmin == true),
               captureSessionToken() != nil else {
-            salaryAdvanceContext = nil
-            salaryAdvanceSelectedProjectId = nil
-            salaryAdvanceContextLoadedGeneration = nil
+            if !allowNonPmActor {
+                salaryAdvanceContext = nil
+                salaryAdvanceSelectedProjectId = nil
+                salaryAdvanceContextLoadedGeneration = nil
+            }
             return
         }
         if !force && salaryAdvanceContextLoadedGeneration == sessionGeneration && salaryAdvanceContext != nil {
@@ -6237,7 +6309,7 @@ public final class MiniBiViewModel: ObservableObject {
                     return
                 }
                 let activeProjects = ctx.activeManagedProjects
-                self.salaryAdvanceContext = SalaryAdvanceActorContext(
+                let resolvedCtx = SalaryAdvanceActorContext(
                     appUserId: ctx.appUserId,
                     displayName: ctx.displayName,
                     authorizationDate: ctx.authorizationDate,
@@ -6246,8 +6318,13 @@ public final class MiniBiViewModel: ObservableObject {
                     isProjectManager: ctx.isProjectManager,
                     isProjectAccountant: ctx.isProjectAccountant,
                     isSupervisoryViewer: ctx.isSupervisoryViewer,
-                    managedProjects: activeProjects
+                    managedProjects: activeProjects,
+                    accountantProjects: ctx.activeAccountantProjects,
+                    supervisoryProjects: ctx.activeSupervisoryProjects,
+                    requestCreators: ctx.requestCreators
                 )
+                self.salaryAdvanceContext = resolvedCtx
+                self.salaryAdvanceListQueue = SalaryAdvanceContract.defaultQueue(for: resolvedCtx)
                 self.salaryAdvanceContextLoadedGeneration = token.generation
                 let currentProjectId = self.salaryAdvanceSelectedProjectId
                 let resolvedProjectId: String?
@@ -6265,14 +6342,15 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
-    public func openSalaryAdvanceSheet() async {
+    public func openSalaryAdvanceSheet(preferredQueue: String? = nil) async {
         if salaryAdvanceContext == nil {
-            await loadSalaryAdvanceContext()
+            await loadSalaryAdvanceContext(allowNonPmActor: true)
         }
-        guard SalaryAdvanceContract.canShowPmSalaryAdvanceEntry(salaryAdvanceContext) else {
-            showBanner("Tài khoản hiện tại không có dự án QLDA để tạo đề nghị ứng lương.", isError: true)
+        guard SalaryAdvanceContract.canOpenSalaryAdvanceWorkspace(salaryAdvanceContext) else {
+            showBanner("Tài khoản hiện tại không có quyền truy cập phân hệ ứng lương NLĐ.", isError: true)
             return
         }
+        let canCreateAsPm = SalaryAdvanceContract.canShowPmSalaryAdvanceEntry(salaryAdvanceContext)
         let projects = salaryAdvanceContext?.activeManagedProjects ?? []
         let resolvedProjectId: String?
         if let cur = salaryAdvanceSelectedProjectId, projects.contains(where: { $0.projectId == cur }) {
@@ -6281,8 +6359,18 @@ public final class MiniBiViewModel: ObservableObject {
             resolvedProjectId = projects.first?.projectId
         }
 
+        let availableQueueKeys = SalaryAdvanceContract.availableQueues(for: salaryAdvanceContext).map(\.key)
+        let cleanPreferredQueue = preferredQueue?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if let pref = cleanPreferredQueue, availableQueueKeys.contains(pref) {
+            salaryAdvanceListQueue = pref
+        } else if !availableQueueKeys.contains(salaryAdvanceListQueue) {
+            salaryAdvanceListQueue = SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
+        }
+
         salaryAdvanceSheetOpen = true
-        salaryAdvanceWorkspaceTab = "CREATE"
+        salaryAdvanceWorkspaceTab = (cleanPreferredQueue != nil && cleanPreferredQueue != "PM")
+            ? "LIST"
+            : (canCreateAsPm ? "CREATE" : "LIST")
         salaryAdvanceSelectedProjectId = resolvedProjectId
         salaryAdvanceWorkerSearch = ""
         salaryAdvanceWorkerEligibilityFilter = "ALL"
@@ -6303,7 +6391,7 @@ public final class MiniBiViewModel: ObservableObject {
         salaryAdvancePendingSignature = nil
         salaryAdvanceHistoryOpen = false
 
-        if let projectId = resolvedProjectId, !projectId.isEmpty {
+        if canCreateAsPm, let projectId = resolvedProjectId, !projectId.isEmpty {
             await loadSalaryAdvanceProjectWorkers(
                 projectId: projectId,
                 search: "",
@@ -6708,6 +6796,23 @@ public final class MiniBiViewModel: ObservableObject {
         Task { await loadSalaryAdvanceRequests(append: false, cursor: nil) }
     }
 
+    public func updateSalaryAdvanceListQueue(_ queue: String) {
+        let clean = queue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let resolved = ["PM", "ACCOUNTANT", "SUPERVISORY"].contains(clean) ? clean : SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
+        guard salaryAdvanceListQueue != resolved else { return }
+        salaryAdvanceListQueue = resolved
+        salaryAdvanceListProjectFilter = "ALL"
+        Task { await loadSalaryAdvanceRequests(append: false, cursor: nil) }
+    }
+
+    public func updateSalaryAdvanceListCreatorFilter(_ creatorUserId: String) {
+        let clean = creatorUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = (clean.isEmpty || clean.uppercased() == "ALL") ? "ALL" : clean
+        guard salaryAdvanceListCreatorFilter != resolved else { return }
+        salaryAdvanceListCreatorFilter = resolved
+        Task { await loadSalaryAdvanceRequests(append: false, cursor: nil) }
+    }
+
     public func updateSalaryAdvanceListSearch(_ search: String) {
         let clean = String(search.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ").prefix(120))
         salaryAdvanceListSearch = clean
@@ -6738,11 +6843,16 @@ public final class MiniBiViewModel: ObservableObject {
             salaryAdvanceRequestsError = nil
         }
 
+        let availableQueueKeys = SalaryAdvanceContract.availableQueues(for: salaryAdvanceContext).map(\.key)
+        let activeQueue = availableQueueKeys.contains(salaryAdvanceListQueue)
+            ? salaryAdvanceListQueue
+            : SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
         let res = await salaryAdvanceService.listRequests(
-            queue: "PM",
+            queue: activeQueue,
             projectFilter: salaryAdvanceListProjectFilter,
             requestStateFilter: salaryAdvanceListStateFilter,
             evidenceStateFilter: salaryAdvanceListEvidenceFilter,
+            createdByUserId: salaryAdvanceListCreatorFilter == "ALL" ? nil : salaryAdvanceListCreatorFilter,
             search: salaryAdvanceListSearch,
             cursor: isAppend ? cursor : nil,
             pageSize: 25,
@@ -6793,6 +6903,7 @@ public final class MiniBiViewModel: ObservableObject {
         salaryAdvanceActionIdempotencyKey = UUID().uuidString.lowercased()
         salaryAdvanceEvidenceReserveKey = UUID().uuidString.lowercased()
         salaryAdvanceEvidenceFinalizeKey = UUID().uuidString.lowercased()
+        salaryAdvanceEvidenceReviewIdempotencyKey = UUID().uuidString.lowercased()
         await loadSalaryAdvanceRequestDetail(cleanId)
     }
 
@@ -6907,6 +7018,24 @@ public final class MiniBiViewModel: ObservableObject {
             }
         case "WITHDRAW":
             guard detail.request.allowedActions.canWithdraw else { return }
+        case "CONFIRM_DISBURSED":
+            guard detail.request.canConfirmDisbursed || detail.request.allowedActions.canConfirmDisbursed else { return }
+        case "APPROVE":
+            guard detail.request.allowedActions.canApprove else { return }
+        case "REJECT":
+            guard detail.request.allowedActions.canReject else { return }
+            if note.isEmpty {
+                salaryAdvanceDetailError = "Vui lòng nhập lý do từ chối hoặc hủy đơn ứng lương."
+                return
+            }
+        case "REQUEST_INFO":
+            guard detail.request.allowedActions.canRequestInfo else { return }
+            if note.isEmpty {
+                salaryAdvanceDetailError = "Vui lòng nhập nội dung yêu cầu QLDA bổ sung thông tin."
+                return
+            }
+        case "MARK_HANDLED_EXTERNALLY":
+            guard detail.request.allowedActions.canMarkHandledExternally else { return }
         default:
             return
         }
@@ -6934,7 +7063,18 @@ public final class MiniBiViewModel: ObservableObject {
             salaryAdvanceActionNoteDraft = ""
             applyUpdatedSalaryAdvanceDetail(updated)
             await loadSalaryAdvanceRequests(append: false, cursor: nil)
-            showBanner(cleanAction == "WITHDRAW" ? "Đã rút yêu cầu ứng lương." : "Đã gửi bổ sung thông tin cho Kế toán.")
+            let successBanner: String = {
+                switch cleanAction {
+                case "WITHDRAW": return "Đã rút yêu cầu ứng lương."
+                case "CONFIRM_DISBURSED": return "Đã xác nhận chi tiền ứng lương."
+                case "APPROVE": return "Đã chấp thuận yêu cầu ứng lương."
+                case "REJECT": return "Đã từ chối / hủy đơn ứng lương."
+                case "REQUEST_INFO": return "Đã gửi yêu cầu bổ sung thông tin."
+                case "MARK_HANDLED_EXTERNALLY": return "Đã đánh dấu xử lý ngoài hệ thống."
+                default: return "Đã gửi bổ sung thông tin cho Kế toán."
+                }
+            }()
+            showBanner(successBanner)
         case .failure(let message, let httpStatus, let errorCode, _):
             if SalaryAdvanceContract.isConflictError(statusCode: httpStatus, errorCode: errorCode) {
                 salaryAdvanceActionIdempotencyKey = UUID().uuidString.lowercased()
@@ -6980,11 +7120,7 @@ public final class MiniBiViewModel: ObservableObject {
             salaryAdvanceEvidenceUploadProgress = "Đang tải ảnh \(idx + 1)/\(totalCount)..."
 
             let lowerName = item.fileName.lowercased()
-            let inferredMime: String = {
-                if lowerName.hasSuffix(".png") { return "image/png" }
-                if lowerName.hasSuffix(".webp") { return "image/webp" }
-                return "image/jpeg"
-            }()
+            let inferredMime: String = lowerName.hasSuffix(".png") ? "image/png" : "image/jpeg"
             let attachment = LocalAttachmentItem(
                 fileName: item.fileName,
                 mimeType: inferredMime,
@@ -7055,6 +7191,70 @@ public final class MiniBiViewModel: ObservableObject {
                 ? "Đã tải lên ảnh chứng từ nhận tiền thành công."
                 : "Đã tải lên \(uploadedCount) ảnh chứng từ thành công."
         )
+    }
+
+    public func submitSalaryAdvanceEvidenceReview(decision: String, note: String? = nil) async -> Bool {
+        guard !salaryAdvanceEvidenceReviewSubmitting,
+              let detail = salaryAdvanceActiveDetail,
+              detail.request.allowedActions.canReviewEvidence else {
+            return false
+        }
+        let currentEvVer = detail.request.currentEvidence?.evidenceVersion
+            ?? detail.evidenceVersions.first?.evidenceVersion
+            ?? 0
+        guard currentEvVer >= 1 else {
+            salaryAdvanceEvidenceError = "Chưa có phiên bản ảnh chứng từ để đối chiếu."
+            return false
+        }
+        let rawKind = detail.request.currentEvidence?.evidenceKind
+            ?? detail.evidenceVersions.first?.evidenceKind
+            ?? (detail.request.paymentMethod.uppercased() == "BANK_TRANSFER" ? "BANK_TRANSFER_RECEIPT" : "CASH_HANDOVER_PHOTO")
+        let cleanDecision = decision.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let reqId = detail.request.requestId
+        let expectedVersion = detail.request.version
+        let portraitDocId = detail.request.workerPortrait?.documentId
+        let portraitVer = detail.request.workerPortrait?.version
+        let idemKey = salaryAdvanceEvidenceReviewIdempotencyKey
+
+        salaryAdvanceEvidenceError = nil
+        salaryAdvanceConflictBanner = nil
+        salaryAdvanceEvidenceReviewSubmitting = true
+
+        let res = await salaryAdvanceService.reviewEvidence(
+            requestId: reqId,
+            expectedVersion: expectedVersion,
+            evidenceVersion: currentEvVer,
+            decision: cleanDecision,
+            evidenceKind: rawKind,
+            expectedWorkerPortraitDocumentId: portraitDocId,
+            expectedWorkerPortraitVersion: portraitVer,
+            note: note,
+            idempotencyKey: idemKey
+        )
+        salaryAdvanceEvidenceReviewSubmitting = false
+
+        switch res {
+        case .success(let updated, _):
+            salaryAdvanceEvidenceReviewIdempotencyKey = UUID().uuidString.lowercased()
+            applyUpdatedSalaryAdvanceDetail(updated)
+            await loadSalaryAdvanceRequests(append: false, cursor: nil)
+            showBanner(
+                cleanDecision == "REVIEWED"
+                    ? "Đã xác nhận đối chiếu chứng từ."
+                    : "Đã gửi yêu cầu chụp lại ảnh chứng từ."
+            )
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if SalaryAdvanceContract.isConflictError(statusCode: httpStatus, errorCode: errorCode) {
+                salaryAdvanceEvidenceReviewIdempotencyKey = UUID().uuidString.lowercased()
+                salaryAdvanceConflictBanner = message
+                await loadSalaryAdvanceRequestDetail(reqId)
+                await loadSalaryAdvanceRequests(append: false, cursor: nil)
+            } else {
+                salaryAdvanceEvidenceError = message
+            }
+            return false
+        }
     }
 
     // MARK: - Salary Advance Worker History (PM Modal)
@@ -9870,6 +10070,45 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
+    private func resolveManagedRecruitmentActorPhone(from ctx: RecruitmentPostContext) -> String {
+        let trimmed = ctx.actorPhone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? RecruitmentPostContract.defaultSupportHotline : trimmed
+    }
+
+    private func resolveManagedRecruitmentProjectDisplayName(projectId: String, context: RecruitmentPostContext?) -> String {
+        let cleanId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let matched = context?.managedProjects.first(where: { $0.projectId == cleanId })?.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+           !matched.isEmpty {
+            return matched
+        }
+        return cleanId
+    }
+
+    public func selectRecruitmentPostEditorProject(_ newProjectId: String) {
+        let oldProjectName = resolveManagedRecruitmentProjectDisplayName(
+            projectId: recruitmentPostEditorProjectId,
+            context: recruitmentPostContext
+        )
+        recruitmentPostEditorProjectId = newProjectId
+        let newProjectName = resolveManagedRecruitmentProjectDisplayName(
+            projectId: newProjectId,
+            context: recruitmentPostContext
+        )
+        let currentCustomer = recruitmentPostEditorDraft.customerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch recruitmentPostEditorMode {
+        case .create:
+            if currentCustomer.isEmpty || currentCustomer.caseInsensitiveCompare(oldProjectName) == .orderedSame {
+                recruitmentPostEditorDraft.customerName = newProjectName
+            }
+        case .repost:
+            if currentCustomer.isEmpty || currentCustomer.caseInsensitiveCompare(oldProjectName) == .orderedSame {
+                recruitmentPostEditorDraft.customerName = newProjectName
+            }
+        case .edit:
+            break
+        }
+    }
+
     public func openCreateRecruitmentPostEditor() {
         guard canCreateRecruitmentPost, let ctx = recruitmentPostContext else {
             showBanner("Tài khoản chưa được cấp quyền đăng tin tuyển dụng.", isError: true)
@@ -9893,8 +10132,12 @@ public final class MiniBiViewModel: ObservableObject {
             defaultManagerName: currentUser?.fullName ?? "",
             defaultLaborTypeKey: defaultLaborKey
         )
+        recruitmentPostEditorDraft.customerName = resolveManagedRecruitmentProjectDisplayName(
+            projectId: recruitmentPostEditorProjectId,
+            context: ctx
+        )
         if ctx.hasActorPhoneField {
-            recruitmentPostEditorDraft.managerPhone = ctx.actorPhone ?? ""
+            recruitmentPostEditorDraft.managerPhone = resolveManagedRecruitmentActorPhone(from: ctx)
         }
         recruitmentPostEditorError = nil
         recruitmentPostEditorLoading = false
@@ -9990,8 +10233,15 @@ public final class MiniBiViewModel: ObservableObject {
         recruitmentPostEditorProvinceId = sourceItem.province.provinceId
         recruitmentPostEditorIndustrialParkId = sourceItem.industrialPark.industrialParkId
         recruitmentPostEditorDraft = RecruitmentPostContentDraft.fromItem(sourceItem)
+        if recruitmentPostEditorDraft.customerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let fallbackProjName = resolveManagedRecruitmentProjectDisplayName(
+                projectId: recruitmentPostEditorProjectId,
+                context: recruitmentPostContext
+            )
+            recruitmentPostEditorDraft.customerName = fallbackProjName.isEmpty ? sourceItem.project.displayName : fallbackProjName
+        }
         if let ctx = recruitmentPostContext, ctx.hasActorPhoneField {
-            recruitmentPostEditorDraft.managerPhone = ctx.actorPhone ?? ""
+            recruitmentPostEditorDraft.managerPhone = resolveManagedRecruitmentActorPhone(from: ctx)
         }
         recruitmentPostEditorError = nil
         recruitmentPostEditorSubmitting = false
@@ -10019,15 +10269,18 @@ public final class MiniBiViewModel: ObservableObject {
         switch recruitmentPostEditorMode {
         case .create, .repost:
             if let ctx = recruitmentPostContext, ctx.hasActorPhoneField {
-                let cleanActorPhone = (ctx.actorPhone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if cleanActorPhone.isEmpty {
-                    recruitmentPostEditorError = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
-                    return false
-                }
-                recruitmentPostEditorDraft.managerPhone = cleanActorPhone
+                recruitmentPostEditorDraft.managerPhone = resolveManagedRecruitmentActorPhone(from: ctx)
             }
-        case .edit:
-            break
+            if recruitmentPostEditorDraft.customerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                recruitmentPostEditorDraft.customerName = resolveManagedRecruitmentProjectDisplayName(
+                    projectId: recruitmentPostEditorProjectId,
+                    context: recruitmentPostContext
+                )
+            }
+        case .edit(_, _, let projectName, _):
+            if recruitmentPostEditorDraft.customerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                recruitmentPostEditorDraft.customerName = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         }
         if let validationError = recruitmentPostEditorDraft.validateLocal() {
             recruitmentPostEditorError = validationError
@@ -11241,6 +11494,8 @@ public final class MiniBiViewModel: ObservableObject {
         switch slot.routeKind {
         case .bulletinSheet:
             isBulletinSheetPresented = true
+        case .myAssetsSheet:
+            Task { await openMyAssetsSheet() }
         case .web(let relativePath):
             openWebPath(relativePath)
         case .native(let destination, let subTab):
@@ -11265,11 +11520,13 @@ public final class MiniBiViewModel: ObservableObject {
                     overviewDisplayMode = .deepReporting
                     navigateTo(.dashboard)
                     Task { await loadCccdReviewItems() }
+                } else if subTab == "salary_advances" {
+                    if !visibleWorkerTabs.isEmpty {
+                        navigateTo(.workers)
+                    }
+                    Task { await openSalaryAdvanceSheet() }
                 } else {
                     navigateTo(.workers)
-                    if subTab == "salary_advances" {
-                        Task { await openSalaryAdvanceSheet() }
-                    }
                 }
             case .attendance:
                 navigateTo(.attendance)
@@ -11301,6 +11558,14 @@ public final class MiniBiViewModel: ObservableObject {
         let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsed = URLComponents(string: trimmed)
         let lowerPath = (parsed?.path ?? trimmed).lowercased()
+        if lowerPath == "/assets" || lowerPath.hasPrefix("/assets/") {
+            Task { await openMyAssetsSheet() }
+            return
+        }
+        if lowerPath == "/salary-advances" || lowerPath.hasPrefix("/salary-advances/") {
+            Task { await openSalaryAdvanceSheet() }
+            return
+        }
         if lowerPath == "/crm/inbox" || lowerPath.hasPrefix("/crm/inbox/") {
             func queryValue(_ names: String...) -> String? {
                 parsed?.queryItems?.first(where: { item in
@@ -13604,6 +13869,270 @@ public final class MiniBiViewModel: ObservableObject {
         guard let target = pushNotificationManager.consumePendingDeepLink() else { return }
         guard canOperateCrmInbox else { return }
         openNativeCrmInbox(conversationId: target.conversationId, careCycleId: target.careCycleId)
+    }
+
+    // MARK: - Asset Handover APNs Routing, "Tài sản của tôi" Sheet & BoD/Admin Episode Deletion (PR #142)
+
+    public func handleIncomingAssetPushDeepLink(_ payload: AssetPushPayload) {
+        if isAuthenticated && currentUser?.isPartner == true {
+            pushNotificationManager.clearPendingAssetDeepLink()
+            return
+        }
+        guard PushNotificationContract.matchesActiveServerHost(
+            payloadServerHost: payload.serverHost,
+            activeBaseUrl: repository.httpClient.baseUrl
+        ) else {
+            pushNotificationManager.clearPendingAssetDeepLink()
+            return
+        }
+        guard isAuthenticated else {
+            // Cold-start before bootstrap finishes: keep queued until `onAuthenticatedSessionEstablished`.
+            return
+        }
+        pushNotificationManager.clearPendingAssetDeepLink()
+        Task {
+            await openMyAssetsSheet(
+                highlightHoldingId: payload.holdingId,
+                highlightAssetId: payload.assetId
+            )
+        }
+    }
+
+    public func consumePendingAssetPushDeepLinkIfNeeded() {
+        guard isAuthenticated, currentUser?.isPartner != true else { return }
+        guard let payload = pushNotificationManager.consumePendingAssetDeepLink() else { return }
+        guard PushNotificationContract.matchesActiveServerHost(
+            payloadServerHost: payload.serverHost,
+            activeBaseUrl: repository.httpClient.baseUrl
+        ) else {
+            return
+        }
+        Task {
+            await openMyAssetsSheet(
+                highlightHoldingId: payload.holdingId,
+                highlightAssetId: payload.assetId
+            )
+        }
+    }
+
+    private func handleForegroundAssetPush(_ payload: AssetPushPayload) async {
+        guard isAuthenticated, currentUser?.isPartner != true else { return }
+        guard PushNotificationContract.matchesActiveServerHost(
+            payloadServerHost: payload.serverHost,
+            activeBaseUrl: repository.httpClient.baseUrl
+        ) else {
+            return
+        }
+        if isMyAssetsSheetPresented {
+            await refreshMyAssetsAll()
+        }
+        await loadHomeSummary(fresh: true)
+    }
+
+    public func openMyAssetsSheet(
+        initialTab: String = "HOLDINGS",
+        highlightHoldingId: String? = nil,
+        highlightAssetId: String? = nil
+    ) async {
+        guard isAuthenticated, currentUser?.isPartner != true else { return }
+        myAssetsSelectedTab = initialTab.uppercased() == "NOTIFICATIONS" ? "NOTIFICATIONS" : "HOLDINGS"
+        myAssetsHighlightedHoldingId = highlightHoldingId
+        myAssetsHighlightedAssetId = highlightAssetId
+        myAssetsError = nil
+        isMyAssetsSheetPresented = true
+        await refreshMyAssetsAll()
+    }
+
+    public func refreshMyAssetsAll() async {
+        guard let token = captureSessionToken(), isAuthenticated, currentUser?.isPartner != true else { return }
+        myAssetsLoading = true
+        myAssetsNotificationsLoading = true
+        myAssetsError = nil
+
+        async let holdingsRes = assetHoldingsService.fetchPersonHoldings()
+        async let notifsRes = assetHoldingsService.fetchNotifications(limit: 30)
+        let (holdingsOutcome, notifsOutcome) = await (holdingsRes, notifsRes)
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+
+        myAssetsLoading = false
+        myAssetsNotificationsLoading = false
+
+        switch holdingsOutcome {
+        case .success(let data, _):
+            myAssetsHoldingsData = data
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return
+            }
+            if !holdingsOutcome.isCancelledRequest {
+                myAssetsError = message
+            }
+        }
+
+        switch notifsOutcome {
+        case .success(let notifData, _):
+            myAssetsNotifications = notifData.items
+            myAssetsNotificationsUnreadCount = notifData.unreadCount
+        case .failure:
+            break
+        }
+    }
+
+    public func acknowledgeAssetHolding(_ holding: AssetPersonHoldingItem) async -> Bool {
+        guard let token = captureSessionToken(),
+              isAuthenticated,
+              currentUser?.isPartner != true,
+              !myAssetsAcknowledgingHoldingIds.contains(holding.holdingId) else {
+            return false
+        }
+        myAssetsAcknowledgingHoldingIds.insert(holding.holdingId)
+        myAssetsError = nil
+        let res = await assetHoldingsService.acknowledgeHolding(
+            assetId: holding.assetId,
+            holdingId: holding.holdingId,
+            expectedVersion: holding.version
+        )
+        guard !Task.isCancelled, isSessionValid(token) else { return false }
+        myAssetsAcknowledgingHoldingIds.remove(holding.holdingId)
+
+        switch res {
+        case .success:
+            showBanner("Đã xác nhận nhận bàn giao tài sản \(holding.assetCode).")
+            await refreshMyAssetsAll()
+            await loadHomeSummary(fresh: true)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            if handlePartnerClosureForbiddenIfNeeded(httpStatus: httpStatus, errorCode: errorCode) {
+                return false
+            }
+            myAssetsError = message
+            showBanner(message, isError: true)
+            if httpStatus == 409 {
+                await refreshMyAssetsAll()
+                await loadHomeSummary(fresh: true)
+            }
+            return false
+        }
+    }
+
+    public func markAssetNotificationRead(_ notificationId: String) async {
+        guard let token = captureSessionToken(), isAuthenticated, currentUser?.isPartner != true else { return }
+        let cleanId = notificationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+        if let idx = myAssetsNotifications.firstIndex(where: { $0.notificationId == cleanId && !$0.isRead }) {
+            let cur = myAssetsNotifications[idx]
+            let nowIso = ISO8601DateFormatter().string(from: Date())
+            myAssetsNotifications[idx] = AssetNotificationItem(
+                notificationId: cur.notificationId,
+                eventType: cur.eventType,
+                title: cur.title,
+                body: cur.body,
+                assetId: cur.assetId,
+                assetCode: cur.assetCode,
+                assetDisplayName: cur.assetDisplayName,
+                holdingId: cur.holdingId,
+                deepLinkPath: cur.deepLinkPath,
+                readAt: nowIso,
+                isRead: true,
+                createdAt: cur.createdAt
+            )
+            myAssetsNotificationsUnreadCount = max(0, myAssetsNotificationsUnreadCount - 1)
+        }
+        let res = await assetHoldingsService.markNotificationRead(notificationId: cleanId)
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        if case .failure = res {
+            await refreshMyAssetsAll()
+        }
+    }
+
+    public func markAllAssetNotificationsRead() async {
+        guard let token = captureSessionToken(), isAuthenticated, currentUser?.isPartner != true else { return }
+        let res = await assetHoldingsService.markAllNotificationsRead()
+        guard !Task.isCancelled, isSessionValid(token) else { return }
+        switch res {
+        case .success:
+            let nowIso = ISO8601DateFormatter().string(from: Date())
+            myAssetsNotifications = myAssetsNotifications.map { cur in
+                AssetNotificationItem(
+                    notificationId: cur.notificationId,
+                    eventType: cur.eventType,
+                    title: cur.title,
+                    body: cur.body,
+                    assetId: cur.assetId,
+                    assetCode: cur.assetCode,
+                    assetDisplayName: cur.assetDisplayName,
+                    holdingId: cur.holdingId,
+                    deepLinkPath: cur.deepLinkPath,
+                    readAt: cur.readAt ?? nowIso,
+                    isRead: true,
+                    createdAt: cur.createdAt
+                )
+            }
+            myAssetsNotificationsUnreadCount = 0
+            showBanner("Đã đánh dấu đã đọc tất cả thông báo tài sản.")
+        case .failure(let message, _, _, _):
+            showBanner(message, isError: true)
+        }
+    }
+
+    public func refreshAssetNotifications(limit: Int = 30) async {
+        guard let token = captureSessionToken(), isAuthenticated, currentUser?.isPartner != true else {
+            myAssetsNotifications = []
+            myAssetsNotificationsUnreadCount = 0
+            myAssetsNotificationsLoading = false
+            return
+        }
+        await runDeduplicatedSessionTask(key: "asset_notifications:\(limit)") { [weak self] innerToken in
+            guard let self, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            let res = await self.assetHoldingsService.fetchNotifications(limit: limit)
+            guard !Task.isCancelled, self.isSessionValid(innerToken), self.isSessionValid(token) else { return }
+            if case .success(let notifData, _) = res {
+                self.myAssetsNotifications = notifData.items
+                self.myAssetsNotificationsUnreadCount = max(0, notifData.unreadCount)
+            }
+        }
+    }
+
+    public func adminDeleteWorkerEpisode(
+        entryId: String,
+        expectedVersion: Int,
+        reason: String
+    ) async -> (deleted: Bool, refreshedDetail: WorkerEntryDetail?, errorMessage: String?) {
+        guard let token = captureSessionToken(), isAuthenticated, currentUser?.isPartner != true else {
+            return (false, nil, "Phiên đăng nhập không hợp lệ.")
+        }
+        let openProfileWorkerId = selectedWorkerProfileDetail?.workerId ?? selectedWorkerDetail?.workerId
+        let res = await directEntryService.adminDeleteWorkerEpisode(
+            entryId: entryId,
+            expectedVersion: expectedVersion,
+            reason: reason
+        )
+        guard !Task.isCancelled, isSessionValid(token) else {
+            return (false, nil, nil)
+        }
+        switch res {
+        case .success:
+            selectedWorkerDetail = nil
+            showBanner("Đã xóa đợt làm việc thành công.")
+            await loadWorkers(resetPage: true, force: true)
+            if let wId = openProfileWorkerId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !wId.isEmpty,
+               selectedWorkerProfileDetail != nil {
+                await loadWorkerProfileDetail(workerId: wId, includeRevisions: true)
+            }
+            return (true, nil, nil)
+        case .failure(let message, let httpStatus, let errorCode, _):
+            let codeUpper = (errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if httpStatus == 409 || codeUpper == "EPISODE_VERSION_CONFLICT" {
+                var latest: WorkerEntryDetail? = nil
+                let detailRes = await directEntryService.fetchWorkerEntryDetail(entryId: entryId)
+                if case .success(let reloaded, _) = detailRes {
+                    latest = reloaded
+                }
+                return (false, latest, message)
+            }
+            return (false, nil, message)
+        }
     }
 
     private func applyOptimisticBadgeAfterReadingConversation(previousUnread: Int) {

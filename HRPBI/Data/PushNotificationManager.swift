@@ -108,6 +108,24 @@ public enum PushNotificationContract {
             URLQueryItem(name: "device_id", value: deviceId)
         ]
     }
+
+    /// Validates whether an incoming APNs payload's `server_host` matches the active `BackendHttpClient` host.
+    /// Returns `true` when `payloadServerHost` is nil/empty (forward/backward compatibility) or normalized hosts match.
+    public static func matchesActiveServerHost(
+        payloadServerHost: String?,
+        activeBaseUrl: String
+    ) -> Bool {
+        guard let rawPayloadHost = payloadServerHost?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPayloadHost.isEmpty else {
+            return true
+        }
+        let normalizedPayload = CrmInboxLocalReadStore.normalizeServerHost(rawPayloadHost)
+        let normalizedActive = CrmInboxLocalReadStore.normalizeServerHost(activeBaseUrl)
+        guard !normalizedPayload.isEmpty, !normalizedActive.isEmpty else {
+            return true
+        }
+        return normalizedPayload == normalizedActive
+    }
 }
 
 // MARK: - 2. APNs Payload DTOs (Forward-Compatible Parsing)
@@ -294,6 +312,104 @@ public struct CrmPushDeepLinkTarget: Equatable, Hashable, Sendable {
     }
 }
 
+public enum AssetPushEventType: String, Equatable, Hashable, Sendable {
+    case assetHandoverPending = "asset_handover_pending"
+    case assetHandoverAcknowledged = "asset_handover_acknowledged"
+    case assetDeepLink = "asset_deep_link"
+
+    public static func fromRaw(_ raw: String?) -> AssetPushEventType? {
+        guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !clean.isEmpty else {
+            return nil
+        }
+        switch clean {
+        case "asset_handover_pending":
+            return .assetHandoverPending
+        case "asset_handover_acknowledged":
+            return .assetHandoverAcknowledged
+        default:
+            return nil
+        }
+    }
+}
+
+public struct AssetPushPayload: Equatable, Hashable, Sendable {
+    public let eventType: AssetPushEventType
+    public let assetId: String?
+    public let assetCode: String?
+    public let holdingId: String?
+    public let deepLinkPath: String?
+    public let serverHost: String?
+    public let alertTitle: String?
+    public let alertBody: String?
+
+    public init(
+        eventType: AssetPushEventType,
+        assetId: String? = nil,
+        assetCode: String? = nil,
+        holdingId: String? = nil,
+        deepLinkPath: String? = nil,
+        serverHost: String? = nil,
+        alertTitle: String? = nil,
+        alertBody: String? = nil
+    ) {
+        self.eventType = eventType
+        self.assetId = assetId
+        self.assetCode = assetCode
+        self.holdingId = holdingId
+        self.deepLinkPath = deepLinkPath
+        self.serverHost = serverHost
+        self.alertTitle = alertTitle
+        self.alertBody = alertBody
+    }
+
+    /// Parses APNs `userInfo` for `asset_handover_pending` / `asset_handover_acknowledged` or `/assets` deep-links.
+    public static func parse(userInfo: [AnyHashable: Any]) -> AssetPushPayload? {
+        if userInfo["reminder_id"] != nil || userInfo["bulletin_id"] != nil {
+            return nil
+        }
+        let rawEventType = trimmed(userInfo["event_type"])
+        let deepLinkPath = trimmed(userInfo["deep_link_path"])
+
+        let resolvedEventType: AssetPushEventType
+        if let explicit = AssetPushEventType.fromRaw(rawEventType) {
+            resolvedEventType = explicit
+        } else if let dlLower = deepLinkPath?.lowercased(),
+                  (dlLower == "/assets" || dlLower.hasPrefix("/assets?") || dlLower.hasPrefix("/assets/")) {
+            resolvedEventType = .assetDeepLink
+        } else {
+            return nil
+        }
+
+        let aps = userInfo["aps"] as? [AnyHashable: Any]
+        var alertTitle: String?
+        var alertBody: String?
+        if let alertDict = aps?["alert"] as? [AnyHashable: Any] {
+            alertTitle = trimmed(alertDict["title"])
+            alertBody = trimmed(alertDict["body"])
+        } else if let alertStr = trimmed(aps?["alert"]) {
+            alertBody = alertStr
+        }
+
+        return AssetPushPayload(
+            eventType: resolvedEventType,
+            assetId: trimmed(userInfo["asset_id"]),
+            assetCode: trimmed(userInfo["asset_code"]),
+            holdingId: trimmed(userInfo["holding_id"]),
+            deepLinkPath: deepLinkPath,
+            serverHost: trimmed(userInfo["server_host"]),
+            alertTitle: alertTitle,
+            alertBody: alertBody
+        )
+    }
+
+    private static func trimmed(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let clean = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? nil : clean
+    }
+}
+
 public struct PushDeviceSessionContext: Equatable, Sendable {
     public let host: String
     public let appUserId: String
@@ -315,13 +431,13 @@ public struct PushDeviceSessionContext: Equatable, Sendable {
         self.crmAccessLoaded = crmAccessLoaded
     }
 
-    /// Eligible strictly for authenticated HRP staff once CRM access has resolved and neither Partner nor `CRM_BOD_VIEWER`.
+    /// Eligible for all authenticated internal HRP users (including BoD `isPureBodViewer` for Asset Handover pushes)
+    /// once CRM access has resolved; strictly blocks external Partner sessions.
     public var isEligibleForPushRegistration: Bool {
         !host.isEmpty
             && !appUserId.isEmpty
             && !isPartner
             && crmAccessLoaded
-            && !isBodViewer
     }
 }
 
@@ -390,6 +506,9 @@ public final class SystemPushNotificationBridge: PushSystemBridge, @unchecked Se
         let delivered = await center.deliveredNotifications()
         let matchedIds = delivered.compactMap { notif -> String? in
             let content = notif.request.content
+            if AssetPushPayload.parse(userInfo: content.userInfo) != nil {
+                return nil
+            }
             let threadId = content.threadIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let infoConv = (content.userInfo["conversation_id"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -473,12 +592,15 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
     private var isAppActiveInternal: Bool = true
     private var activeForegroundConversationIdInternal: String?
     private var pendingDeepLinkInternal: CrmPushDeepLinkTarget?
+    private var pendingAssetDeepLinkInternal: AssetPushPayload?
 
     private var onOpenCrmConversationInternal: ((CrmPushDeepLinkTarget) -> Void)?
     private var onForegroundActiveConversationPushInternal: ((CrmPushPayload) -> Void)?
     private var onForegroundBackgroundConversationPushInternal: ((CrmPushPayload) -> Void)?
     private var onSilentSyncReceivedInternal: ((CrmPushPayload) -> Void)?
     private var onQuickReplySucceededInternal: ((String, CrmInboxSendMessageResult, CrmPushPayload?) async -> Bool)?
+    private var onOpenAssetHandoverInternal: ((AssetPushPayload) -> Void)?
+    private var onForegroundAssetPushInternal: ((AssetPushPayload) -> Void)?
 
     /// Invoked on `@MainActor` when user taps a CRM notification banner or `CRM_OPEN_ACTION`.
     public var onOpenCrmConversation: ((CrmPushDeepLinkTarget) -> Void)? {
@@ -505,6 +627,16 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
     public var onQuickReplySucceeded: ((String, CrmInboxSendMessageResult, CrmPushPayload?) async -> Bool)? {
         get { lock.lock(); defer { lock.unlock() }; return onQuickReplySucceededInternal }
         set { lock.lock(); onQuickReplySucceededInternal = newValue; lock.unlock() }
+    }
+    /// Invoked on `@MainActor` when user taps an Asset handover push notification.
+    public var onOpenAssetHandover: ((AssetPushPayload) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return onOpenAssetHandoverInternal }
+        set { lock.lock(); onOpenAssetHandoverInternal = newValue; lock.unlock() }
+    }
+    /// Invoked on `@MainActor` when an Asset handover push notification arrives in foreground.
+    public var onForegroundAssetPush: ((AssetPushPayload) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return onForegroundAssetPushInternal }
+        set { lock.lock(); onForegroundAssetPushInternal = newValue; lock.unlock() }
     }
 
     public init(
@@ -618,6 +750,12 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         return pendingDeepLinkInternal
     }
 
+    public var pendingAssetDeepLink: AssetPushPayload? {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingAssetDeepLinkInternal
+    }
+
     public var activeForegroundConversationId: String? {
         lock.lock()
         defer { lock.unlock() }
@@ -720,12 +858,11 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         }
     }
 
-    /// Strictly permits `DELETE /api/push/devices` ONLY when the active session belongs to a non-Partner,
-    /// non-`CRM_BOD_VIEWER` HRP user whose `(host, appUserId)` matches the registered key prefix.
+    /// Strictly permits `DELETE /api/push/devices` ONLY when the active session belongs to a non-Partner
+    /// internal HRP user whose `(host, appUserId)` matches the registered key prefix.
     private func canCallDeleteApiLocked(force: Bool) -> Bool {
         guard let context = sessionContextInternal,
               !context.isPartner,
-              !context.isBodViewer,
               !context.host.isEmpty,
               !context.appUserId.isEmpty else {
             return false
@@ -749,6 +886,7 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         lastRegisteredKeyInternal = nil
         inFlightRegistrationKeyInternal = nil
         pendingDeepLinkInternal = nil
+        pendingAssetDeepLinkInternal = nil
         activeForegroundConversationIdInternal = nil
         lock.unlock()
 
@@ -766,6 +904,7 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         lastRegisteredKeyInternal = nil
         inFlightRegistrationKeyInternal = nil
         pendingDeepLinkInternal = nil
+        pendingAssetDeepLinkInternal = nil
         activeForegroundConversationIdInternal = nil
         lock.unlock()
 
@@ -787,6 +926,7 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         lastRegisteredKeyInternal = nil
         inFlightRegistrationKeyInternal = nil
         pendingDeepLinkInternal = nil
+        pendingAssetDeepLinkInternal = nil
         activeForegroundConversationIdInternal = nil
         lock.unlock()
 
@@ -822,6 +962,7 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         lastRegisteredKeyInternal = nil
         inFlightRegistrationKeyInternal = nil
         pendingDeepLinkInternal = nil
+        pendingAssetDeepLinkInternal = nil
         activeForegroundConversationIdInternal = nil
         if clearBadge {
             lastSyncedBadgeCountInternal = 0
@@ -929,10 +1070,54 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
         lock.unlock()
     }
 
+    public func enqueueOrDispatchAssetDeepLink(_ payload: AssetPushPayload) {
+        lock.lock()
+        pendingAssetDeepLinkInternal = payload
+        let handler = onOpenAssetHandoverInternal
+        lock.unlock()
+
+        if let handler {
+            DispatchQueue.main.async {
+                handler(payload)
+            }
+        }
+    }
+
+    public func consumePendingAssetDeepLink() -> AssetPushPayload? {
+        lock.lock()
+        defer { lock.unlock() }
+        let target = pendingAssetDeepLinkInternal
+        pendingAssetDeepLinkInternal = nil
+        return target
+    }
+
+    public func clearPendingAssetDeepLink() {
+        lock.lock()
+        pendingAssetDeepLinkInternal = nil
+        lock.unlock()
+    }
+
     // MARK: - Core Testable Notification Handlers
 
     public func resolveWillPresentOptions(userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
         guard let payload = CrmPushPayload.parse(userInfo: userInfo) else {
+            if let assetPayload = AssetPushPayload.parse(userInfo: userInfo) {
+                guard PushNotificationContract.matchesActiveServerHost(
+                    payloadServerHost: assetPayload.serverHost,
+                    activeBaseUrl: httpClient.baseUrl
+                ) else {
+                    return []
+                }
+                lock.lock()
+                let isPartner = sessionContextInternal?.isPartner == true
+                let assetFgCallback = onForegroundAssetPushInternal
+                lock.unlock()
+                guard !isPartner else { return [] }
+                DispatchQueue.main.async {
+                    assetFgCallback?(assetPayload)
+                }
+                return [.banner, .list, .sound, .badge]
+            }
             return reminderDelegate.handleWillPresent(userInfo: userInfo)
         }
 
@@ -989,6 +1174,23 @@ public final class PushNotificationManager: NSObject, UNUserNotificationCenterDe
 
         guard let payload else {
             if !isCrmAction {
+                if let assetPayload = AssetPushPayload.parse(userInfo: userInfo) {
+                    guard actionIdentifier == UNNotificationDefaultActionIdentifier else {
+                        return false
+                    }
+                    guard PushNotificationContract.matchesActiveServerHost(
+                        payloadServerHost: assetPayload.serverHost,
+                        activeBaseUrl: httpClient.baseUrl
+                    ) else {
+                        return false
+                    }
+                    lock.lock()
+                    let isPartner = sessionContextInternal?.isPartner == true
+                    lock.unlock()
+                    guard !isPartner else { return false }
+                    enqueueOrDispatchAssetDeepLink(assetPayload)
+                    return true
+                }
                 reminderDelegate.handleDidReceive(userInfo: userInfo)
                 return true
             }

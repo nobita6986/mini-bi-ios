@@ -879,6 +879,7 @@ public enum RecruitmentPostContract {
     public static let ageMax = 70
     public static let maxExpectedHeadcount = 1_000_000
     public static let unprovidedLabel = "Chưa cung cấp"
+    public static let defaultSupportHotline = "0366 060 116"
 
     private static let uuidRegex = try! NSRegularExpression(
         pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"

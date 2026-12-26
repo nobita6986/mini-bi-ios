@@ -141,6 +141,7 @@ public struct MainContainerView: View {
                                     Task {
                                         await viewModel.refreshTransferNotifications()
                                         await viewModel.refreshCrmNotifications()
+                                        await viewModel.refreshAssetNotifications()
                                         await viewModel.refreshNotifications()
                                     }
                                 }
@@ -364,6 +365,26 @@ public struct MainContainerView: View {
             CrmHandoffsQuickSheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.medium, .large])
         }
+        .sheet(isPresented: hrpOnlySheetBinding($viewModel.isMyAssetsSheetPresented)) {
+            MyAssetsSheet(viewModel: viewModel)
+                .hrpSheetPresentation(detents: [.medium, .large])
+        }
+        .sheet(isPresented: Binding(
+            get: {
+                viewModel.isAuthenticated
+                    && viewModel.currentUser?.isPartner != true
+                    && viewModel.currentDestination != .workers
+                    && viewModel.salaryAdvanceSheetOpen
+            },
+            set: { presented in
+                if !presented {
+                    viewModel.closeSalaryAdvanceSheet()
+                }
+            }
+        )) {
+            SalaryAdvanceWorkspaceView(viewModel: viewModel)
+                .hrpSheetPresentation(detents: [.large])
+        }
         .sheet(isPresented: safariBinding) {
             if let url = viewModel.activeSafariWebUrl {
                 HrpSafariSheet(url: url)
@@ -496,6 +517,77 @@ private struct MoreDestinationsSheet: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("more_destination_\(dest.rawValue)")
                 }
+
+                Section {
+                    if viewModel.canShowSalaryAdvanceEntryButton {
+                        Button {
+                            HapticsManager.selection()
+                            dismiss()
+                            Task { await viewModel.openSalaryAdvanceSheet() }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "banknote.fill")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(theme.primary)
+                                    .frame(width: 28, height: 28)
+                                Text("Ứng lương NLĐ")
+                                    .font(.body.weight(.medium))
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                Spacer()
+                                if viewModel.salaryAdvancePmBadgeCount > 0 {
+                                    Text("\(viewModel.salaryAdvancePmBadgeCount)")
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Color(hex: 0xEA580C))
+                                        .foregroundColor(.white)
+                                        .clipShape(Capsule())
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("more_destination_salary_advances")
+                    }
+
+                    let unackCount = viewModel.homeSummary?.myAssetsSummary?.unacknowledgedCount ?? 0
+                    Button {
+                        HapticsManager.selection()
+                        dismiss()
+                        Task { await viewModel.openMyAssetsSheet() }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "laptopcomputer.and.iphone")
+                                .font(.body.weight(.semibold))
+                                .foregroundColor(unackCount > 0 ? SemanticColors.warningText : theme.primary)
+                                .frame(width: 28, height: 28)
+                            Text("Tài sản của tôi")
+                                .font(.body.weight(.medium))
+                                .foregroundColor(SemanticColors.textPrimary)
+                            Spacer()
+                            if unackCount > 0 {
+                                Text("\(unackCount) chờ ký nhận")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(SemanticColors.warningBg)
+                                    .foregroundColor(SemanticColors.warningText)
+                                    .clipShape(Capsule())
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textMuted)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("more_destination_my_assets")
+                }
             }
             .navigationTitle("Tính năng khác")
             .navigationBarTitleDisplayMode(.inline)
@@ -578,6 +670,104 @@ private struct AccountMenuSheet: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(SemanticColors.textPrimary)
                                 Text("Xem thông tin nhân sự, phòng ban và chỉ số cá nhân")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textMuted)
+                        }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                .fill(Color.white)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    // Quick Action: Salary Advances ("Ứng lương NLĐ" — reachable even in <=5-tab layouts without "Thêm")
+                    if viewModel.canShowSalaryAdvanceEntryButton {
+                        Button {
+                            HapticsManager.selection()
+                            dismiss()
+                            Task { await viewModel.openSalaryAdvanceSheet() }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "banknote.fill")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(theme.primary)
+                                    .frame(width: 26)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text("Ứng lương NLĐ")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                        if viewModel.salaryAdvancePmBadgeCount > 0 {
+                                            Text("\(viewModel.salaryAdvancePmBadgeCount)")
+                                                .font(.caption2.weight(.bold).monospacedDigit())
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(Color(hex: 0xEA580C))
+                                                .foregroundColor(.white)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                    Text("Xem yêu cầu ứng lương, duyệt/chi tiền và đối chiếu chứng từ")
+                                        .font(.caption)
+                                        .foregroundColor(SemanticColors.textMuted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(14)
+                            .background(
+                                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                    .fill(Color.white)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: HrpDesignTokens.radiusCard, style: .continuous)
+                                    .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("account_menu_salary_advances")
+                    }
+
+                    // Quick Action: My Assets ("Tài sản của tôi")
+                    let myAssetsUnack = viewModel.homeSummary?.myAssetsSummary?.unacknowledgedCount ?? 0
+                    Button {
+                        HapticsManager.selection()
+                        dismiss()
+                        Task { await viewModel.openMyAssetsSheet() }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "laptopcomputer.and.iphone")
+                                .font(.body.weight(.semibold))
+                                .foregroundColor(myAssetsUnack > 0 ? SemanticColors.warningText : theme.primary)
+                                .frame(width: 26)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("Tài sản của tôi")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(SemanticColors.textPrimary)
+                                    if myAssetsUnack > 0 {
+                                        Text("\(myAssetsUnack) chờ ký nhận")
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(SemanticColors.warningBg)
+                                            .foregroundColor(SemanticColors.warningText)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Text("Xem thiết bị bàn giao, xác nhận ký nhận và thông báo")
                                     .font(.caption)
                                     .foregroundColor(SemanticColors.textMuted)
                             }
@@ -983,6 +1173,7 @@ struct NotificationDrawerSheet: View {
                 if viewModel.isLoadingTransferNotifications
                     && viewModel.transferNotifications.isEmpty
                     && viewModel.crmNotifications.isEmpty
+                    && viewModel.myAssetsNotifications.isEmpty
                     && viewModel.notifications.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
@@ -993,11 +1184,75 @@ struct NotificationDrawerSheet: View {
                     .padding(.vertical, 8)
                 } else if viewModel.transferNotifications.isEmpty
                             && viewModel.crmNotifications.isEmpty
+                            && viewModel.myAssetsNotifications.isEmpty
                             && viewModel.notifications.isEmpty {
                     Text("Chưa có thông báo mới.")
                         .font(.subheadline)
                         .foregroundColor(SemanticColors.textSecondary)
                 } else {
+                    if !viewModel.myAssetsNotifications.isEmpty {
+                        Section("Bàn giao tài sản (\(viewModel.myAssetsNotificationsUnreadCount) chưa đọc)") {
+                            ForEach(viewModel.myAssetsNotifications) { item in
+                                Button {
+                                    HapticsManager.selection()
+                                    viewModel.isNotificationSheetPresented = false
+                                    Task {
+                                        if !item.isRead {
+                                            await viewModel.markAssetNotificationRead(item.notificationId)
+                                        }
+                                        await viewModel.openMyAssetsSheet(
+                                            highlightHoldingId: item.holdingId,
+                                            highlightAssetId: item.assetId
+                                        )
+                                    }
+                                } label: {
+                                    HStack(alignment: .top, spacing: 10) {
+                                        Circle()
+                                            .fill(item.isRead ? Color.clear : theme.primary)
+                                            .frame(width: 8, height: 8)
+                                            .padding(.top, 6)
+
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Text(item.title)
+                                                    .font(.subheadline.weight(item.isRead ? .medium : .bold))
+                                                    .foregroundColor(SemanticColors.textPrimary)
+                                                    .lineLimit(1)
+                                                if let code = item.assetCode, !code.isEmpty {
+                                                    Text(code)
+                                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(SemanticColors.chipSelectedBg)
+                                                        .foregroundColor(SemanticColors.chipSelectedText)
+                                                        .clipShape(Capsule())
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            if !item.body.isEmpty {
+                                                Text(item.body)
+                                                    .font(.caption)
+                                                    .foregroundColor(SemanticColors.textSecondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            Text(HrpDateFormatting.isoToDisplayDateTime(item.createdAt))
+                                                .font(.caption2)
+                                                .foregroundColor(SemanticColors.textMuted)
+                                        }
+
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(SemanticColors.textMuted)
+                                            .padding(.top, 6)
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("asset_notification_row_\(item.notificationId)")
+                            }
+                        }
+                    }
                     if !viewModel.transferNotifications.isEmpty {
                         Section("Điều chuyển & Mượn tạm (\(viewModel.unreadTransferNotificationCount) chưa đọc)") {
                             ForEach(viewModel.transferNotifications) { item in
@@ -1176,6 +1431,7 @@ struct NotificationDrawerSheet: View {
                 await viewModel.performRefreshable {
                     await viewModel.refreshTransferNotifications()
                     await viewModel.refreshCrmNotifications()
+                    await viewModel.refreshAssetNotifications()
                     await viewModel.refreshNotifications()
                 }
             }
@@ -1191,6 +1447,7 @@ struct NotificationDrawerSheet: View {
                             Task {
                                 await viewModel.markAllTransferNotificationsRead()
                                 await viewModel.markAllCrmNotificationsRead()
+                                await viewModel.markAllAssetNotificationsRead()
                                 await viewModel.markAllNotificationsRead()
                             }
                         }
@@ -1201,6 +1458,7 @@ struct NotificationDrawerSheet: View {
             .task {
                 await viewModel.refreshTransferNotifications()
                 await viewModel.refreshCrmNotifications()
+                await viewModel.refreshAssetNotifications()
             }
         }
     }

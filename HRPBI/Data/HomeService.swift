@@ -2108,6 +2108,48 @@ public struct HomeCardBod0Pii: Equatable, Sendable {
 
 // MARK: Top-Level `HomeSummaryPayload`
 
+public struct HomeMyAssetsSummary: Equatable, Sendable, Codable {
+    public let activeCount: Int
+    public let unacknowledgedCount: Int
+    public let totalEstimatedValueVnd: Double
+
+    public var hasVisibleAssetsOrPending: Bool {
+        activeCount > 0 || unacknowledgedCount > 0
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case activeCount = "active_count"
+        case unacknowledgedCount = "unacknowledged_count"
+        case totalEstimatedValueVnd = "total_estimated_value_vnd"
+    }
+
+    public init(
+        activeCount: Int = 0,
+        unacknowledgedCount: Int = 0,
+        totalEstimatedValueVnd: Double = 0
+    ) {
+        self.activeCount = max(0, activeCount)
+        self.unacknowledgedCount = max(0, unacknowledgedCount)
+        self.totalEstimatedValueVnd = max(0, totalEstimatedValueVnd)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let active = (try? c.decodeIfPresent(Int.self, forKey: .activeCount)) ?? 0
+        let unack = (try? c.decodeIfPresent(Int.self, forKey: .unacknowledgedCount)) ?? 0
+        let val: Double = {
+            if let d = try? c.decodeIfPresent(Double.self, forKey: .totalEstimatedValueVnd) { return d }
+            if let i = try? c.decodeIfPresent(Int64.self, forKey: .totalEstimatedValueVnd) { return Double(i) }
+            if let s = try? c.decodeIfPresent(String.self, forKey: .totalEstimatedValueVnd),
+               let parsed = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return parsed
+            }
+            return 0
+        }()
+        self.init(activeCount: active, unacknowledgedCount: unack, totalEstimatedValueVnd: val)
+    }
+}
+
 public struct HomeSummaryPayload: Equatable, Sendable {
     public let generatedAt: String
     public let todayVn: String
@@ -2116,6 +2158,7 @@ public struct HomeSummaryPayload: Equatable, Sendable {
     public let cardsStatus: [HomeCardId: HomeCardStatus]
     public let rawPriorityHighCount: Int?
     public let profileBanner: HomeProfileBanner?
+    public let myAssetsSummary: HomeMyAssetsSummary?
     public let cardCrmOperate: HomeCardCrmOperate?
     public let cardCrmManage: HomeCardCrmManage?
     public let cardRecruitOps: HomeCardRecruitOps?
@@ -2193,6 +2236,7 @@ public struct HomeSummaryPayload: Equatable, Sendable {
         cardsStatus: [HomeCardId: HomeCardStatus] = [:],
         rawPriorityHighCount: Int? = nil,
         profileBanner: HomeProfileBanner? = nil,
+        myAssetsSummary: HomeMyAssetsSummary? = nil,
         cardCrmOperate: HomeCardCrmOperate? = nil,
         cardCrmManage: HomeCardCrmManage? = nil,
         cardRecruitOps: HomeCardRecruitOps? = nil,
@@ -2209,6 +2253,7 @@ public struct HomeSummaryPayload: Equatable, Sendable {
         self.cardsStatus = cardsStatus
         self.rawPriorityHighCount = rawPriorityHighCount
         self.profileBanner = profileBanner
+        self.myAssetsSummary = myAssetsSummary
         self.cardCrmOperate = cardCrmOperate
         self.cardCrmManage = cardCrmManage
         self.cardRecruitOps = cardRecruitOps
@@ -2243,6 +2288,7 @@ public struct HomeSummaryPayload: Equatable, Sendable {
             cardsStatus: cardsStatus,
             rawPriorityHighCount: rawPriorityHighCount,
             profileBanner: updatedBanner,
+            myAssetsSummary: myAssetsSummary,
             cardCrmOperate: cardCrmOperate,
             cardCrmManage: cardCrmManage,
             cardRecruitOps: cardRecruitOps,
@@ -3481,7 +3527,7 @@ public final class HomeService: @unchecked Sendable {
         let cardsStatusRaw = dataObj["cards_status"] as? [String: Any]
         let hasAnyCardObject = HomeCardId.allCases.contains { cardId in
             dataObj[cardId.rawValue] is [String: Any]
-        }
+        } || (dataObj["my_assets_summary"] is [String: Any])
         guard (cardsStatusRaw?.isEmpty == false) || !todayVn.isEmpty || hasAnyCardObject else {
             return .failure(
                 message: "Dữ liệu tổng hợp không gian làm việc từ máy chủ chưa đầy đủ.",
@@ -3510,6 +3556,15 @@ public final class HomeService: @unchecked Sendable {
         }
 
         let profileBanner = (dataObj["profile_banner"] as? [String: Any]).map(parseProfileBanner)
+        let rawMyAssetsObj = (dataObj["my_assets_summary"] as? [String: Any])
+            ?? ((dataObj["card_attendance_self"] as? [String: Any])?["my_assets_summary"] as? [String: Any])
+        let myAssetsSummary: HomeMyAssetsSummary? = rawMyAssetsObj.map { obj in
+            HomeMyAssetsSummary(
+                activeCount: obj.optInt("active_count"),
+                unacknowledgedCount: obj.optInt("unacknowledged_count"),
+                totalEstimatedValueVnd: obj.optDouble("total_estimated_value_vnd")
+            )
+        }
         let cardCrmOperate = (dataObj["card_crm_operate"] as? [String: Any]).map(parseCardCrmOperate)
         let cardCrmManage = (dataObj["card_crm_manage"] as? [String: Any]).map(parseCardCrmManage)
         let cardRecruitOps = (dataObj["card_recruit_ops"] as? [String: Any]).map(parseCardRecruitOps)
@@ -3527,6 +3582,7 @@ public final class HomeService: @unchecked Sendable {
             cardsStatus: cardsStatus,
             rawPriorityHighCount: dataObj.optNullableInt("priority_high_count"),
             profileBanner: profileBanner,
+            myAssetsSummary: myAssetsSummary,
             cardCrmOperate: cardCrmOperate,
             cardCrmManage: cardCrmManage,
             cardRecruitOps: cardRecruitOps,
@@ -4739,6 +4795,7 @@ public enum HomeQuickLaunchSlotSource: String, Codable, Equatable, Hashable, Sen
 public enum HomeQuickLaunchRouteKind: Equatable, Hashable, Sendable {
     case native(MiniBiNavDestination, subTab: String? = nil)
     case bulletinSheet
+    case myAssetsSheet
     case web(relativePath: String)
 }
 
@@ -5081,6 +5138,15 @@ public final class HomeQuickLaunchStore: @unchecked Sendable {
             defaultOrder: 23,
             sfSymbolName: "gearshape.fill",
             routeKind: .web(relativePath: "/admin/settings/appearance")
+        ),
+        HomeQuickLaunchCatalogItem(
+            entryId: "my-assets",
+            cardId: .cardAttendanceSelf,
+            shortLabel: "Tài sản của tôi",
+            path: "/assets?tab=my-holdings",
+            defaultOrder: 24,
+            sfSymbolName: "desktopcomputer",
+            routeKind: .myAssetsSheet
         )
     ]
 
@@ -5100,10 +5166,10 @@ public final class HomeQuickLaunchStore: @unchecked Sendable {
             "worker-attendance-report"
         ],
         .cardManagerPeople: ["leave-approvals", "attendance-report", "work-report-reviews"],
-        .cardAttendanceSelf: ["work-reports", "leave", "attendance-explanations", "bulletins"],
+        .cardAttendanceSelf: ["work-reports", "leave", "attendance-explanations", "bulletins", "my-assets"],
         .cardPartnerFinance: ["finance", "finance-reports", "salary-advances"],
         .cardAdmin: ["admin-users", "admin-permission-groups", "admin-settings-appearance"],
-        .cardBod0Pii: ["dashboard", "crm-management", "work-report-analytics"],
+        .cardBod0Pii: ["dashboard", "crm-management", "work-report-analytics", "salary-advances"],
         .profileBanner: ["work-reports", "leave", "attendance-explanations", "bulletins"]
     ]
 
@@ -5194,7 +5260,7 @@ public final class HomeQuickLaunchStore: @unchecked Sendable {
             return caps.hasWorkReportObligations
         case "leave", "attendance-explanations":
             return caps.canAccessLeave
-        case "bulletins":
+        case "bulletins", "my-assets":
             return true
         case "admin-users", "admin-permission-groups", "admin-settings-appearance":
             return caps.canViewAdmin || caps.isFullAdmin

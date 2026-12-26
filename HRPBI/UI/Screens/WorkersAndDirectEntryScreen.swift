@@ -1298,8 +1298,33 @@ struct NewWorkerDraftRowCard: View {
                 DisclosureGroup(isExpanded: $isExpandedExtraDetails) {
                     VStack(spacing: 10) {
                         HStack(spacing: 10) {
-                            draftTextField(label: "STK (Số tài khoản)", placeholder: "Nhập STK", value: draft.soTaiKhoan) { val in
-                                viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.soTaiKhoan = val }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Số tài khoản (chữ không dấu / số)")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textSecondary)
+                                TextField(
+                                    "Nhập STK (chữ không dấu / số)",
+                                    text: Binding(
+                                        get: { draft.soTaiKhoan },
+                                        set: { val in
+                                            let sanitized = DirectEntryContract.sanitizePaymentAccountInput(val)
+                                            viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.soTaiKhoan = sanitized }
+                                        }
+                                    )
+                                )
+                                .keyboardType(.asciiCapable)
+                                .autocorrectionDisabled(true)
+                                .textInputAutocapitalization(.characters)
+                                .submitLabel(.done)
+                                .font(.caption.monospaced())
+                                .foregroundColor(SemanticColors.textPrimary)
+                                .padding(9)
+                                .background(Color(hex: 0xF8FAFC))
+                                .cornerRadius(8)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                                )
                             }
                             draftTextField(label: "Tên chủ tài khoản", placeholder: "NGUYEN VAN A", value: draft.bankAccountHolder) { val in
                                 viewModel.updateNewWorkerDraftRow(rowId: draft.rowId) { $0.bankAccountHolder = val }
@@ -2361,61 +2386,350 @@ struct DirectEntryBatchHistorySheet: View {
     }
 }
 
+// MARK: - Operational Image Lightbox (`1x–4x` Zoom, Pan & `90°` Rotation — PR #145)
+
+public struct HrpImageLightboxTransform: Equatable, Sendable {
+    public static let minZoom: CGFloat = 1.0
+    public static let maxZoom: CGFloat = 4.0
+    public static let stepZoom: CGFloat = 0.5
+
+    public private(set) var zoomScale: CGFloat
+    public private(set) var rotationDegrees: Int
+    public private(set) var panOffset: CGSize
+
+    public init(
+        zoomScale: CGFloat = 1.0,
+        rotationDegrees: Int = 0,
+        panOffset: CGSize = .zero
+    ) {
+        let clamped = Self.clampZoom(zoomScale)
+        self.zoomScale = clamped
+        let normalizedRot = ((rotationDegrees % 360) + 360) % 360
+        self.rotationDegrees = normalizedRot
+        self.panOffset = clamped > 1.001 ? panOffset : .zero
+    }
+
+    public var isDefault: Bool {
+        abs(zoomScale - 1.0) < 0.001 && rotationDegrees == 0 && panOffset == .zero
+    }
+
+    public static func clampZoom(_ raw: CGFloat) -> CGFloat {
+        guard raw.isFinite else { return minZoom }
+        return min(maxZoom, max(minZoom, raw))
+    }
+
+    public mutating func setZoom(_ raw: CGFloat) {
+        zoomScale = Self.clampZoom(raw)
+        if zoomScale <= 1.001 {
+            panOffset = .zero
+        }
+    }
+
+    public mutating func zoomIn() {
+        setZoom(zoomScale + Self.stepZoom)
+    }
+
+    public mutating func zoomOut() {
+        setZoom(zoomScale - Self.stepZoom)
+    }
+
+    public mutating func toggleDoubleTapZoom() {
+        if zoomScale > 1.05 {
+            setZoom(1.0)
+        } else {
+            setZoom(2.0)
+        }
+    }
+
+    public mutating func rotate90() {
+        rotationDegrees = ((rotationDegrees + 90) % 360 + 360) % 360
+    }
+
+    public mutating func setPanOffset(_ offset: CGSize) {
+        panOffset = zoomScale > 1.001 ? offset : .zero
+    }
+
+    public mutating func reset() {
+        zoomScale = 1.0
+        rotationDegrees = 0
+        panOffset = .zero
+    }
+}
+
+public struct HrpOperationalImageLightboxView: View {
+    public let image: UIImage
+    public let title: String
+    public let onClose: () -> Void
+
+    @State private var transform = HrpImageLightboxTransform()
+    @State private var activePinchMultiplier: CGFloat = 1.0
+    @State private var activeDragDelta: CGSize = .zero
+
+    public init(
+        image: UIImage,
+        title: String = "Xem ảnh đính kèm",
+        onClose: @escaping () -> Void
+    ) {
+        self.image = image
+        self.title = title
+        self.onClose = onClose
+    }
+
+    private var effectiveZoom: CGFloat {
+        HrpImageLightboxTransform.clampZoom(transform.zoomScale * activePinchMultiplier)
+    }
+
+    private var effectiveOffset: CGSize {
+        guard effectiveZoom > 1.001 else { return .zero }
+        return CGSize(
+            width: transform.panOffset.width + activeDragDelta.width,
+            height: transform.panOffset.height + activeDragDelta.height
+        )
+    }
+
+    public var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            GeometryReader { geo in
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .rotationEffect(.degrees(Double(transform.rotationDegrees)))
+                    .scaleEffect(effectiveZoom)
+                    .offset(effectiveOffset)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        HapticsManager.selection()
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            transform.toggleDoubleTapZoom()
+                        }
+                    }
+                    .gesture(
+                        SimultaneousGesture(
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    activePinchMultiplier = value
+                                }
+                                .onEnded { value in
+                                    transform.setZoom(transform.zoomScale * value)
+                                    activePinchMultiplier = 1.0
+                                },
+                            DragGesture()
+                                .onChanged { value in
+                                    if transform.zoomScale > 1.001 {
+                                        activeDragDelta = value.translation
+                                    }
+                                }
+                                .onEnded { value in
+                                    if transform.zoomScale > 1.001 {
+                                        transform.setPanOffset(
+                                            CGSize(
+                                                width: transform.panOffset.width + value.translation.width,
+                                                height: transform.panOffset.height + value.translation.height
+                                            )
+                                        )
+                                    }
+                                    activeDragDelta = .zero
+                                }
+                        )
+                    )
+            }
+
+            VStack {
+                HStack(spacing: 12) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        HapticsManager.selection()
+                        onClose()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.bold))
+                            Text("Đóng")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("operational_lightbox_close_button")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .background(Color.black.opacity(0.65))
+
+                Spacer()
+
+                HStack(spacing: 10) {
+                    Button {
+                        HapticsManager.selection()
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            transform.zoomOut()
+                        }
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                            .font(.subheadline.weight(.bold))
+                            .frame(width: 36, height: 36)
+                            .background(Color.white.opacity(transform.zoomScale > 1.001 ? 0.2 : 0.08))
+                            .foregroundColor(.white.opacity(transform.zoomScale > 1.001 ? 1 : 0.4))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(transform.zoomScale <= 1.001)
+                    .accessibilityIdentifier("operational_lightbox_zoom_out_button")
+
+                    Text("\(Int((effectiveZoom * 100).rounded()))%")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundColor(.white)
+                        .frame(minWidth: 44)
+
+                    Button {
+                        HapticsManager.selection()
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            transform.zoomIn()
+                        }
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                            .font(.subheadline.weight(.bold))
+                            .frame(width: 36, height: 36)
+                            .background(Color.white.opacity(transform.zoomScale < 3.999 ? 0.2 : 0.08))
+                            .foregroundColor(.white.opacity(transform.zoomScale < 3.999 ? 1 : 0.4))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(transform.zoomScale >= 3.999)
+                    .accessibilityIdentifier("operational_lightbox_zoom_in_button")
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.25))
+                        .frame(width: 1, height: 22)
+
+                    Button {
+                        HapticsManager.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            transform.rotate90()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "rotate.right")
+                            Text("Xoay 90°")
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 11)
+                        .frame(height: 36)
+                        .background(Color.white.opacity(0.2))
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("operational_lightbox_rotate_button")
+
+                    Button {
+                        HapticsManager.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            transform.reset()
+                        }
+                    } label: {
+                        Text("Đặt lại")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 11)
+                            .frame(height: 36)
+                            .background(Color.white.opacity(transform.isDefault ? 0.08 : 0.2))
+                            .foregroundColor(.white.opacity(transform.isDefault ? 0.4 : 1))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(transform.isDefault)
+                    .accessibilityIdentifier("operational_lightbox_reset_button")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.black.opacity(0.75))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                )
+                .padding(.bottom, 16)
+            }
+        }
+    }
+}
+
 // MARK: - Authenticated Remote Image View (Loads Backend Image Bytes with Session Cookie)
 
 public struct AuthenticatedRemoteImageView: View {
     public let path: String
     public let maxHeight: CGFloat
     public let contentMode: ContentMode
+    public let previewTitle: String
 
     @State private var loadedImage: UIImage?
     @State private var isLoading: Bool = false
     @State private var loadFailed: Bool = false
     @State private var showFullPreview: Bool = false
 
-    public init(path: String, maxHeight: CGFloat = 180, contentMode: ContentMode = .fit) {
+    public init(
+        path: String,
+        maxHeight: CGFloat = 180,
+        contentMode: ContentMode = .fit,
+        previewTitle: String = "Xem ảnh đính kèm"
+    ) {
         self.path = path
         self.maxHeight = maxHeight
         self.contentMode = contentMode
+        self.previewTitle = previewTitle
     }
 
     public var body: some View {
         Group {
             if let img = loadedImage {
                 Button {
+                    HapticsManager.selection()
                     showFullPreview = true
                 } label: {
-                    Image(uiImage: img)
-                        .resizable()
-                        .aspectRatio(contentMode: contentMode)
-                        .frame(maxWidth: .infinity, maxHeight: maxHeight)
-                        .clipped()
-                        .background(Color(hex: 0xF8FAFC))
-                        .cornerRadius(8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                        )
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .aspectRatio(contentMode: contentMode)
+                            .frame(maxWidth: .infinity, maxHeight: maxHeight)
+                            .clipped()
+                            .background(Color(hex: 0xF8FAFC))
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            Text("Phóng to · Xoay")
+                        }
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                        .padding(6)
+                    }
                 }
                 .buttonStyle(.plain)
-                .sheet(isPresented: $showFullPreview) {
-                    NavigationStack {
-                        ZStack {
-                            Color.black.ignoresSafeArea()
-                            Image(uiImage: img)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .padding(8)
-                        }
-                        .navigationTitle("Xem ảnh đính kèm")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Đóng") { showFullPreview = false }
-                            }
-                        }
-                    }
+                .fullScreenCover(isPresented: $showFullPreview) {
+                    HrpOperationalImageLightboxView(
+                        image: img,
+                        title: previewTitle,
+                        onClose: { showFullPreview = false }
+                    )
                 }
             } else if isLoading {
                 HStack(spacing: 8) {
@@ -2544,7 +2858,9 @@ public struct WorkersScreen: View {
         let handoffsActionableCount = viewModel.crmHandoffs?.actionableTotalCount ?? 0
 
         Group {
-            if visibleTabs.isEmpty {
+            if viewModel.salaryAdvanceSheetOpen {
+                SalaryAdvanceWorkspaceView(viewModel: viewModel)
+            } else if visibleTabs.isEmpty {
                 if viewModel.canAccessNewWorkerEntry {
                     VStack(spacing: 14) {
                         ZStack {
@@ -2608,8 +2924,6 @@ public struct WorkersScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(24)
                 }
-            } else if viewModel.salaryAdvanceSheetOpen {
-                SalaryAdvanceWorkspaceView(viewModel: viewModel)
             } else {
                 ZStack(alignment: .bottomTrailing) {
                     VStack(spacing: 0) {
@@ -2699,7 +3013,7 @@ public struct WorkersScreen: View {
                             .background(Color(hex: 0xF1F3F7))
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                            if viewModel.canShowPmSalaryAdvanceButton {
+                            if viewModel.canShowSalaryAdvanceEntryButton {
                                 Button {
                                     HapticsManager.selection()
                                     KeyboardDismissal.dismiss()
@@ -2966,12 +3280,13 @@ public struct WorkersScreen: View {
         .background(SemanticColors.canvasCalm)
         .dismissKeyboardOnTapOutside()
         .onAppear {
+            if (viewModel.currentUser?.canAttemptPmSalaryAdvanceContext == true || viewModel.canShowSalaryAdvanceEntryButton)
+                && viewModel.salaryAdvanceContext == nil {
+                Task { await viewModel.loadSalaryAdvanceContext() }
+            }
             guard !viewModel.visibleWorkerTabs.isEmpty else { return }
             if viewModel.workers.isEmpty {
                 Task { await viewModel.loadWorkers(resetPage: true) }
-            }
-            if viewModel.currentUser?.canAttemptPmSalaryAdvanceContext == true && viewModel.salaryAdvanceContext == nil {
-                Task { await viewModel.loadSalaryAdvanceContext() }
             }
             if viewModel.crmHandoffs == nil
                 && !viewModel.crmHandoffsLoading
@@ -3662,6 +3977,13 @@ struct WorkerDetailSheet: View {
     @State private var downloadedShareUrl: URL?
     @State private var showPrivilegedProfileEditSheet: Bool = false
     @State private var showProposeChangeSheet: Bool = false
+    @State private var showAdminDeleteEpisodeSheet: Bool = false
+    @State private var adminDeleteReason: String = ""
+    @State private var adminDeleteError: String? = nil
+    @State private var isDeletingEpisode: Bool = false
+    @State private var bankQrPickerItem: PhotosPickerItem? = nil
+    @State private var showBankQrCamera: Bool = false
+    @State private var isUploadingBankQr: Bool = false
 
     private func pickNonEmpty(_ candidates: String?...) -> String {
         for candidate in candidates {
@@ -3751,8 +4073,25 @@ struct WorkerDetailSheet: View {
         )
         let isEpisodeActive = rawEmpStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "OFF"
             && !rawEmpStatus.lowercased().contains("nghỉ")
+        let resolvedLeaveDate = HrpDateFormatting.isoToDisplay(
+            pickNonEmpty(
+                entryDetail?.leaveDate,
+                worker.ngayNghiViec,
+                !isEpisodeActive ? entryDetail?.employmentEffectiveDate : nil,
+                !isEpisodeActive ? worker.employmentEffectiveDate : nil
+            )
+        )
+        let resolvedLeaveReason = pickNonEmpty(
+            entryDetail?.leaveReason,
+            entryDetail?.employmentLeaveReason,
+            worker.lyDoNghi
+        )
         let canDirectEditEpisode = (worker.canDirectEdit || entryDetail?.canDirectEdit == true) && hasEpisodeRecord
         let canProposeEpisodeChange = worker.canProposeChange && !canDirectEditEpisode && entryDetail != nil
+        let canAdminDeleteEpisode = (entryDetail?.canAdminDeleteEpisode ?? worker.canAdminDeleteEpisode) && hasEpisodeRecord
+        let canUploadBankQrInDetail = hasEpisodeRecord && (
+            viewModel.currentUser?.hasCapability("document_upload") == true || canDirectEditEpisode
+        )
 
         let portraitDoc = entryDetail?.documents.first(where: { $0.docType == DirectEntryContract.docTypeWorkerPortrait })
         let portraitPreviewPath = pickNonEmpty(entryDetail?.portraitPreviewPath, portraitDoc?.previewPath)
@@ -3936,8 +4275,8 @@ struct WorkerDetailSheet: View {
                             }
                         }
 
-                        // Action Buttons Row (Privileged Edit, Offboard / Kết thúc tăng cường, Propose Change)
-                        if canPrivilegedEditProfile || (canDirectEditEpisode && isEpisodeActive) || canProposeEpisodeChange {
+                        // Action Buttons Row (Privileged Edit, Offboard / Kết thúc tăng cường, Propose Change, Admin Delete Episode)
+                        if canPrivilegedEditProfile || (canDirectEditEpisode && isEpisodeActive) || canProposeEpisodeChange || canAdminDeleteEpisode {
                             HrpFlowLayout(spacing: 8) {
                                 if canPrivilegedEditProfile, profileDetail != nil {
                                     Button {
@@ -4032,6 +4371,32 @@ struct WorkerDetailSheet: View {
                                     .buttonStyle(.plain)
                                     .accessibilityIdentifier("worker_detail_propose_change_button")
                                 }
+
+                                if canAdminDeleteEpisode {
+                                    Button {
+                                        HapticsManager.warning()
+                                        adminDeleteReason = ""
+                                        adminDeleteError = nil
+                                        showAdminDeleteEpisodeSheet = true
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "trash.fill")
+                                            Text("Xóa đợt làm việc")
+                                        }
+                                        .font(.caption.weight(.bold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(SemanticColors.dangerBg)
+                                        .foregroundColor(SemanticColors.dangerText)
+                                        .clipShape(RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: HrpDesignTokens.radiusXS, style: .continuous)
+                                                .stroke(SemanticColors.dangerBorder, lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("worker_detail_admin_delete_episode_button")
+                                }
                             }
                         }
 
@@ -4043,7 +4408,8 @@ struct WorkerDetailSheet: View {
                                 AuthenticatedRemoteImageView(
                                     path: portraitPreviewPath,
                                     maxHeight: 220,
-                                    contentMode: .fit
+                                    contentMode: .fit,
+                                    previewTitle: "Ảnh chân dung NLĐ"
                                 )
                             }
                             .padding(.top, 4)
@@ -4180,6 +4546,16 @@ struct WorkerDetailSheet: View {
                             }
                             if !resolvedEffectiveDate.isEmpty {
                                 detailRow("Ngày hiệu lực", resolvedEffectiveDate)
+                            }
+                            if !isEpisodeActive || !resolvedLeaveDate.isEmpty {
+                                if !resolvedLeaveDate.isEmpty {
+                                    detailRow("Ngày nghỉ", resolvedLeaveDate)
+                                }
+                            }
+                            if !isEpisodeActive || !resolvedLeaveReason.isEmpty {
+                                if !resolvedLeaveReason.isEmpty {
+                                    detailRow("Lý do nghỉ", resolvedLeaveReason)
+                                }
                             }
                             if isTemporaryLoan {
                                 detailRow("Hình thức phân công", "Tăng cường tạm thời")
@@ -4379,6 +4755,13 @@ struct WorkerDetailSheet: View {
                             fallbackPreviewPath: nil,
                             fallbackDownloadPath: worker.contractFileUrl
                         )
+
+                        workerDetailBankQrCard(
+                            doc: entryDetail?.documents.first(where: { $0.docType == DirectEntryContract.docTypeBankQr }),
+                            canUpload: canUploadBankQrInDetail,
+                            entryKey: pickNonEmpty(entryDetail?.entryId, worker.entryId, worker.maNld),
+                            entryVersion: entryDetail?.entryVersion
+                        )
                     }
                     .padding(14)
                     .hrpCardSurface(cornerRadius: HrpDesignTokens.radiusCard)
@@ -4440,6 +4823,29 @@ struct WorkerDetailSheet: View {
                         .hrpSheetPresentation(detents: [.medium, .large])
                 }
             }
+            .sheet(isPresented: $showAdminDeleteEpisodeSheet) {
+                adminDeleteEpisodeConfirmationSheet(
+                    entryKey: pickNonEmpty(entryDetail?.entryId, worker.entryId, worker.maNld),
+                    expectedVersion: entryDetail?.entryVersion ?? worker.entryVersion,
+                    workerName: resolvedName,
+                    projectName: resolvedProject
+                )
+                .hrpSheetPresentation(detents: [.medium])
+            }
+            .sheet(isPresented: $showBankQrCamera) {
+                CameraPhotoCaptureSheet { capturedData in
+                    let entryKey = pickNonEmpty(entryDetail?.entryId, worker.entryId, worker.maNld)
+                    Task {
+                        await uploadBankQrDirectly(
+                            entryKey: entryKey,
+                            entryVersion: entryDetail?.entryVersion,
+                            rawData: capturedData,
+                            mimeType: "image/jpeg",
+                            fileName: "bank-qr-\(Int(Date().timeIntervalSince1970)).jpg"
+                        )
+                    }
+                }
+            }
             .sheet(isPresented: Binding(
                 get: { downloadedShareUrl != nil },
                 set: { if !$0 { downloadedShareUrl = nil } }
@@ -4469,6 +4875,296 @@ struct WorkerDetailSheet: View {
         let resolvedWorkerId = pickNonEmpty(entryDetail?.workerId, worker.workerId)
         if !resolvedWorkerId.isEmpty {
             await viewModel.loadWorkerProfileDetail(workerId: resolvedWorkerId, includeRevisions: true)
+        }
+    }
+
+    @ViewBuilder
+    private func workerDetailBankQrCard(
+        doc: WorkerDocumentSummary?,
+        canUpload: Bool,
+        entryKey: String,
+        entryVersion: Int?
+    ) -> some View {
+        let previewPath = pickNonEmpty(doc?.previewPath, doc?.downloadPath)
+        let downloadPath = pickNonEmpty(doc?.downloadPath, doc?.previewPath)
+        let hasFile = (doc?.hasFile == true) || !previewPath.isEmpty || !downloadPath.isEmpty
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("5. \(DirectEntryContract.docTypeBankQrLabelVi)")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(SemanticColors.textPrimary)
+                Spacer()
+                Text(hasFile ? "Đã có tệp trên hệ thống" : "Chưa có tệp")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(hasFile ? SemanticColors.successText : SemanticColors.textMuted)
+            }
+
+            if !previewPath.isEmpty {
+                AuthenticatedRemoteImageView(
+                    path: previewPath,
+                    maxHeight: 210,
+                    contentMode: .fit,
+                    previewTitle: DirectEntryContract.docTypeBankQrLabelVi
+                )
+            }
+
+            HStack(spacing: 8) {
+                if hasFile && !downloadPath.isEmpty {
+                    Button {
+                        HapticsManager.lightImpact()
+                        Task {
+                            await downloadAndShareDocument(
+                                docType: DirectEntryContract.docTypeBankQr,
+                                path: downloadPath,
+                                suggestedFileName: nil
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if downloadingDocType == DirectEntryContract.docTypeBankQr {
+                                ProgressView().scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "arrow.down.doc.fill")
+                            }
+                            Text("Tải / Chia sẻ QR")
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color.white)
+                        .foregroundColor(viewModel.selectedTheme.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(viewModel.selectedTheme.primary.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(downloadingDocType == DirectEntryContract.docTypeBankQr || isUploadingBankQr)
+                }
+
+                if canUpload && !entryKey.isEmpty {
+                    PhotosPicker(selection: $bankQrPickerItem, matching: .images) {
+                        HStack(spacing: 4) {
+                            if isUploadingBankQr {
+                                ProgressView().scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "qrcode.viewfinder")
+                            }
+                            Text(hasFile ? "Đổi ảnh QR" : "Chọn ảnh QR")
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color(hex: 0xEBF3FB))
+                        .foregroundColor(Color(hex: 0x1E6BB8))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .disabled(isUploadingBankQr)
+                    .onChange(of: bankQrPickerItem) { newItem in
+                        guard let newItem else { return }
+                        Task {
+                            if let data = try? await newItem.loadTransferable(type: Data.self) {
+                                let magic = PdfContractMerger.isJpegOrPngData(data)
+                                let mime = magic.isSupported ? magic.mimeType : "image/jpeg"
+                                let ext = mime == "image/png" ? "png" : "jpg"
+                                await uploadBankQrDirectly(
+                                    entryKey: entryKey,
+                                    entryVersion: entryVersion,
+                                    rawData: data,
+                                    mimeType: mime,
+                                    fileName: "bank-qr-\(Int(Date().timeIntervalSince1970)).\(ext)"
+                                )
+                            }
+                            bankQrPickerItem = nil
+                        }
+                    }
+
+                    Button {
+                        HapticsManager.selection()
+                        showBankQrCamera = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "camera.fill")
+                            Text("Chụp QR")
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color.white)
+                        .foregroundColor(SemanticColors.textPrimary)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isUploadingBankQr)
+                }
+
+                Spacer()
+            }
+
+            Text("Hỗ trợ ảnh JPG hoặc PNG (tối đa 10 MB, không nhận PDF).")
+                .font(.caption2)
+                .foregroundColor(SemanticColors.textMuted)
+        }
+        .padding(10)
+        .hrpMutedTile(cornerRadius: HrpDesignTokens.radiusXS)
+    }
+
+    private func uploadBankQrDirectly(
+        entryKey: String,
+        entryVersion: Int?,
+        rawData: Data,
+        mimeType: String,
+        fileName: String
+    ) async {
+        if let err = DirectEntryContract.validateDocumentUpload(
+            docType: DirectEntryContract.docTypeBankQr,
+            mimeType: mimeType,
+            sizeBytes: rawData.count,
+            rawData: rawData
+        ) {
+            viewModel.showBanner(err.message, isError: true)
+            return
+        }
+        isUploadingBankQr = true
+        let att = LocalAttachmentItem(fileName: fileName, mimeType: mimeType, data: rawData)
+        let outcome = await viewModel.directEntryService.uploadEntryDocumentAttachmentsWithVersion(
+            entryIdUuid: entryKey,
+            docType: DirectEntryContract.docTypeBankQr,
+            attachments: [att],
+            initialEntryVersion: entryVersion
+        )
+        isUploadingBankQr = false
+        switch outcome.result {
+        case .success:
+            viewModel.showBanner("Đã tải lên ảnh mã QR nhận tiền.")
+            await loadFullWorkerDetail()
+        case .failure(let msg, _, _, _):
+            viewModel.showBanner(msg, isError: true)
+            await loadFullWorkerDetail()
+        }
+    }
+
+    @ViewBuilder
+    private func adminDeleteEpisodeConfirmationSheet(
+        entryKey: String,
+        expectedVersion: Int,
+        workerName: String,
+        projectName: String
+    ) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.title3)
+                            .foregroundColor(SemanticColors.dangerText)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Xóa đợt làm việc của \(workerName.isEmpty ? "NLĐ" : workerName)?")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(SemanticColors.textPrimary)
+                            Text("Dự án: \(projectName.isEmpty ? "—" : projectName) · Phiên bản v\(expectedVersion). Thao tác dành cho BoD / Admin và không thể hoàn tác nếu đợt làm việc chưa phát sinh ứng lương, điều động hoặc bảng lương.")
+                                .font(.caption)
+                                .foregroundColor(SemanticColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(12)
+                    .background(SemanticColors.dangerBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Lý do xóa đợt làm việc (3–500 ký tự) *")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(SemanticColors.dangerText)
+                        TextField("Nhập lý do xóa đợt làm việc...", text: $adminDeleteReason, axis: .vertical)
+                            .lineLimit(3...6)
+                            .font(.subheadline)
+                            .padding(10)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                        Text("\(adminDeleteReason.trimmingCharacters(in: .whitespacesAndNewlines).count)/500 ký tự")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(SemanticColors.textMuted)
+                    }
+
+                    if let err = adminDeleteError, !err.isEmpty {
+                        Text(err)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.dangerBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+
+                    Button(role: .destructive) {
+                        KeyboardDismissal.dismiss()
+                        let trimmed = adminDeleteReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let validationErr = DirectEntryContract.validateEpisodeDeleteReason(trimmed) {
+                            adminDeleteError = validationErr
+                            return
+                        }
+                        adminDeleteError = nil
+                        isDeletingEpisode = true
+                        Task {
+                            let outcome = await viewModel.adminDeleteWorkerEpisode(
+                                entryId: entryKey,
+                                expectedVersion: entryDetail?.entryVersion ?? expectedVersion,
+                                reason: trimmed
+                            )
+                            isDeletingEpisode = false
+                            if let latest = outcome.refreshedDetail {
+                                entryDetail = latest
+                            }
+                            if outcome.deleted {
+                                showAdminDeleteEpisodeSheet = false
+                                dismiss()
+                            } else if let errMsg = outcome.errorMessage {
+                                adminDeleteError = errMsg
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isDeletingEpisode {
+                                ProgressView().tint(.white).scaleEffect(0.85)
+                            } else {
+                                Image(systemName: "trash.fill")
+                            }
+                            Text(isDeletingEpisode ? "Đang xóa đợt làm việc..." : "Xác nhận xóa đợt làm việc")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(SemanticColors.dangerText)
+                        .foregroundColor(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isDeletingEpisode)
+                    .accessibilityIdentifier("confirm_admin_delete_episode_button")
+                }
+                .padding(16)
+            }
+            .background(SemanticColors.canvasCalm)
+            .navigationTitle("Xóa đợt làm việc")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") {
+                        showAdminDeleteEpisodeSheet = false
+                    }
+                    .disabled(isDeletingEpisode)
+                }
+            }
         }
     }
 
@@ -4516,7 +5212,8 @@ struct WorkerDetailSheet: View {
                 AuthenticatedRemoteImageView(
                     path: previewPath,
                     maxHeight: 190,
-                    contentMode: .fit
+                    contentMode: .fit,
+                    previewTitle: DirectEntryContract.documentTypeLabelVi(docType)
                 )
             }
 
@@ -5130,6 +5827,7 @@ struct WorkerDirectEditSheet: View {
     @State private var portraitPhotoItem: PhotosPickerItem?
     @State private var cccdFrontPhotoItem: PhotosPickerItem?
     @State private var cccdBackPhotoItem: PhotosPickerItem?
+    @State private var bankQrPhotoItem: PhotosPickerItem?
     @State private var activeCameraDocType: String?
 
     var body: some View {
@@ -5794,11 +6492,37 @@ struct WorkerDirectEditSheet: View {
                 text: $form.chuTaiKhoan,
                 error: fieldError("account_holder_name", "payment")
             )
-            directEditTextField(
-                "Số tài khoản",
-                text: $form.soTaiKhoan,
-                error: fieldError("account_number", "so_tai_khoan")
-            )
+            VStack(alignment: .leading, spacing: 4) {
+                let accErr = fieldError("account_number", "so_tai_khoan")
+                Text("Số tài khoản (chữ không dấu / số)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(accErr != nil ? SemanticColors.dangerText : SemanticColors.textSecondary)
+                TextField(
+                    "Nhập STK (chữ không dấu / số)",
+                    text: Binding(
+                        get: { form.soTaiKhoan },
+                        set: { form.soTaiKhoan = DirectEntryContract.sanitizePaymentAccountInput($0) }
+                    )
+                )
+                .keyboardType(.asciiCapable)
+                .autocorrectionDisabled(true)
+                .textInputAutocapitalization(.characters)
+                .submitLabel(.done)
+                .font(.subheadline.monospaced())
+                .foregroundColor(SemanticColors.textPrimary)
+                .padding(10)
+                .background(Color(hex: 0xF8FAFC))
+                .cornerRadius(8)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(accErr != nil ? SemanticColors.dangerText : SemanticColors.borderSubtle, lineWidth: 1)
+                )
+                if let accErr, !accErr.isEmpty {
+                    Text(accErr)
+                        .font(.caption2)
+                        .foregroundColor(SemanticColors.dangerText)
+                }
+            }
 
             let bankLabel: String = {
                 if form.isCustomBank {
@@ -5901,6 +6625,14 @@ struct WorkerDirectEditSheet: View {
             .padding(10)
             .background(Color(hex: 0xF8FAFC))
             .cornerRadius(8)
+
+            directEditSingleImageDocCard(
+                title: "5. \(DirectEntryContract.docTypeBankQrLabelVi)",
+                docType: DirectEntryContract.docTypeBankQr,
+                existingDoc: detail.documents.first(where: { $0.docType == DirectEntryContract.docTypeBankQr }),
+                fallbackPreviewPath: nil,
+                pickerItem: $bankQrPhotoItem
+            )
         }
         .padding(14)
         .background(Color.white)
@@ -6023,7 +6755,8 @@ struct WorkerDirectEditSheet: View {
                 AuthenticatedRemoteImageView(
                     path: remotePreviewPath,
                     maxHeight: 150,
-                    contentMode: .fit
+                    contentMode: .fit,
+                    previewTitle: title
                 )
             }
 
@@ -6375,7 +7108,31 @@ struct WorkerProposeChangeSheet: View {
 
                     proposeField("Địa chỉ / Quê quán", text: $form.queQuan)
                     proposeField("Chủ tài khoản", text: $form.chuTaiKhoan)
-                    proposeField("Số tài khoản", text: $form.soTaiKhoan)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Số tài khoản (chữ không dấu / số)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                        TextField(
+                            "Nhập STK (chữ không dấu / số)",
+                            text: Binding(
+                                get: { form.soTaiKhoan },
+                                set: { form.soTaiKhoan = DirectEntryContract.sanitizePaymentAccountInput($0) }
+                            )
+                        )
+                        .keyboardType(.asciiCapable)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.characters)
+                        .submitLabel(.done)
+                        .font(.subheadline.monospaced())
+                        .foregroundColor(SemanticColors.textPrimary)
+                        .padding(10)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(SemanticColors.cardHairline, lineWidth: 1)
+                        )
+                    }
                 }
                 .padding(14)
                 .padding(.bottom, 24)
@@ -6511,18 +7268,27 @@ struct SalaryAdvanceWorkspaceView: View {
         case listSearch
         case actionNote
         case evidenceCaption
+        case evidenceReviewNote
         case messageDraft
     }
 
     @FocusState private var focusedField: FocusedField?
     @State private var listFilterExpanded: Bool = false
     @State private var showWithdrawConfirmAlert: Bool = false
+    @State private var showConfirmDisbursedSheet: Bool = false
+    @State private var confirmDisbursedNote: String = ""
+    @State private var showRejectConfirmSheet: Bool = false
+    @State private var rejectReasonNote: String = ""
+    @State private var evidenceReviewNoteDraft: String = ""
     @State private var evidencePhotoItems: [PhotosPickerItem] = []
     @State private var showEvidenceCamera: Bool = false
 
     var body: some View {
         let theme = viewModel.selectedTheme
-        let activeTab = viewModel.salaryAdvanceWorkspaceTab
+        let canCreateAsPm = SalaryAdvanceContract.canShowPmSalaryAdvanceEntry(viewModel.salaryAdvanceContext)
+        let activeTab = canCreateAsPm
+            ? viewModel.salaryAdvanceWorkspaceTab
+            : (viewModel.salaryAdvanceWorkspaceTab == "DETAIL" ? "DETAIL" : "LIST")
         let isListMode = activeTab == "LIST" || activeTab == "DETAIL"
         let requestCount = viewModel.salaryAdvanceRequests.count
         let badgeCount = viewModel.salaryAdvancePmBadgeCount
@@ -6536,25 +7302,65 @@ struct SalaryAdvanceWorkspaceView: View {
         )
 
         VStack(spacing: 0) {
-            // Visual Calm Underline Sub-Tab Bar
-            HrpUnderlineTabs(
-                items: SalaryAdvanceSubTab.allCases,
-                selection: tabSelection,
-                title: { tab in
-                    switch tab {
-                    case .create:
-                        return "Tạo yêu cầu"
-                    case .list:
-                        return requestCount > 0 ? "Yêu cầu (\(requestCount))" : "Yêu cầu dự án"
+            HStack(spacing: 10) {
+                Button {
+                    HapticsManager.selection()
+                    KeyboardDismissal.dismiss()
+                    viewModel.closeSalaryAdvanceSheet()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: viewModel.currentDestination == .workers ? "chevron.left" : "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(viewModel.currentDestination == .workers ? "Quay lại" : "Đóng")
+                            .font(.subheadline.weight(.semibold))
                     }
-                },
-                badgeCount: { tab in
-                    tab == .list && badgeCount > 0 ? badgeCount : nil
-                },
-                accentColor: Color(hex: 0xEA580C),
-                scrollable: false,
-                accessibilityIdPrefix: "salary_advance_subtab"
-            )
+                    .foregroundColor(theme.primary)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("salary_advance_close_button")
+
+                Spacer()
+
+                Text("Ứng lương người lao động")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(SemanticColors.textPrimary)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Color.clear.frame(width: 56, height: 1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.white)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(SemanticColors.cardHairline)
+                    .frame(height: 0.75)
+            }
+
+            if canCreateAsPm {
+                // Visual Calm Underline Sub-Tab Bar
+                HrpUnderlineTabs(
+                    items: SalaryAdvanceSubTab.allCases,
+                    selection: tabSelection,
+                    title: { tab in
+                        switch tab {
+                        case .create:
+                            return "Tạo yêu cầu"
+                        case .list:
+                            return requestCount > 0 ? "Yêu cầu (\(requestCount))" : "Yêu cầu dự án"
+                        }
+                    },
+                    badgeCount: { tab in
+                        tab == .list && badgeCount > 0 ? badgeCount : nil
+                    },
+                    accentColor: Color(hex: 0xEA580C),
+                    scrollable: false,
+                    accessibilityIdPrefix: "salary_advance_subtab"
+                )
+            }
 
             switch activeTab {
             case "LIST":
@@ -6578,6 +7384,14 @@ struct SalaryAdvanceWorkspaceView: View {
                     )
                 }
             }
+        }
+        .sheet(isPresented: $showConfirmDisbursedSheet) {
+            confirmDisbursedSheetView(theme: theme)
+                .hrpSheetPresentation(detents: [.medium])
+        }
+        .sheet(isPresented: $showRejectConfirmSheet) {
+            rejectOrCancelRequestSheetView(theme: theme)
+                .hrpSheetPresentation(detents: [.medium])
         }
         .alert("Xác nhận rút yêu cầu ứng lương?", isPresented: $showWithdrawConfirmAlert) {
             Button("Hủy", role: .cancel) {}
@@ -6709,16 +7523,26 @@ struct SalaryAdvanceWorkspaceView: View {
                             }
 
                             if let worker = selectedWorker, !viewModel.salaryAdvanceWorkerPickerExpanded {
+                                let selectedElig = SalaryAdvanceContract.describeWorkerEligibility(worker)
+                                let codeSubtitle = [worker.workerCode, worker.employeeCode]
+                                    .compactMap { ($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: " · ")
                                 HStack(spacing: 8) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundColor(SemanticColors.successText)
+                                    Image(systemName: selectedElig.isWarningTone ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                                        .foregroundColor(selectedElig.isWarningTone ? SemanticColors.warningText : SemanticColors.successText)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("Đã chọn: \(worker.displayName)")
                                             .font(.subheadline.weight(.bold))
                                             .foregroundColor(SemanticColors.textPrimary)
-                                        Text("Mã NLĐ: \(worker.employeeCode) · Tuyển: \(SalaryAdvanceContract.formatWorkerRecruiterLabel(worker))")
+                                        Text("Mã: \(codeSubtitle.isEmpty ? "—" : codeSubtitle) · Tuyển: \(SalaryAdvanceContract.formatWorkerRecruiterLabel(worker))")
                                             .font(.caption2)
                                             .foregroundColor(SemanticColors.textSecondary)
+                                        if selectedElig.isWarningTone {
+                                            Text(selectedElig.statusLabel)
+                                                .font(.caption2.weight(.bold))
+                                                .foregroundColor(SemanticColors.warningText)
+                                        }
                                         if let borrowedBadge = SalaryAdvanceContract.formatBorrowedIdBadge(worker) {
                                             Text(borrowedBadge)
                                                 .font(.caption2.weight(.semibold))
@@ -6741,11 +7565,11 @@ struct SalaryAdvanceWorkspaceView: View {
                                     .cornerRadius(6)
                                 }
                                 .padding(10)
-                                .background(SemanticColors.successBg)
+                                .background(selectedElig.isWarningTone ? SemanticColors.warningBg : SemanticColors.successBg)
                                 .cornerRadius(8)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 8)
-                                        .stroke(SemanticColors.successBorder, lineWidth: 1)
+                                        .stroke(selectedElig.isWarningTone ? SemanticColors.warningBorder : SemanticColors.successBorder, lineWidth: 1)
                                 )
                             } else {
                                 HStack(spacing: 8) {
@@ -6866,23 +7690,36 @@ struct SalaryAdvanceWorkspaceView: View {
                                                 let eligibilityDesc = SalaryAdvanceContract.describeWorkerEligibility(item)
                                                 let recLabel = SalaryAdvanceContract.formatWorkerRecruiterLabel(item)
                                                 let workDateLabel = SalaryAdvanceContract.formatWorkDateVi(item.firstWorkDate)
+                                                let codeJoin = [item.workerCode, item.employeeCode]
+                                                    .compactMap { ($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                                                    .filter { !$0.isEmpty }
+                                                    .joined(separator: " · ")
+                                                let badgeLabel = eligibilityDesc.isEligible
+                                                    ? (eligibilityDesc.isWarningTone ? eligibilityDesc.statusLabel : "Đủ điều kiện")
+                                                    : "Chưa đủ ĐK"
+                                                let badgeBg = (eligibilityDesc.isEligible && !eligibilityDesc.isWarningTone)
+                                                    ? SemanticColors.successBg
+                                                    : SemanticColors.warningBg
+                                                let badgeFg = (eligibilityDesc.isEligible && !eligibilityDesc.isWarningTone)
+                                                    ? SemanticColors.successText
+                                                    : SemanticColors.warningText
                                                 Button {
                                                     KeyboardDismissal.dismiss()
                                                     viewModel.selectSalaryAdvanceWorker(item.workerEntryId)
                                                 } label: {
                                                     VStack(alignment: .leading, spacing: 4) {
                                                         HStack {
-                                                            Text(item.employeeCode.isEmpty ? item.displayName : "\(item.displayName) · \(item.employeeCode)")
+                                                            Text(codeJoin.isEmpty ? item.displayName : "\(item.displayName) · \(codeJoin)")
                                                                 .font(.caption.weight(.bold))
                                                                 .foregroundColor(SemanticColors.textPrimary)
                                                                 .lineLimit(1)
                                                             Spacer()
-                                                            Text(eligibilityDesc.isEligible ? "Đủ điều kiện" : "Chưa đủ ĐK")
+                                                            Text(badgeLabel)
                                                                 .font(.caption2.weight(.bold))
                                                                 .padding(.horizontal, 7)
                                                                 .padding(.vertical, 2)
-                                                                .background(eligibilityDesc.isEligible ? SemanticColors.successBg : SemanticColors.warningBg)
-                                                                .foregroundColor(eligibilityDesc.isEligible ? SemanticColors.successText : SemanticColors.warningText)
+                                                                .background(badgeBg)
+                                                                .foregroundColor(badgeFg)
                                                                 .clipShape(Capsule())
                                                         }
                                                         let bankDesc = SalaryAdvanceContract.describeWorkerBankTransferEligibility(item)
@@ -7002,17 +7839,23 @@ struct SalaryAdvanceWorkspaceView: View {
                                 }
                                 .buttonStyle(.plain)
 
+                                let bannerFg = eligibilityDesc.isEligible
+                                    ? (eligibilityDesc.isWarningTone ? SemanticColors.warningText : SemanticColors.successText)
+                                    : SemanticColors.dangerText
+                                let bannerBg = eligibilityDesc.isEligible
+                                    ? (eligibilityDesc.isWarningTone ? SemanticColors.warningBg : SemanticColors.successBg)
+                                    : SemanticColors.dangerBg
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(eligibilityDesc.isEligible ? "Đủ điều kiện" : "Chưa đủ điều kiện")
+                                    Text(eligibilityDesc.isEligible ? eligibilityDesc.statusLabel : "Chưa đủ điều kiện")
                                         .font(.caption.weight(.bold))
-                                        .foregroundColor(eligibilityDesc.isEligible ? SemanticColors.successText : SemanticColors.dangerText)
-                                    Text(eligibilityDesc.isEligible ? "Đã có ảnh chân dung" : (eligibilityDesc.blockingMessage ?? "NLĐ chưa đủ điều kiện ứng lương."))
+                                        .foregroundColor(bannerFg)
+                                    Text(eligibilityDesc.isEligible ? eligibilityDesc.portraitStatusLabel : (eligibilityDesc.blockingMessage ?? "NLĐ chưa đủ điều kiện ứng lương."))
                                         .font(.caption2)
-                                        .foregroundColor(eligibilityDesc.isEligible ? SemanticColors.successText : SemanticColors.dangerText)
+                                        .foregroundColor(bannerFg)
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(eligibilityDesc.isEligible ? SemanticColors.successBg : SemanticColors.dangerBg)
+                                .background(bannerBg)
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                                 if let borrowedReminder = SalaryAdvanceContract.formatBorrowedIdReminder(worker) {
@@ -7226,10 +8069,13 @@ struct SalaryAdvanceWorkspaceView: View {
 
     @ViewBuilder
     private func requestListTab(theme: MiniBiThemePalette) -> some View {
-        let projects = viewModel.salaryAdvanceContext?.activeManagedProjects ?? []
+        let projects = viewModel.salaryAdvanceContext?.filterableProjects ?? []
+        let availableQueues = SalaryAdvanceContract.availableQueues(for: viewModel.salaryAdvanceContext)
+        let requestCreators = viewModel.salaryAdvanceContext?.requestCreators ?? []
         let activeFilterCount = (viewModel.salaryAdvanceListProjectFilter != "ALL" ? 1 : 0)
             + (viewModel.salaryAdvanceListStateFilter != "ALL" ? 1 : 0)
             + (viewModel.salaryAdvanceListEvidenceFilter != "ALL" ? 1 : 0)
+            + (viewModel.salaryAdvanceListCreatorFilter != "ALL" ? 1 : 0)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -7308,19 +8154,92 @@ struct SalaryAdvanceWorkspaceView: View {
                         .disabled(viewModel.salaryAdvanceRequestsLoading)
                     }
 
+                    if availableQueues.count > 1 {
+                        HStack(spacing: 6) {
+                            ForEach(availableQueues, id: \.key) { queueItem in
+                                let selected = viewModel.salaryAdvanceListQueue == queueItem.key
+                                Button {
+                                    viewModel.updateSalaryAdvanceListQueue(queueItem.key)
+                                } label: {
+                                    Text(queueItem.label)
+                                        .font(.caption.weight(selected ? .bold : .medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .frame(maxWidth: .infinity)
+                                        .background(selected ? theme.primaryLight : Color(hex: 0xF8FAFC))
+                                        .foregroundColor(selected ? theme.primary : SemanticColors.textSecondary)
+                                        .cornerRadius(8)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .stroke(selected ? theme.primary : SemanticColors.borderSubtle, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if !requestCreators.isEmpty {
+                        let selectedCreatorLabel: String = {
+                            if viewModel.salaryAdvanceListCreatorFilter == "ALL" {
+                                return "Tất cả người tạo"
+                            }
+                            return requestCreators.first(where: { $0.userId == viewModel.salaryAdvanceListCreatorFilter })?.displayName
+                                ?? "Đã chọn người tạo"
+                        }()
+                        let isCreatorFiltered = viewModel.salaryAdvanceListCreatorFilter != "ALL"
+                        Menu {
+                            Button("Tất cả người tạo") {
+                                viewModel.updateSalaryAdvanceListCreatorFilter("ALL")
+                            }
+                            ForEach(requestCreators) { creator in
+                                Button {
+                                    viewModel.updateSalaryAdvanceListCreatorFilter(creator.userId)
+                                } label: {
+                                    HStack {
+                                        Text(creator.displayName)
+                                        if creator.userId == viewModel.salaryAdvanceListCreatorFilter {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "person.crop.circle.badge.checkmark")
+                                    .font(.caption)
+                                Text("Người tạo: \(selectedCreatorLabel)")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(isCreatorFiltered ? theme.primaryLight : Color(hex: 0xF8FAFC))
+                            .foregroundColor(isCreatorFiltered ? theme.primary : SemanticColors.textPrimary)
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(isCreatorFiltered ? theme.primary : SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                    }
+
                     if listFilterExpanded {
                         Divider()
 
                         if projects.count > 1 {
                             let selectedProjLabel: String = {
                                 if viewModel.salaryAdvanceListProjectFilter == "ALL" {
-                                    return "Tất cả dự án quản lý"
+                                    return "Tất cả dự án"
                                 }
-                                return projects.first(where: { $0.projectId == viewModel.salaryAdvanceListProjectFilter })?.displayName ?? "Tất cả dự án quản lý"
+                                return projects.first(where: { $0.projectId == viewModel.salaryAdvanceListProjectFilter })?.displayName ?? "Tất cả dự án"
                             }()
 
                             Menu {
-                                Button("Tất cả dự án quản lý") {
+                                Button("Tất cả dự án") {
                                     viewModel.updateSalaryAdvanceListProjectFilter("ALL")
                                 }
                                 ForEach(projects) { p in
@@ -7397,6 +8316,7 @@ struct SalaryAdvanceWorkspaceView: View {
                                 viewModel.updateSalaryAdvanceListProjectFilter("ALL")
                                 viewModel.updateSalaryAdvanceListStateFilter("ALL")
                                 viewModel.updateSalaryAdvanceListEvidenceFilter("ALL")
+                                viewModel.updateSalaryAdvanceListCreatorFilter("ALL")
                             }
                             .font(.caption.weight(.bold))
                             .foregroundColor(theme.primary)
@@ -7653,6 +8573,7 @@ struct SalaryAdvanceWorkspaceView: View {
                         requestDetailPmActionsCard(req: req, theme: theme)
                         if req.paymentMethod.uppercased() == "CASH"
                             || req.allowedActions.canUploadEvidence
+                            || req.allowedActions.canReviewEvidence
                             || !detail.evidenceVersions.isEmpty {
                             requestDetailCashEvidenceCard(detail: detail, theme: theme)
                         }
@@ -7708,7 +8629,11 @@ struct SalaryAdvanceWorkspaceView: View {
                     Text(req.workerDisplayName)
                         .font(.headline.weight(.bold))
                         .foregroundColor(SemanticColors.textPrimary)
-                    Text("Mã NLĐ: \(req.workerEmployeeCode) · #\(String(req.requestId.prefix(8)))")
+                    let codeParts = [req.workerCode, req.workerEmployeeCode]
+                        .compactMap { ($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " · ")
+                    Text("Mã: \(codeParts.isEmpty ? "—" : codeParts) · #\(String(req.requestId.prefix(8)))")
                         .font(.caption)
                         .foregroundColor(SemanticColors.textMuted)
                     if let borrowedBadge = SalaryAdvanceContract.formatBorrowedIdBadge(req) {
@@ -7808,6 +8733,73 @@ struct SalaryAdvanceWorkspaceView: View {
                 .cornerRadius(8)
             }
 
+            if let bankQr = req.workerBankQr, bankQr.available {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(theme.primary)
+                        Text("Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(SemanticColors.textPrimary)
+                        Spacer()
+                        Text("v\(bankQr.version)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(SemanticColors.textMuted)
+                    }
+                    AuthenticatedRemoteImageView(
+                        path: SalaryAdvanceContract.buildWorkerBankQrPreviewPath(
+                            requestId: req.requestId,
+                            documentId: bankQr.documentId
+                        ),
+                        maxHeight: 230,
+                        contentMode: .fit,
+                        previewTitle: "Ảnh mã QR nhận tiền (v\(bankQr.version))"
+                    )
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(hex: 0xF8FAFC))
+                .cornerRadius(8)
+            }
+
+            if let disbursedAt = req.disbursedAt, !disbursedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let disburser = SalaryAdvanceContract.resolveActorDisplayName(
+                    req.disbursedByDisplayName,
+                    fallbackLabel: "Kế toán"
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.caption)
+                            .foregroundColor(SemanticColors.successText)
+                        Text("Đã xác nhận chi tiền")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(SemanticColors.successText)
+                        Spacer()
+                        Text(SalaryAdvanceContract.formatDateTimeVi(disbursedAt))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundColor(SemanticColors.successText)
+                    }
+                    Text("Người xác nhận: \(disburser)")
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.textPrimary)
+                    if let note = req.disbursedNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                        Text("Ghi chú chi tiền: \(note)")
+                            .font(.caption)
+                            .foregroundColor(SemanticColors.textSecondary)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SemanticColors.successBg)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(SemanticColors.successBorder, lineWidth: 1)
+                )
+            }
+
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 8) {
                 detailGridCell("Dự án", req.projectDisplayName)
                 detailGridCell("Kế toán phụ trách", accountantNames.isEmpty ? "—" : accountantNames)
@@ -7877,33 +8869,112 @@ struct SalaryAdvanceWorkspaceView: View {
 
     @ViewBuilder
     private func requestDetailPmActionsCard(req: SalaryAdvanceRequestSummary, theme: MiniBiThemePalette) -> some View {
-        if req.allowedActions.canProvideInfo || req.allowedActions.canWithdraw {
+        let canConfirmDisbursed = req.canConfirmDisbursed || req.allowedActions.canConfirmDisbursed
+        let hasAccountantActions = canConfirmDisbursed
+            || req.allowedActions.canApprove
+            || req.allowedActions.canRequestInfo
+            || req.allowedActions.canReject
+            || req.allowedActions.canMarkHandledExternally
+        let hasPmActions = req.allowedActions.canProvideInfo || req.allowedActions.canWithdraw
+
+        if hasAccountantActions || hasPmActions {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Thao tác của Quản lý dự án (QLDA)")
+                Text(hasAccountantActions ? "Thao tác xử lý & Xác nhận chi tiền" : "Thao tác của Quản lý dự án (QLDA)")
                     .font(.subheadline.weight(.bold))
                     .foregroundColor(SemanticColors.textPrimary)
 
-                TextField(
-                    req.allowedActions.canProvideInfo
-                        ? "Nội dung phản hồi bổ sung thông tin cho Kế toán *"
-                        : "Lý do rút yêu cầu (tùy chọn)",
-                    text: Binding(
-                        get: { viewModel.salaryAdvanceActionNoteDraft },
-                        set: { viewModel.updateSalaryAdvanceActionNoteDraft($0) }
-                    ),
-                    axis: .vertical
-                )
-                .focused($focusedField, equals: .actionNote)
-                .lineLimit(2...4)
-                .font(.subheadline)
-                .padding(10)
-                .background(Color(hex: 0xF8FAFC))
-                .cornerRadius(8)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                )
-                .id(FocusedField.actionNote)
+                if canConfirmDisbursed {
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        confirmDisbursedNote = ""
+                        showConfirmDisbursedSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            if viewModel.salaryAdvanceActionSubmitting {
+                                ProgressView().tint(.white).scaleEffect(0.85)
+                            } else {
+                                Image(systemName: "checkmark.seal.fill")
+                            }
+                            Text("Xác nhận đã chi tiền")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(SemanticColors.successText)
+                        .foregroundColor(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.salaryAdvanceActionSubmitting)
+                    .accessibilityIdentifier("salary_advance_confirm_disbursed_button")
+                }
+
+                if req.allowedActions.canProvideInfo
+                    || req.allowedActions.canWithdraw
+                    || req.allowedActions.canApprove
+                    || req.allowedActions.canRequestInfo
+                    || req.allowedActions.canMarkHandledExternally {
+                    TextField(
+                        req.allowedActions.canProvideInfo
+                            ? "Nội dung phản hồi bổ sung thông tin cho Kế toán *"
+                            : (req.allowedActions.canRequestInfo
+                                ? "Ghi chú chấp thuận hoặc nội dung cần QLDA bổ sung..."
+                                : "Ghi chú xử lý (tùy chọn)..."),
+                        text: Binding(
+                            get: { viewModel.salaryAdvanceActionNoteDraft },
+                            set: { viewModel.updateSalaryAdvanceActionNoteDraft($0) }
+                        ),
+                        axis: .vertical
+                    )
+                    .focused($focusedField, equals: .actionNote)
+                    .lineLimit(2...4)
+                    .font(.subheadline)
+                    .padding(10)
+                    .background(Color(hex: 0xF8FAFC))
+                    .cornerRadius(8)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                    )
+                    .id(FocusedField.actionNote)
+                }
+
+                if req.allowedActions.canApprove || req.allowedActions.canRequestInfo {
+                    HStack(spacing: 8) {
+                        if req.allowedActions.canApprove {
+                            Button {
+                                KeyboardDismissal.dismiss()
+                                Task { await viewModel.submitSalaryAdvanceTransitionAction("APPROVE") }
+                            } label: {
+                                Text("Chấp thuận")
+                                    .font(.caption.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(theme.primary)
+                                    .foregroundColor(.white)
+                                    .cornerRadius(8)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(viewModel.salaryAdvanceActionSubmitting)
+                        }
+
+                        if req.allowedActions.canRequestInfo {
+                            Button {
+                                KeyboardDismissal.dismiss()
+                                Task { await viewModel.submitSalaryAdvanceTransitionAction("REQUEST_INFO") }
+                            } label: {
+                                Text("Yêu cầu bổ sung")
+                                    .font(.caption.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(SemanticColors.warningBg)
+                                    .foregroundColor(SemanticColors.warningText)
+                                    .cornerRadius(8)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(viewModel.salaryAdvanceActionSubmitting)
+                        }
+                    }
+                }
 
                 HStack(spacing: 8) {
                     if req.allowedActions.canProvideInfo {
@@ -7923,6 +8994,43 @@ struct SalaryAdvanceWorkspaceView: View {
                             .background(theme.primary)
                             .foregroundColor(.white)
                             .cornerRadius(8)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.salaryAdvanceActionSubmitting)
+                    }
+
+                    if req.allowedActions.canReject {
+                        let isApprovedCancel = req.requestState.uppercased() == "APPROVED"
+                        Button {
+                            KeyboardDismissal.dismiss()
+                            rejectReasonNote = viewModel.salaryAdvanceActionNoteDraft
+                            showRejectConfirmSheet = true
+                        } label: {
+                            Text(isApprovedCancel ? "Hủy đơn đã duyệt" : "Từ chối / Hủy đơn")
+                                .font(.caption.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(SemanticColors.dangerBg)
+                                .foregroundColor(SemanticColors.dangerText)
+                                .cornerRadius(8)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.salaryAdvanceActionSubmitting)
+                        .accessibilityIdentifier("salary_advance_reject_button")
+                    }
+
+                    if req.allowedActions.canMarkHandledExternally {
+                        Button {
+                            KeyboardDismissal.dismiss()
+                            Task { await viewModel.submitSalaryAdvanceTransitionAction("MARK_HANDLED_EXTERNALLY") }
+                        } label: {
+                            Text("Xử lý ngoài BI")
+                                .font(.caption.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(SemanticColors.chipIdleBg)
+                                .foregroundColor(SemanticColors.textPrimary)
+                                .cornerRadius(8)
                         }
                         .buttonStyle(.plain)
                         .disabled(viewModel.salaryAdvanceActionSubmitting)
@@ -7953,6 +9061,131 @@ struct SalaryAdvanceWorkspaceView: View {
     }
 
     @ViewBuilder
+    private func confirmDisbursedSheetView(theme: MiniBiThemePalette) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.subheadline)
+                            .foregroundColor(SemanticColors.infoText)
+                        Text("Việc tải ảnh Bill / chứng từ chuyển khoản là tùy chọn (không bắt buộc). Bạn có thể xác nhận đã chi tiền ngay và đính kèm Bill trước hoặc sau khi xác nhận.")
+                            .font(.caption)
+                            .foregroundColor(SemanticColors.infoText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .background(SemanticColors.infoBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Ghi chú xác nhận chi tiền (tùy chọn)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.textSecondary)
+                        TextField("Nhập mã giao dịch hoặc ghi chú chi tiền (không bắt buộc)...", text: $confirmDisbursedNote, axis: .vertical)
+                            .lineLimit(2...4)
+                            .font(.subheadline)
+                            .padding(10)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                    }
+
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        let note = confirmDisbursedNote
+                        showConfirmDisbursedSheet = false
+                        Task {
+                            await viewModel.submitSalaryAdvanceTransitionAction("CONFIRM_DISBURSED", noteOverride: note)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.seal.fill")
+                            Text("Xác nhận đã chi tiền")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(SemanticColors.successText)
+                        .foregroundColor(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(16)
+            }
+            .background(SemanticColors.canvasCalm)
+            .navigationTitle("Xác nhận đã chi tiền")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { showConfirmDisbursedSheet = false }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func rejectOrCancelRequestSheetView(theme: MiniBiThemePalette) -> some View {
+        let isApproved = viewModel.salaryAdvanceActiveDetail?.request.requestState.uppercased() == "APPROVED"
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(isApproved ? "Hủy đơn ứng lương đã duyệt (chưa chi tiền)?" : "Từ chối yêu cầu ứng lương?")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(SemanticColors.textPrimary)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Lý do từ chối / hủy đơn *")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(SemanticColors.dangerText)
+                        TextField("Nhập lý do từ chối hoặc hủy đơn...", text: $rejectReasonNote, axis: .vertical)
+                            .lineLimit(2...5)
+                            .font(.subheadline)
+                            .padding(10)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                    }
+
+                    Button(role: .destructive) {
+                        KeyboardDismissal.dismiss()
+                        let trimmed = rejectReasonNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        showRejectConfirmSheet = false
+                        Task {
+                            await viewModel.submitSalaryAdvanceTransitionAction("REJECT", noteOverride: trimmed)
+                        }
+                    } label: {
+                        Text(isApproved ? "Xác nhận hủy đơn" : "Xác nhận từ chối")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(rejectReasonNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.gray.opacity(0.45) : SemanticColors.dangerText)
+                            .foregroundColor(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(rejectReasonNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(16)
+            }
+            .background(SemanticColors.canvasCalm)
+            .navigationTitle(isApproved ? "Hủy đơn ứng lương" : "Từ chối yêu cầu")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { showRejectConfirmSheet = false }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func requestDetailCashEvidenceCard(detail: SalaryAdvanceRequestDetail, theme: MiniBiThemePalette) -> some View {
         let req = detail.request
         let evColors = evidenceStateTone(req.evidenceReviewState)
@@ -7964,8 +9197,8 @@ struct SalaryAdvanceWorkspaceView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(
-                    req.paymentMethod.uppercased() == "BANK_TRANSFER" && req.isBorrowedId
-                        ? "Chứng từ & Ảnh chứng minh mối quan hệ"
+                    req.paymentMethod.uppercased() == "BANK_TRANSFER"
+                        ? (req.isBorrowedId ? "Chứng từ & Ảnh chứng minh mối quan hệ" : "Bill / Chứng từ chuyển khoản & Đối chiếu")
                         : "Chứng từ nhận tiền & Đối chiếu"
                 )
                     .font(.subheadline.weight(.bold))
@@ -7991,7 +9224,8 @@ struct SalaryAdvanceWorkspaceView: View {
                         expectedDocumentId: req.workerPortrait?.documentId
                     ),
                     maxHeight: 190,
-                    contentMode: .fit
+                    contentMode: .fit,
+                    previewTitle: "Ảnh chân dung hồ sơ NLĐ (v\(req.workerPortrait?.version ?? 1))"
                 )
             }
 
@@ -8033,7 +9267,8 @@ struct SalaryAdvanceWorkspaceView: View {
                     AuthenticatedRemoteImageView(
                         path: SalaryAdvanceContract.buildEvidencePhotoPreviewPath(requestId: req.requestId, version: selectedVer),
                         maxHeight: 230,
-                        contentMode: .fit
+                        contentMode: .fit,
+                        previewTitle: "Ảnh chứng từ ứng lương (v\(selectedVer))"
                     )
                 }
 
@@ -8048,7 +9283,11 @@ struct SalaryAdvanceWorkspaceView: View {
                     }
                 }
             } else {
-                Text("Chưa có ảnh chứng từ nhận tiền mặt được tải lên.")
+                Text(
+                    req.paymentMethod.uppercased() == "BANK_TRANSFER"
+                        ? "Chưa có ảnh Bill / chứng từ chuyển khoản (tùy chọn)."
+                        : "Chưa có ảnh chứng từ nhận tiền mặt được tải lên."
+                )
                     .font(.caption)
                     .foregroundColor(SemanticColors.textSecondary)
             }
@@ -8061,6 +9300,11 @@ struct SalaryAdvanceWorkspaceView: View {
                             ? "Tải ảnh chứng minh mối quan hệ (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
                             : "Tải thêm ảnh chứng từ / mối quan hệ (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
                     }
+                    if req.paymentMethod.uppercased() == "BANK_TRANSFER" {
+                        return detail.evidenceVersions.isEmpty
+                            ? "Tải ảnh Bill / chứng từ chuyển khoản (tùy chọn · tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh)"
+                            : "Tải thêm ảnh Bill / chứng từ chuyển khoản (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh)"
+                    }
                     return detail.evidenceVersions.isEmpty
                         ? "Tải ảnh NLĐ lúc nhận tiền mặt (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
                         : "Tải thêm ảnh chứng từ nhận tiền (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
@@ -8069,7 +9313,7 @@ struct SalaryAdvanceWorkspaceView: View {
                     .font(.caption.weight(.bold))
                     .foregroundColor(theme.primary)
 
-                Text("Chọn tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi (JPG, PNG, WEBP · ≤ 10 MB/ảnh).")
+                Text("Chọn tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi (JPG, PNG · ≤ 10 MB/ảnh).")
                     .font(.caption2)
                     .foregroundColor(SemanticColors.textSecondary)
 
@@ -8172,6 +9416,116 @@ struct SalaryAdvanceWorkspaceView: View {
                     }
                 }
             }
+
+            if req.allowedActions.canReviewEvidence {
+                Divider()
+                Text("Đối chiếu chứng từ (Kế toán dự án)")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(theme.primary)
+
+                if !req.allowedActions.canUploadEvidence,
+                   let evErr = viewModel.salaryAdvanceEvidenceError,
+                   !evErr.isEmpty {
+                    Text(evErr)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SemanticColors.dangerText)
+                }
+
+                TextField(
+                    "Ghi chú đối chiếu (bắt buộc khi yêu cầu chụp lại, tối đa 1.000 ký tự)...",
+                    text: Binding(
+                        get: { evidenceReviewNoteDraft },
+                        set: { evidenceReviewNoteDraft = String($0.prefix(1000)) }
+                    ),
+                    axis: .vertical
+                )
+                .lineLimit(2...4)
+                .focused($focusedField, equals: .evidenceReviewNote)
+                .font(.subheadline)
+                .padding(10)
+                .background(Color(hex: 0xF8FAFC))
+                .cornerRadius(8)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                )
+                .id(FocusedField.evidenceReviewNote)
+
+                HStack(spacing: 8) {
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        let noteToSend = evidenceReviewNoteDraft
+                        Task {
+                            let ok = await viewModel.submitSalaryAdvanceEvidenceReview(
+                                decision: "REVIEWED",
+                                note: noteToSend
+                            )
+                            if ok {
+                                evidenceReviewNoteDraft = ""
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if viewModel.salaryAdvanceEvidenceReviewSubmitting {
+                                ProgressView().tint(.white).scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "checkmark.seal.fill")
+                            }
+                            Text("Xác nhận đã đối chiếu")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(SemanticColors.successText)
+                        .foregroundColor(.white)
+                        .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.salaryAdvanceEvidenceReviewSubmitting || viewModel.salaryAdvanceEvidenceUploading)
+                    .accessibilityIdentifier("salary_advance_evidence_review_approve_button")
+
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        let trimmedNote = evidenceReviewNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmedNote.isEmpty else {
+                            viewModel.salaryAdvanceEvidenceError = "Vui lòng nhập lý do yêu cầu chụp lại chứng từ (1–1.000 ký tự)."
+                            focusedField = .evidenceReviewNote
+                            return
+                        }
+                        Task {
+                            let ok = await viewModel.submitSalaryAdvanceEvidenceReview(
+                                decision: "RETAKE_REQUIRED",
+                                note: trimmedNote
+                            )
+                            if ok {
+                                evidenceReviewNoteDraft = ""
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
+                            Text("Yêu cầu chụp lại")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(SemanticColors.warningBg)
+                        .foregroundColor(SemanticColors.warningText)
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(SemanticColors.warningBorder, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.salaryAdvanceEvidenceReviewSubmitting || viewModel.salaryAdvanceEvidenceUploading)
+                    .accessibilityIdentifier("salary_advance_evidence_review_retake_button")
+                }
+            }
         }
         .padding(14)
         .background(Color.white)
@@ -8237,6 +9591,7 @@ struct SalaryAdvanceWorkspaceView: View {
                     .foregroundColor(SemanticColors.textSecondary)
             } else {
                 ForEach(detail.events) { ev in
+                    let isSuccessEv = SalaryAdvanceContract.eventTypeIsSuccessTone(ev.eventType)
                     let actorName = SalaryAdvanceContract.resolveActorDisplayName(
                         displayName: ev.actorDisplayName,
                         username: ev.actorUsername,
@@ -8246,7 +9601,7 @@ struct SalaryAdvanceWorkspaceView: View {
                         HStack {
                             Text("\(ev.eventSeq). \(SalaryAdvanceContract.eventTypeLabel(ev.eventType))")
                                 .font(.caption.weight(.bold))
-                                .foregroundColor(SemanticColors.textPrimary)
+                                .foregroundColor(isSuccessEv ? SemanticColors.successText : SemanticColors.textPrimary)
                             Spacer()
                             Text(SalaryAdvanceContract.formatDateTimeVi(ev.createdAt))
                                 .font(.caption2)
@@ -8307,6 +9662,7 @@ struct SalaryAdvanceWorkspaceView: View {
 struct SalaryAdvanceWorkerHistorySheet: View {
     @ObservedObject var viewModel: MiniBiViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var expandedEvidenceRequestIds: Set<String> = []
 
     private let periodModes: [(String, String)] = [
         (SalaryAdvanceContract.periodModeLast30Days, "30 ngày gần nhất"),
@@ -8453,7 +9809,7 @@ struct SalaryAdvanceWorkerHistorySheet: View {
                                 .padding(.vertical, 20)
                         } else {
                             ForEach(viewModel.salaryAdvanceHistoryItems) { item in
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: 6) {
                                     HStack {
                                         Text(item.requestId.isEmpty ? "Đề nghị ứng" : item.requestId)
                                             .font(.caption.weight(.bold))
@@ -8471,6 +9827,41 @@ struct SalaryAdvanceWorkerHistorySheet: View {
                                         Text("Nội dung: \(content)")
                                             .font(.caption2)
                                             .foregroundColor(SemanticColors.textMuted)
+                                    }
+                                    if let evVer = item.currentEvidenceVersion, evVer >= 1, !item.requestId.isEmpty {
+                                        let isExpanded = expandedEvidenceRequestIds.contains(item.requestId)
+                                        Button {
+                                            HapticsManager.selection()
+                                            if isExpanded {
+                                                expandedEvidenceRequestIds.remove(item.requestId)
+                                            } else {
+                                                expandedEvidenceRequestIds.insert(item.requestId)
+                                            }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: isExpanded ? "eye.slash.fill" : "photo.fill")
+                                                Text(isExpanded ? "Ẩn ảnh chứng từ (v\(evVer))" : "Xem ảnh chứng từ đối chiếu (v\(evVer))")
+                                            }
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(theme.primaryLight)
+                                            .foregroundColor(theme.primary)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        if isExpanded {
+                                            AuthenticatedRemoteImageView(
+                                                path: SalaryAdvanceContract.buildEvidencePhotoPreviewPath(
+                                                    requestId: item.requestId,
+                                                    evidenceVersion: evVer
+                                                ),
+                                                maxHeight: 220,
+                                                contentMode: .fit,
+                                                previewTitle: "Chứng từ đợt ứng trước (v\(evVer))"
+                                            )
+                                        }
                                     }
                                 }
                                 .padding(12)
