@@ -780,6 +780,34 @@ public struct SalaryAdvanceViewerPresentation: Equatable, Sendable {
     public let hideRedundantDisburserUploadForm: Bool
 }
 
+public enum SalaryAdvanceQueueRoleMode: String, CaseIterable, Equatable, Sendable {
+    case disbursingOnly = "DISBURSING_ONLY"
+    case projectAccountant = "PROJECT_ACCOUNTANT"
+    case projectAccountantAndDisbursing = "PROJECT_ACCOUNTANT_AND_DISBURSING"
+    case pm = "PM"
+    case supervisory = "SUPERVISORY"
+}
+
+public enum SalaryAdvanceCompletionFilter: String, CaseIterable, Equatable, Sendable {
+    case pending = "PENDING"
+    case completed = "COMPLETED"
+    case all = "ALL"
+}
+
+public struct SalaryAdvanceCompletionFilterCopy: Equatable, Sendable {
+    public let pendingLabel: String
+    public let completedLabel: String
+    public let allLabel: String
+    public let pendingHint: String
+}
+
+public struct SalaryAdvanceFilteredRequestsResult: Equatable, Sendable {
+    public let pendingCount: Int
+    public let completedCount: Int
+    public let autoHidingCompleted: Bool
+    public let visibleRequests: [SalaryAdvanceRequestSummary]
+}
+
 public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
     public var id: String { requestId }
     public let requestId: String
@@ -1124,6 +1152,172 @@ public enum SalaryAdvanceContract {
             return historyApprovedAndReviewedRuleNoteVi
         }
         return historyApprovedRuleNoteVi
+    }
+
+    public static func validateQuickWorkerPortraitFile(
+        mimeType: String,
+        sizeBytes: Int
+    ) -> String? {
+        let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanMime == "image/jpeg" || cleanMime == "image/png" else {
+            return "Ảnh chân dung NLĐ chỉ chấp nhận định dạng JPEG hoặc PNG."
+        }
+        guard sizeBytes >= 1 && sizeBytes <= evidenceMaxBytes else {
+            return "Ảnh chân dung NLĐ phải lớn hơn 0 và không vượt quá 10 MB."
+        }
+        return nil
+    }
+
+    public static func resolveSalaryAdvanceQueueRoleMode(
+        queue: String?,
+        isDisbursingAccountant: Bool = false,
+        isProjectAccountant: Bool = false
+    ) -> SalaryAdvanceQueueRoleMode {
+        let cleanQueue = queue?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        if cleanQueue == "PM" {
+            return .pm
+        }
+        if cleanQueue == "SUPERVISORY" {
+            return .supervisory
+        }
+        if isDisbursingAccountant && !isProjectAccountant {
+            return .disbursingOnly
+        }
+        if isDisbursingAccountant && isProjectAccountant {
+            return .projectAccountantAndDisbursing
+        }
+        return .projectAccountant
+    }
+
+    public static func getSalaryAdvanceCompletionFilterCopy(
+        _ roleMode: SalaryAdvanceQueueRoleMode
+    ) -> SalaryAdvanceCompletionFilterCopy {
+        switch roleMode {
+        case .disbursingOnly:
+            return SalaryAdvanceCompletionFilterCopy(
+                pendingLabel: "Chờ chi tiền & up bill",
+                completedLabel: "Đã chi xong",
+                allLabel: "Tất cả",
+                pendingHint: "Tự ẩn đơn đã chi tiền và đã có bill"
+            )
+        case .pm:
+            return SalaryAdvanceCompletionFilterCopy(
+                pendingLabel: "Đang xử lý & chờ đối soát",
+                completedLabel: "Đã xong",
+                allLabel: "Tất cả",
+                pendingHint: "Giữ hiện đơn chờ duyệt, chờ chi, chờ up ảnh hoặc chờ đối soát"
+            )
+        case .projectAccountant, .projectAccountantAndDisbursing:
+            return SalaryAdvanceCompletionFilterCopy(
+                pendingLabel: "Chờ xử lý & đối soát",
+                completedLabel: "Đã xong",
+                allLabel: "Tất cả",
+                pendingHint: "Giữ hiện đơn chờ duyệt và đơn còn chờ đối soát chứng từ"
+            )
+        case .supervisory:
+            return SalaryAdvanceCompletionFilterCopy(
+                pendingLabel: "Đang xử lý",
+                completedLabel: "Đã xong",
+                allLabel: "Tất cả",
+                pendingHint: "Hiển thị các phiếu đang trong quy trình duyệt / chi / đối soát"
+            )
+        }
+    }
+
+    public static func hasSalaryAdvanceDisbursementBill(_ request: SalaryAdvanceRequestSummary) -> Bool {
+        (request.disbursementBatch?.hasBill == true) || (request.currentEvidence != nil)
+    }
+
+    public static func isSalaryAdvanceRequestMissingBill(_ request: SalaryAdvanceRequestSummary) -> Bool {
+        let hasDisbursedAt = !(request.disbursedAt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasDisbursedAt && !hasSalaryAdvanceDisbursementBill(request)
+    }
+
+    public static func isSalaryAdvanceRequestCompleted(
+        _ request: SalaryAdvanceRequestSummary,
+        roleMode: SalaryAdvanceQueueRoleMode = .projectAccountantAndDisbursing
+    ) -> Bool {
+        let stateUpper = request.requestState.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if stateUpper == "REJECTED" || stateUpper == "WITHDRAWN" || stateUpper == "HANDLED_EXTERNALLY" {
+            return true
+        }
+        if stateUpper == "APPROVED" {
+            let hasDisbursedAt = !(request.disbursedAt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let isReviewed = request.evidenceReviewState.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "REVIEWED"
+            switch roleMode {
+            case .disbursingOnly:
+                if hasDisbursedAt {
+                    return hasSalaryAdvanceDisbursementBill(request)
+                }
+                return isReviewed
+            case .pm, .projectAccountant:
+                // Never auto-hide BANK_TRANSFER or CASH before REVIEWED for PM & Project Accountant.
+                return isReviewed
+            case .projectAccountantAndDisbursing, .supervisory:
+                if hasDisbursedAt && !hasSalaryAdvanceDisbursementBill(request) {
+                    return false
+                }
+                return isReviewed
+            }
+        }
+        return false
+    }
+
+    public static func shouldAutoHideCompletedRequests(
+        completionFilter: SalaryAdvanceCompletionFilter,
+        requestStateFilter: String,
+        evidenceStateFilter: String,
+        appliedSearch: String
+    ) -> Bool {
+        guard completionFilter == .pending else { return false }
+        let cleanReq = requestStateFilter.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanEv = evidenceStateFilter.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanSearch = appliedSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (cleanReq.isEmpty || cleanReq == "ALL")
+            && (cleanEv.isEmpty || cleanEv == "ALL")
+            && cleanSearch.isEmpty
+    }
+
+    public static func filterSalaryAdvanceRequests(
+        requests: [SalaryAdvanceRequestSummary],
+        completionFilter: SalaryAdvanceCompletionFilter,
+        roleMode: SalaryAdvanceQueueRoleMode = .projectAccountantAndDisbursing,
+        requestStateFilter: String = "ALL",
+        evidenceStateFilter: String = "ALL",
+        appliedSearch: String = ""
+    ) -> SalaryAdvanceFilteredRequestsResult {
+        var pendingCount = 0
+        var completedCount = 0
+        for item in requests {
+            if isSalaryAdvanceRequestCompleted(item, roleMode: roleMode) {
+                completedCount += 1
+            } else {
+                pendingCount += 1
+            }
+        }
+        let autoHiding = shouldAutoHideCompletedRequests(
+            completionFilter: completionFilter,
+            requestStateFilter: requestStateFilter,
+            evidenceStateFilter: evidenceStateFilter,
+            appliedSearch: appliedSearch
+        )
+        let visible: [SalaryAdvanceRequestSummary]
+        switch completionFilter {
+        case .completed:
+            visible = requests.filter { isSalaryAdvanceRequestCompleted($0, roleMode: roleMode) }
+        case .pending:
+            visible = autoHiding
+                ? requests.filter { !isSalaryAdvanceRequestCompleted($0, roleMode: roleMode) }
+                : requests
+        case .all:
+            visible = requests
+        }
+        return SalaryAdvanceFilteredRequestsResult(
+            pendingCount: pendingCount,
+            completedCount: completedCount,
+            autoHidingCompleted: autoHiding,
+            visibleRequests: visible
+        )
     }
 
     public static func evidenceSimpleStatusLabel(_ state: String) -> String {

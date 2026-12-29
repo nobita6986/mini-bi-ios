@@ -832,6 +832,10 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvanceQuickBankError: String? = nil
     @Published public var salaryAdvanceQuickQrUploading: Bool = false
     @Published public var salaryAdvanceQuickQrError: String? = nil
+    @Published public var salaryAdvanceQuickPortraitUploading: Bool = false
+    @Published public var salaryAdvanceQuickPortraitError: String? = nil
+    @Published public var salaryAdvanceDetailPortraitUploading: Bool = false
+    @Published public var salaryAdvanceDetailPortraitError: String? = nil
 
     // Salary Advance PM Queue Request List State
     @Published public var salaryAdvanceRequests: [SalaryAdvanceRequestSummary] = []
@@ -842,6 +846,7 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvanceRequestsHasMore: Bool = false
     @Published public var salaryAdvancePmBadgeCount: Int = 0
     @Published public var salaryAdvanceListQueue: String = "PM"
+    @Published public var salaryAdvanceListCompletionFilter: SalaryAdvanceCompletionFilter = .pending
     @Published public var salaryAdvanceListProjectFilter: String = "ALL"
     @Published public var salaryAdvanceListStateFilter: String = "ALL"
     @Published public var salaryAdvanceListEvidenceFilter: String = "ALL"
@@ -6837,8 +6842,13 @@ public final class MiniBiViewModel: ObservableObject {
         let resolved = ["PM", "ACCOUNTANT", "SUPERVISORY"].contains(clean) ? clean : SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
         guard salaryAdvanceListQueue != resolved else { return }
         salaryAdvanceListQueue = resolved
+        salaryAdvanceListCompletionFilter = .pending
         salaryAdvanceListProjectFilter = "ALL"
         Task { await loadSalaryAdvanceRequests(append: false, cursor: nil) }
+    }
+
+    public func updateSalaryAdvanceListCompletionFilter(_ filter: SalaryAdvanceCompletionFilter) {
+        salaryAdvanceListCompletionFilter = filter
     }
 
     public func updateSalaryAdvanceListCreatorFilter(_ creatorUserId: String) {
@@ -7449,6 +7459,122 @@ public final class MiniBiViewModel: ObservableObject {
         case .failure(let message, _, _, _):
             salaryAdvanceQuickQrError = message.isEmpty
                 ? "Không thể tải ảnh mã QR nhận tiền. Vui lòng thử lại."
+                : message
+            return false
+        }
+    }
+
+    // MARK: - Quick WORKER_PORTRAIT Instant Upload on CASH Requests (BI commit 02955862)
+
+    public func uploadSalaryAdvanceQuickWorkerPortrait(
+        data: Data,
+        fileName: String,
+        mimeType: String
+    ) async -> Bool {
+        guard let worker = selectedSalaryAdvanceWorker,
+              let projectId = salaryAdvanceSelectedProjectId, !projectId.isEmpty,
+              !salaryAdvanceQuickPortraitUploading else {
+            return false
+        }
+        salaryAdvanceQuickPortraitError = nil
+
+        if let validationErr = SalaryAdvanceContract.validateQuickWorkerPortraitFile(
+            mimeType: mimeType,
+            sizeBytes: data.count
+        ) {
+            salaryAdvanceQuickPortraitError = validationErr
+            return false
+        }
+
+        let entryId = worker.workerEntryId
+        let refreshSearch = salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? worker.employeeCode
+            : salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        salaryAdvanceQuickPortraitUploading = true
+        defer { salaryAdvanceQuickPortraitUploading = false }
+
+        let detailRes = await directEntryService.fetchWorkerEntryDetail(entryId: entryId)
+        guard case .success(let entryDetail, _) = detailRes else {
+            salaryAdvanceQuickPortraitError = "Không đọc được phiên bản hồ sơ NLĐ để tải ảnh chân dung. Vui lòng thử lại."
+            return false
+        }
+
+        let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let attachment = LocalAttachmentItem(fileName: fileName, mimeType: cleanMime, data: data)
+        let uploadRes = await directEntryService.uploadEntryDocumentAttachments(
+            entryIdUuid: entryId,
+            docType: DirectEntryContract.docTypeWorkerPortrait,
+            attachments: [attachment],
+            initialEntryVersion: entryDetail.version,
+            reason: "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ từ màn hình ứng lương",
+            idempotencyKeyPrefix: "sa-qpt"
+        )
+        switch uploadRes {
+        case .success:
+            showBanner("Đã cập nhật ảnh chân dung hồ sơ NLĐ")
+            await loadSalaryAdvanceProjectWorkers(projectId: projectId, search: refreshSearch, cursor: nil, append: false)
+            return true
+        case .failure(let message, _, _, _):
+            salaryAdvanceQuickPortraitError = message.isEmpty
+                ? "Không thể tải ảnh chân dung hồ sơ NLĐ. Vui lòng thử lại."
+                : message
+            return false
+        }
+    }
+
+    public func uploadSalaryAdvanceDetailWorkerPortrait(
+        data: Data,
+        fileName: String,
+        mimeType: String
+    ) async -> Bool {
+        guard let activeDetail = salaryAdvanceActiveDetail,
+              !salaryAdvanceDetailPortraitUploading else {
+            return false
+        }
+        salaryAdvanceDetailPortraitError = nil
+
+        if let validationErr = SalaryAdvanceContract.validateQuickWorkerPortraitFile(
+            mimeType: mimeType,
+            sizeBytes: data.count
+        ) {
+            salaryAdvanceDetailPortraitError = validationErr
+            return false
+        }
+
+        let entryId = activeDetail.request.workerEntryId
+        let targetRequestId = activeDetail.request.requestId
+
+        salaryAdvanceDetailPortraitUploading = true
+        defer { salaryAdvanceDetailPortraitUploading = false }
+
+        let detailRes = await directEntryService.fetchWorkerEntryDetail(entryId: entryId)
+        guard case .success(let entryDetail, _) = detailRes else {
+            salaryAdvanceDetailPortraitError = "Không đọc được phiên bản hồ sơ NLĐ để tải ảnh chân dung. Vui lòng thử lại."
+            return false
+        }
+
+        let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let attachment = LocalAttachmentItem(fileName: fileName, mimeType: cleanMime, data: data)
+        let uploadRes = await directEntryService.uploadEntryDocumentAttachments(
+            entryIdUuid: entryId,
+            docType: DirectEntryContract.docTypeWorkerPortrait,
+            attachments: [attachment],
+            initialEntryVersion: entryDetail.version,
+            reason: "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ trên phiếu ứng lương tiền mặt",
+            idempotencyKeyPrefix: "sa-dpt"
+        )
+        switch uploadRes {
+        case .success:
+            showBanner("Đã cập nhật ảnh chân dung hồ sơ NLĐ")
+            if salaryAdvanceSelectedRequestId == targetRequestId {
+                await loadSalaryAdvanceRequestDetail(targetRequestId)
+            }
+            await loadSalaryAdvanceRequests(append: false, cursor: nil)
+            return true
+        case .failure(let message, _, _, _):
+            salaryAdvanceDetailPortraitError = message.isEmpty
+                ? "Không thể tải ảnh chân dung hồ sơ NLĐ. Vui lòng thử lại."
                 : message
             return false
         }

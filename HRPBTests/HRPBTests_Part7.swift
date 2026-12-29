@@ -3294,4 +3294,187 @@ extension HRPBTests {
         XCTAssertEqual(SalaryAdvanceContract.evidenceSimpleStatusLabel("REVIEWED"), "Đã đối chiếu")
         XCTAssertEqual(SalaryAdvanceContract.evidenceSimpleStatusLabel("RETAKE_REQUIRED"), "Cần chụp lại")
     }
+
+    // MARK: - BI PR #155 Delta (02955862, cce5cab3, 27ae3d15, 67bd81da)
+
+    func testPr155Delta_QuickPortraitValidationPostReviewedBillsAndRoleScopedCompletionFilter() async throws {
+        // 1. Quick `WORKER_PORTRAIT` validation (JPEG/PNG, 1..10 MB) + Direct Entry upload contract (`sa-qpt` / `sa-dpt`)
+        XCTAssertNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/jpeg", sizeBytes: 1024))
+        XCTAssertNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/png", sizeBytes: 10 * 1024 * 1024))
+        XCTAssertNotNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/webp", sizeBytes: 1024))
+        XCTAssertNotNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/jpeg", sizeBytes: 0))
+        XCTAssertNotNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/png", sizeBytes: 10 * 1024 * 1024 + 1))
+
+        let baseUrl = "https://sa-portrait-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let client = makeMockHttpClientForHost(baseUrl)
+        let deService = DirectEntryService(httpClient: client)
+        MockURLProtocol.resetRecordedUrls()
+        let fakeJpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        let entryId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/entries/\(entryId)/documents" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {"ok":true,"document_id":"doc-pt-1","entry_version":4,"upload":{"url":"https://r2.test/put-pt","headers":{}}}
+                    """
+                )
+            }
+            if req.url?.host == "r2.test" && method == "PUT" {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (resp, Data())
+            }
+            if path == "/api/direct-entry/entries/\(entryId)/documents/doc-pt-1/finalize" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"entry_version":5}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false}"#)
+        }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
+
+        let ptUpload = await deService.uploadEntryDocumentAttachments(
+            entryIdUuid: entryId,
+            docType: DirectEntryContract.docTypeWorkerPortrait,
+            attachments: [LocalAttachmentItem(fileName: "portrait.jpg", mimeType: "image/jpeg", data: fakeJpeg)],
+            initialEntryVersion: 3,
+            reason: "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ từ màn hình ứng lương",
+            idempotencyKeyPrefix: "sa-qpt"
+        )
+        guard case .success(let docId, _) = ptUpload else {
+            XCTFail("Expected WORKER_PORTRAIT upload to succeed")
+            return
+        }
+        XCTAssertEqual(docId, "doc-pt-1")
+        let reserveReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: {
+                $0.method == "POST" && $0.url.hasSuffix("/api/direct-entry/entries/\(entryId)/documents")
+            })
+        )
+        XCTAssertTrue((Self.headerValue(reserveReq.headers, name: "Idempotency-Key") ?? "").hasPrefix("sa-qpt-"))
+        let reserveJson = try XCTUnwrap(Self.parseJsonDictionary(reserveReq.bodyString))
+        XCTAssertEqual(reserveJson["document_type"] as? String, "WORKER_PORTRAIT")
+        XCTAssertEqual(reserveJson["expected_entry_version"] as? Int, 3)
+
+        // 2. Post-REVIEWED bill upload & `hasSalaryAdvanceDisbursementBill` / `isSalaryAdvanceRequestMissingBill`
+        let sampleEvidence = SalaryAdvanceCurrentEvidenceMeta(
+            evidenceVersion: 1,
+            evidenceKind: "BANK_TRANSFER_RECEIPT",
+            mimeType: "image/jpeg",
+            sizeBytes: 1024,
+            checksumSha256: "abc",
+            uploadedByUserId: "u-kt",
+            uploadedByDisplayName: "KT",
+            uploadedAt: "2026-12-29T01:00:00Z",
+            reviewedByUserId: nil,
+            reviewedByDisplayName: nil,
+            reviewedAt: nil,
+            reviewNote: nil,
+            reviewedWorkerPortraitDocumentId: nil,
+            reviewedWorkerPortraitVersion: nil
+        )
+        func makeReq(
+            id: String,
+            method: String = "BANK_TRANSFER",
+            state: String = "APPROVED",
+            evState: String = "NOT_UPLOADED",
+            disbursedAt: String? = nil,
+            evidence: SalaryAdvanceCurrentEvidenceMeta? = nil,
+            batchHasBill: Bool? = nil,
+            canUploadEvidence: Bool = false
+        ) -> SalaryAdvanceRequestSummary {
+            SalaryAdvanceRequestSummary(
+                requestId: id,
+                projectId: "p1",
+                projectDisplayName: "DA 1",
+                workerEntryId: "w1",
+                workerEmployeeCode: "hrp-1",
+                workerDisplayName: "NLĐ 1",
+                requestedAmountVnd: "1000000",
+                paymentMethod: method,
+                initialContent: "",
+                requestState: state,
+                evidenceReviewState: evState,
+                version: 1,
+                createdByUserId: "u-pm",
+                createdByDisplayName: "PM",
+                currentEvidence: evidence,
+                workerAdvance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary(),
+                allowedActions: SalaryAdvanceAllowedActions(canUploadEvidence: canUploadEvidence),
+                lastActivityAt: "2026-12-29T01:00:00Z",
+                createdAt: "2026-12-29T00:00:00Z",
+                updatedAt: "2026-12-29T01:00:00Z",
+                disbursedAt: disbursedAt,
+                disbursementBatch: batchHasBill.map {
+                    SalaryAdvanceDisbursementBatchBadge(batchId: "b1", batchCode: "CHI-1", hasBill: $0)
+                }
+            )
+        }
+
+        let disbursedNoBill = makeReq(id: "r-nobill", disbursedAt: "2026-12-29T02:00:00Z", evidence: nil, batchHasBill: false)
+        let disbursedWithSingleBill = makeReq(id: "r-single", disbursedAt: "2026-12-29T02:00:00Z", evidence: sampleEvidence)
+        let disbursedWithBatchBill = makeReq(id: "r-batch", disbursedAt: "2026-12-29T02:00:00Z", batchHasBill: true)
+        let reviewedNoBillPostUpload = makeReq(id: "r-rev-nobill", evState: "REVIEWED", disbursedAt: "2026-12-29T02:00:00Z", evidence: nil, canUploadEvidence: true)
+
+        XCTAssertFalse(SalaryAdvanceContract.hasSalaryAdvanceDisbursementBill(disbursedNoBill))
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(disbursedNoBill))
+        XCTAssertTrue(SalaryAdvanceContract.hasSalaryAdvanceDisbursementBill(disbursedWithSingleBill))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(disbursedWithSingleBill))
+        XCTAssertTrue(SalaryAdvanceContract.hasSalaryAdvanceDisbursementBill(disbursedWithBatchBill))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(disbursedWithBatchBill))
+        XCTAssertTrue(reviewedNoBillPostUpload.allowedActions.canUploadEvidence)
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(reviewedNoBillPostUpload))
+
+        // 3. All 5 role modes + exact `DISBURSING_ONLY` hint + `BANK_TRANSFER` pre-`REVIEWED` visibility
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "PM", isDisbursingAccountant: true, isProjectAccountant: true), .pm)
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "SUPERVISORY", isDisbursingAccountant: true, isProjectAccountant: true), .supervisory)
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "ACCOUNTANT", isDisbursingAccountant: true, isProjectAccountant: false), .disbursingOnly)
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "ACCOUNTANT", isDisbursingAccountant: true, isProjectAccountant: true), .projectAccountantAndDisbursing)
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "ACCOUNTANT", isDisbursingAccountant: false, isProjectAccountant: true), .projectAccountant)
+        XCTAssertEqual(
+            SalaryAdvanceContract.getSalaryAdvanceCompletionFilterCopy(.disbursingOnly).pendingHint,
+            "Tự ẩn đơn đã chi tiền và đã có bill"
+        )
+
+        // BANK_TRANSFER disbursed with bill but NOT yet REVIEWED:
+        // - DISBURSING_ONLY -> COMPLETED (done disbursing + bill attached)
+        // - PM / PROJECT_ACCOUNTANT / COMBINED / SUPERVISORY -> NOT completed (never auto-hide before REVIEWED!)
+        let bankDisbursedPendingReview = makeReq(
+            id: "r-bt-pend",
+            method: "BANK_TRANSFER",
+            state: "APPROVED",
+            evState: "PENDING_REVIEW",
+            disbursedAt: "2026-12-29T02:00:00Z",
+            evidence: sampleEvidence
+        )
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .disbursingOnly))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .pm))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .projectAccountant))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .projectAccountantAndDisbursing))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .supervisory))
+
+        // Disbursed WITHOUT bill stays PENDING for DISBURSING_ONLY, COMBINED, and SUPERVISORY even if REVIEWED
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .disbursingOnly))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .projectAccountantAndDisbursing))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .supervisory))
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .pm))
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .projectAccountant))
+
+        let filteredPending = SalaryAdvanceContract.filterSalaryAdvanceRequests(
+            requests: [disbursedNoBill, disbursedWithSingleBill, bankDisbursedPendingReview],
+            completionFilter: .pending,
+            roleMode: .disbursingOnly
+        )
+        XCTAssertEqual(filteredPending.pendingCount, 1)
+        XCTAssertEqual(filteredPending.completedCount, 2)
+        XCTAssertEqual(filteredPending.visibleRequests.map(\.requestId), ["r-nobill"])
+
+        let filteredAll = SalaryAdvanceContract.filterSalaryAdvanceRequests(
+            requests: [disbursedNoBill, disbursedWithSingleBill, bankDisbursedPendingReview],
+            completionFilter: .all,
+            roleMode: .disbursingOnly
+        )
+        XCTAssertEqual(filteredAll.visibleRequests.count, 3)
+    }
 }

@@ -7297,6 +7297,10 @@ struct SalaryAdvanceWorkspaceView: View {
     @State private var quickBankAccountNumber: String = ""
     @State private var quickBankAccountHolder: String = ""
     @State private var quickQrPhotoItem: PhotosPickerItem? = nil
+    @State private var quickPortraitPhotoItem: PhotosPickerItem? = nil
+    @State private var showQuickPortraitCamera: Bool = false
+    @State private var detailPortraitPhotoItem: PhotosPickerItem? = nil
+    @State private var showDetailPortraitCamera: Bool = false
 
     private static func detectImageMimeAndExtension(from data: Data) -> (mime: String, ext: String) {
         if data.count >= 8 && data.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -7403,6 +7407,30 @@ struct SalaryAdvanceWorkspaceView: View {
                     await viewModel.uploadSalaryAdvanceEvidenceData(
                         capturedData,
                         fileName: "chup-chung-tu-\(Int(Date().timeIntervalSince1970)).jpg"
+                    )
+                }
+            }
+        }
+        .sheet(isPresented: $showQuickPortraitCamera) {
+            CameraPhotoCaptureSheet { capturedData in
+                let fmt = Self.detectImageMimeAndExtension(from: capturedData)
+                Task {
+                    _ = await viewModel.uploadSalaryAdvanceQuickWorkerPortrait(
+                        data: capturedData,
+                        fileName: "chan-dung-nld-\(Int(Date().timeIntervalSince1970)).\(fmt.ext)",
+                        mimeType: fmt.mime
+                    )
+                }
+            }
+        }
+        .sheet(isPresented: $showDetailPortraitCamera) {
+            CameraPhotoCaptureSheet { capturedData in
+                let fmt = Self.detectImageMimeAndExtension(from: capturedData)
+                Task {
+                    _ = await viewModel.uploadSalaryAdvanceDetailWorkerPortrait(
+                        data: capturedData,
+                        fileName: "chan-dung-nld-\(Int(Date().timeIntervalSince1970)).\(fmt.ext)",
+                        mimeType: fmt.mime
                     )
                 }
             }
@@ -7968,6 +7996,125 @@ struct SalaryAdvanceWorkspaceView: View {
                             .buttonStyle(.plain)
                         }
 
+                        if viewModel.salaryAdvancePaymentMethod == SalaryAdvanceContract.paymentMethodCash,
+                           let worker = selectedWorker {
+                            if !worker.hasPortrait {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Text("NLĐ chưa có ảnh chân dung hồ sơ")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                        Spacer()
+                                        Text("Cần bổ sung để đối chiếu")
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(SemanticColors.warningBg)
+                                            .foregroundColor(SemanticColors.warningText)
+                                            .clipShape(Capsule())
+                                    }
+                                    Text("Ứng lương tiền mặt cần ảnh chân dung chuẩn trong hồ sơ của \(worker.displayName) để Kế toán đối chiếu.")
+                                        .font(.caption2)
+                                        .foregroundColor(SemanticColors.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if let pErr = viewModel.salaryAdvanceQuickPortraitError, !pErr.isEmpty {
+                                        Text(pErr)
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(SemanticColors.dangerText)
+                                    }
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            KeyboardDismissal.dismiss()
+                                            showQuickPortraitCamera = true
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Image(systemName: "camera.fill")
+                                                Text("Chụp ảnh")
+                                            }
+                                            .font(.caption.weight(.bold))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
+                                            .background(theme.primary)
+                                            .foregroundColor(.white)
+                                            .cornerRadius(8)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(viewModel.salaryAdvanceQuickPortraitUploading || viewModel.salaryAdvanceCreateSubmitting)
+
+                                        PhotosPicker(selection: $quickPortraitPhotoItem, matching: .images) {
+                                            HStack(spacing: 5) {
+                                                if viewModel.salaryAdvanceQuickPortraitUploading {
+                                                    ProgressView().scaleEffect(0.75)
+                                                } else {
+                                                    Image(systemName: "arrow.up.circle.fill")
+                                                }
+                                                Text(viewModel.salaryAdvanceQuickPortraitUploading ? "Đang tải ảnh chân dung..." : "Tải ảnh chân dung NLĐ ngay")
+                                                    .lineLimit(1)
+                                                    .minimumScaleFactor(0.8)
+                                            }
+                                            .font(.caption.weight(.bold))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 8)
+                                            .background(Color.white)
+                                            .foregroundColor(theme.primary)
+                                            .cornerRadius(8)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .stroke(theme.primary, lineWidth: 1)
+                                            )
+                                        }
+                                        .disabled(viewModel.salaryAdvanceQuickPortraitUploading || viewModel.salaryAdvanceCreateSubmitting)
+                                        .accessibilityIdentifier("salary_advance_create_upload_portrait_button")
+                                        .onChange(of: quickPortraitPhotoItem) { newItem in
+                                            guard let newItem else { return }
+                                            Task {
+                                                if let data = try? await newItem.loadTransferable(type: Data.self) {
+                                                    let fmt = Self.detectImageMimeAndExtension(from: data)
+                                                    _ = await viewModel.uploadSalaryAdvanceQuickWorkerPortrait(
+                                                        data: data,
+                                                        fileName: "chan-dung-nld-\(Int(Date().timeIntervalSince1970)).\(fmt.ext)",
+                                                        mimeType: fmt.mime
+                                                    )
+                                                } else {
+                                                    viewModel.salaryAdvanceQuickPortraitError = "Không thể đọc dữ liệu ảnh đã chọn. Vui lòng thử ảnh JPEG hoặc PNG khác."
+                                                }
+                                                quickPortraitPhotoItem = nil
+                                            }
+                                        }
+                                    }
+                                    Text("JPEG / PNG · tối đa 10 MB")
+                                        .font(.caption2)
+                                        .foregroundColor(SemanticColors.textMuted)
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(SemanticColors.warningBg.opacity(0.6))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(SemanticColors.warningBorder, lineWidth: 1)
+                                )
+                            } else {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundColor(SemanticColors.successText)
+                                    Text("Hồ sơ NLĐ đã có ảnh chân dung chuẩn — sẵn sàng đối chiếu ứng lương tiền mặt.")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(SemanticColors.successText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(SemanticColors.successBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(SemanticColors.successBorder, lineWidth: 1)
+                                )
+                            }
+                        }
+
                         if viewModel.salaryAdvancePaymentMethod == SalaryAdvanceContract.paymentMethodBankTransfer,
                            let worker = selectedWorker {
                             let bankDesc = SalaryAdvanceContract.describeWorkerBankTransferEligibility(worker)
@@ -8129,11 +8276,63 @@ struct SalaryAdvanceWorkspaceView: View {
             + (viewModel.salaryAdvanceListStateFilter != "ALL" ? 1 : 0)
             + (viewModel.salaryAdvanceListEvidenceFilter != "ALL" ? 1 : 0)
             + (viewModel.salaryAdvanceListCreatorFilter != "ALL" ? 1 : 0)
+        let roleMode = SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(
+            queue: viewModel.salaryAdvanceListQueue,
+            isDisbursingAccountant: viewModel.salaryAdvanceContext?.isDisbursingAccountant == true,
+            isProjectAccountant: viewModel.salaryAdvanceContext?.isProjectAccountant == true
+        )
+        let filterCopy = SalaryAdvanceContract.getSalaryAdvanceCompletionFilterCopy(roleMode)
+        let filteredResult = SalaryAdvanceContract.filterSalaryAdvanceRequests(
+            requests: viewModel.salaryAdvanceRequests,
+            completionFilter: viewModel.salaryAdvanceListCompletionFilter,
+            roleMode: roleMode,
+            requestStateFilter: viewModel.salaryAdvanceListStateFilter,
+            evidenceStateFilter: viewModel.salaryAdvanceListEvidenceFilter,
+            appliedSearch: viewModel.salaryAdvanceListSearch
+        )
 
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 // Collapsible Search & Filter Card
                 VStack(alignment: .leading, spacing: 8) {
+                    // Role-scoped completion filter toolbar (BI commit 67bd81da)
+                    VStack(alignment: .leading, spacing: 5) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(SalaryAdvanceCompletionFilter.allCases, id: \.rawValue) { mode in
+                                    let isSelected = viewModel.salaryAdvanceListCompletionFilter == mode
+                                    let chipTitle: String = {
+                                        switch mode {
+                                        case .pending:
+                                            return "\(filterCopy.pendingLabel) (\(filteredResult.pendingCount))"
+                                        case .completed:
+                                            return "\(filterCopy.completedLabel) (\(filteredResult.completedCount))"
+                                        case .all:
+                                            return "\(filterCopy.allLabel) (\(viewModel.salaryAdvanceRequests.count))"
+                                        }
+                                    }()
+                                    Button {
+                                        viewModel.updateSalaryAdvanceListCompletionFilter(mode)
+                                    } label: {
+                                        Text(chipTitle)
+                                            .font(.caption2.weight(isSelected ? .bold : .medium))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(isSelected ? theme.primary : Color(hex: 0xF1F5F9))
+                                            .foregroundColor(isSelected ? .white : SemanticColors.textSecondary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        if viewModel.salaryAdvanceListCompletionFilter == .pending {
+                            Text(filterCopy.pendingHint)
+                                .font(.caption2)
+                                .foregroundColor(SemanticColors.textMuted)
+                        }
+                    }
+
                     HStack(spacing: 8) {
                         HStack(spacing: 6) {
                             Image(systemName: "magnifyingglass")
@@ -8399,7 +8598,7 @@ struct SalaryAdvanceWorkspaceView: View {
                     }
                     .background(Color.white)
                     .cornerRadius(12)
-                } else if viewModel.salaryAdvanceRequests.isEmpty {
+                } else if filteredResult.visibleRequests.isEmpty {
                     Text("Chưa có yêu cầu ứng lương nào phù hợp với bộ lọc hiện tại.")
                         .font(.subheadline)
                         .foregroundColor(SemanticColors.textSecondary)
@@ -8408,7 +8607,7 @@ struct SalaryAdvanceWorkspaceView: View {
                         .background(Color.white)
                         .cornerRadius(12)
                 } else {
-                    ForEach(viewModel.salaryAdvanceRequests) { req in
+                    ForEach(filteredResult.visibleRequests) { req in
                         requestSummaryCard(req: req, theme: theme)
                     }
 
@@ -8506,7 +8705,15 @@ struct SalaryAdvanceWorkspaceView: View {
                         .font(.caption2)
                         .foregroundColor(SemanticColors.textMuted)
                     Spacer()
-                    if attention.pmNeedsAction, let reason = attention.pmReasonLabel {
+                    if SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(req) {
+                        Text("Thiếu ảnh bill")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(SemanticColors.warningBg)
+                            .foregroundColor(SemanticColors.warningText)
+                            .clipShape(Capsule())
+                    } else if attention.pmNeedsAction, let reason = attention.pmReasonLabel {
                         Text(reason)
                             .font(.caption2.weight(.bold))
                             .padding(.horizontal, 7)
@@ -8835,7 +9042,8 @@ struct SalaryAdvanceWorkspaceView: View {
                     fallbackLabel: "Kế toán"
                 )
                 let disbursedAtStr = req.disbursedAt ?? req.disbursementBatch?.disbursedAt ?? ""
-                let remainingBillSlots = max(0, SalaryAdvanceContract.evidenceMaxPhotosPerBatch - SalaryAdvanceContract.countCurrentCycleEvidencePhotos(detail: detail))
+                // Use accountantBills.count so Disbursing Accountant can still upload bills after REVIEWED (BI cce5cab3)
+                let remainingBillSlots = max(0, SalaryAdvanceContract.evidenceMaxPhotosPerBatch - accountantBills.count)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.seal.fill")
@@ -8844,6 +9052,15 @@ struct SalaryAdvanceWorkspaceView: View {
                         Text(viewer.isPureQldaViewer ? "Kế toán đã chi tiền" : "Đã xác nhận chi tiền")
                             .font(.caption.weight(.bold))
                             .foregroundColor(SemanticColors.successText)
+                        if SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(req) {
+                            Text("Thiếu ảnh bill")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(SemanticColors.warningBg)
+                                .foregroundColor(SemanticColors.warningText)
+                                .clipShape(Capsule())
+                        }
                         Spacer()
                         if !disbursedAtStr.isEmpty {
                             Text(SalaryAdvanceContract.formatDateTimeVi(disbursedAtStr))
@@ -9917,6 +10134,109 @@ struct SalaryAdvanceWorkspaceView: View {
     }
 
     @ViewBuilder
+    private func detailMissingPortraitCard(
+        req: SalaryAdvanceRequestSummary,
+        viewer: SalaryAdvanceViewerPresentation,
+        theme: MiniBiThemePalette
+    ) -> some View {
+        // Matches BI commit 02955862 gating: `isCurrentRequestProjectManager || is_supervisory_viewer`
+        let canUploadPortrait = viewer.isCurrentRequestProjectManager
+            || viewModel.salaryAdvanceContext?.isSupervisoryViewer == true
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "person.crop.circle.badge.exclamationmark")
+                    .font(.caption)
+                    .foregroundColor(SemanticColors.warningText)
+                Text("NLĐ chưa có ảnh chân dung hồ sơ")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(SemanticColors.textPrimary)
+            }
+            Text("Vui lòng bổ sung ảnh chân dung chuẩn trong hồ sơ của \(req.workerDisplayName) (\(req.workerEmployeeCode)) để Kế toán mở khóa xác nhận «Đã đối chiếu».")
+                .font(.caption2)
+                .foregroundColor(SemanticColors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let err = viewModel.salaryAdvanceDetailPortraitError, !err.isEmpty {
+                Text(err)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(SemanticColors.dangerText)
+            }
+            if canUploadPortrait {
+                HStack(spacing: 8) {
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        showDetailPortraitCamera = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "camera.fill")
+                            Text("Chụp ảnh")
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(theme.primary)
+                        .foregroundColor(.white)
+                        .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.salaryAdvanceDetailPortraitUploading)
+
+                    PhotosPicker(selection: $detailPortraitPhotoItem, matching: .images) {
+                        HStack(spacing: 5) {
+                            if viewModel.salaryAdvanceDetailPortraitUploading {
+                                ProgressView().scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "arrow.up.circle.fill")
+                            }
+                            Text(viewModel.salaryAdvanceDetailPortraitUploading ? "Đang tải ảnh hồ sơ..." : "Tải ảnh chân dung NLĐ lên ngay")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.white)
+                        .foregroundColor(theme.primary)
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(theme.primary, lineWidth: 1)
+                        )
+                    }
+                    .disabled(viewModel.salaryAdvanceDetailPortraitUploading)
+                    .accessibilityIdentifier("salary_advance_detail_upload_portrait_button")
+                    .onChange(of: detailPortraitPhotoItem) { newItem in
+                        guard let newItem else { return }
+                        Task {
+                            if let data = try? await newItem.loadTransferable(type: Data.self) {
+                                let fmt = Self.detectImageMimeAndExtension(from: data)
+                                _ = await viewModel.uploadSalaryAdvanceDetailWorkerPortrait(
+                                    data: data,
+                                    fileName: "chan-dung-nld-\(Int(Date().timeIntervalSince1970)).\(fmt.ext)",
+                                    mimeType: fmt.mime
+                                )
+                            } else {
+                                viewModel.salaryAdvanceDetailPortraitError = "Không thể đọc dữ liệu ảnh đã chọn. Vui lòng thử ảnh JPEG hoặc PNG khác."
+                            }
+                            detailPortraitPhotoItem = nil
+                        }
+                    }
+                }
+                Text("JPEG / PNG · tối đa 10 MB · lưu thẳng vào hồ sơ NLĐ")
+                    .font(.caption2)
+                    .foregroundColor(SemanticColors.textMuted)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SemanticColors.warningBg.opacity(0.6))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(SemanticColors.warningBorder, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
     private func requestDetailCashEvidenceCard(
         detail: SalaryAdvanceRequestDetail,
         viewer: SalaryAdvanceViewerPresentation,
@@ -9959,6 +10279,10 @@ struct SalaryAdvanceWorkspaceView: View {
                         .background(evColors.bg)
                         .foregroundColor(evColors.fg)
                         .clipShape(Capsule())
+                }
+
+                if !isBankTransfer, req.workerPortrait?.available != true {
+                    detailMissingPortraitCard(req: req, viewer: viewer, theme: theme)
                 }
 
                 if req.allowedActions.canUploadEvidence {
@@ -10125,20 +10449,24 @@ struct SalaryAdvanceWorkspaceView: View {
                         .clipShape(Capsule())
                 }
 
-                if !isBankTransfer, req.workerPortrait?.available == true {
-                    Text("Ảnh chân dung hồ sơ NLĐ trong hệ thống:")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(SemanticColors.textPrimary)
+                if !isBankTransfer {
+                    if req.workerPortrait?.available == true {
+                        Text("Ảnh chân dung hồ sơ NLĐ trong hệ thống:")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(SemanticColors.textPrimary)
 
-                    AuthenticatedRemoteImageView(
-                        path: SalaryAdvanceContract.buildWorkerPortraitPreviewPath(
-                            requestId: req.requestId,
-                            expectedDocumentId: req.workerPortrait?.documentId
-                        ),
-                        maxHeight: 190,
-                        contentMode: .fit,
-                        previewTitle: "Ảnh chân dung hồ sơ NLĐ"
-                    )
+                        AuthenticatedRemoteImageView(
+                            path: SalaryAdvanceContract.buildWorkerPortraitPreviewPath(
+                                requestId: req.requestId,
+                                expectedDocumentId: req.workerPortrait?.documentId
+                            ),
+                            maxHeight: 190,
+                            contentMode: .fit,
+                            previewTitle: "Ảnh chân dung hồ sơ NLĐ"
+                        )
+                    } else {
+                        detailMissingPortraitCard(req: req, viewer: viewer, theme: theme)
+                    }
                 }
 
                 if !qldaItems.isEmpty {

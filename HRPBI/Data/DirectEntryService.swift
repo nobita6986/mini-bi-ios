@@ -1659,13 +1659,17 @@ public final class DirectEntryService: @unchecked Sendable {
         entryIdUuid: String,
         docType: String,
         attachments: [LocalAttachmentItem],
-        initialEntryVersion: Int? = nil
+        initialEntryVersion: Int? = nil,
+        reason: String? = nil,
+        idempotencyKeyPrefix: String? = nil
     ) async -> MiniBiApiResult<String> {
         let outcome = await uploadEntryDocumentAttachmentsWithVersion(
             entryIdUuid: entryIdUuid,
             docType: docType,
             attachments: attachments,
-            initialEntryVersion: initialEntryVersion
+            initialEntryVersion: initialEntryVersion,
+            reason: reason,
+            idempotencyKeyPrefix: idempotencyKeyPrefix
         )
         return outcome.result
     }
@@ -1674,7 +1678,9 @@ public final class DirectEntryService: @unchecked Sendable {
         entryIdUuid: String,
         docType: String,
         attachments: [LocalAttachmentItem],
-        initialEntryVersion: Int? = nil
+        initialEntryVersion: Int? = nil,
+        reason: String? = nil,
+        idempotencyKeyPrefix: String? = nil
     ) async -> (result: MiniBiApiResult<String>, nextEntryVersion: Int) {
         let fallbackVersion = max(1, initialEntryVersion ?? 1)
         guard !attachments.isEmpty else {
@@ -1751,7 +1757,12 @@ public final class DirectEntryService: @unchecked Sendable {
             }
         }
 
-        let baseIdemKey = UUID().uuidString.lowercased()
+        let cleanPrefix = idempotencyKeyPrefix?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let baseIdemKey = cleanPrefix.isEmpty
+            ? UUID().uuidString.lowercased()
+            : "\(cleanPrefix)-\(UUID().uuidString.lowercased())"
+        let cleanReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reasonValue: Any = cleanReason.isEmpty ? NSNull() : cleanReason
 
         func reserveSlot(version: Int, idemSuffix: String) async -> BackendHttpResponse {
             let initBody: [String: Any] = [
@@ -1759,7 +1770,7 @@ public final class DirectEntryService: @unchecked Sendable {
                 "expected_entry_version": version,
                 "size_bytes": prepared.data.count,
                 "mime_type": prepared.mimeType,
-                "reason": NSNull()
+                "reason": reasonValue
             ]
             return await httpClient.request(
                 method: "POST",
