@@ -7287,6 +7287,7 @@ struct SalaryAdvanceWorkspaceView: View {
     @State private var rejectReasonNote: String = ""
     @State private var evidenceReviewNoteDraft: String = ""
     @State private var evidencePhotoItems: [PhotosPickerItem] = []
+    @State private var topBillPhotoItems: [PhotosPickerItem] = []
     @State private var showEvidenceCamera: Bool = false
 
     // Quick STK / BANK_QR Update Panel (Create SA Screen — PR #154 & #399)
@@ -8621,13 +8622,18 @@ struct SalaryAdvanceWorkspaceView: View {
                         .cornerRadius(12)
                     } else if let detail = viewModel.salaryAdvanceActiveDetail {
                         let req = detail.request
-                        requestDetailSummaryCard(req: req, theme: theme)
+                        let viewer = SalaryAdvanceContract.resolveViewerPresentation(
+                            detail: detail,
+                            context: viewModel.salaryAdvanceContext
+                        )
+                        requestDetailSummaryCard(detail: detail, viewer: viewer, theme: theme)
                         requestDetailPmActionsCard(req: req, theme: theme)
                         if req.paymentMethod.uppercased() == "CASH"
                             || req.allowedActions.canUploadEvidence
                             || req.allowedActions.canReviewEvidence
-                            || !detail.evidenceVersions.isEmpty {
-                            requestDetailCashEvidenceCard(detail: detail, theme: theme)
+                            || !SalaryAdvanceContract.extractQldaHandoverEvidenceItems(detail).isEmpty
+                            || !SalaryAdvanceContract.extractSingleDisbursementAccountantBills(detail).isEmpty {
+                            requestDetailCashEvidenceCard(detail: detail, viewer: viewer, theme: theme)
                         }
                         requestDetailEventsAndMessagesCard(detail: detail, theme: theme)
                     }
@@ -8654,7 +8660,13 @@ struct SalaryAdvanceWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func requestDetailSummaryCard(req: SalaryAdvanceRequestSummary, theme: MiniBiThemePalette) -> some View {
+    private func requestDetailSummaryCard(
+        detail: SalaryAdvanceRequestDetail,
+        viewer: SalaryAdvanceViewerPresentation,
+        theme: MiniBiThemePalette
+    ) -> some View {
+        let req = detail.request
+        let accountantBills = SalaryAdvanceContract.extractSingleDisbursementAccountantBills(detail)
         let stateColors = requestStateTone(req.requestState)
         let evColors = evidenceStateTone(req.evidenceReviewState)
         let accountantNames = req.projectAccountants.map { acc in
@@ -8815,23 +8827,29 @@ struct SalaryAdvanceWorkspaceView: View {
                 .cornerRadius(8)
             }
 
-            if let disbursedAt = req.disbursedAt, !disbursedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if (req.disbursedAt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                || req.disbursementBatch != nil
+                || !accountantBills.isEmpty {
                 let disburser = SalaryAdvanceContract.resolveActorDisplayName(
                     req.disbursedByDisplayName,
                     fallbackLabel: "Kế toán"
                 )
-                VStack(alignment: .leading, spacing: 4) {
+                let disbursedAtStr = req.disbursedAt ?? req.disbursementBatch?.disbursedAt ?? ""
+                let remainingBillSlots = max(0, SalaryAdvanceContract.evidenceMaxPhotosPerBatch - SalaryAdvanceContract.countCurrentCycleEvidencePhotos(detail: detail))
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.caption)
                             .foregroundColor(SemanticColors.successText)
-                        Text("Đã xác nhận chi tiền")
+                        Text(viewer.isPureQldaViewer ? "Kế toán đã chi tiền" : "Đã xác nhận chi tiền")
                             .font(.caption.weight(.bold))
                             .foregroundColor(SemanticColors.successText)
                         Spacer()
-                        Text(SalaryAdvanceContract.formatDateTimeVi(disbursedAt))
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundColor(SemanticColors.successText)
+                        if !disbursedAtStr.isEmpty {
+                            Text(SalaryAdvanceContract.formatDateTimeVi(disbursedAtStr))
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundColor(SemanticColors.successText)
+                        }
                     }
                     Text("Người xác nhận: \(disburser)")
                         .font(.caption)
@@ -8840,6 +8858,157 @@ struct SalaryAdvanceWorkspaceView: View {
                         Text("Ghi chú chi tiền: \(note)")
                             .font(.caption)
                             .foregroundColor(SemanticColors.textSecondary)
+                    }
+
+                    // Multi-bill disbursement batch OR single accountant bills (KT -> QLDA)
+                    if let batch = req.disbursementBatch {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "square.stack.3d.up.fill")
+                                    .font(.caption)
+                                    .foregroundColor(theme.primary)
+                                Text("Đợt chi gộp \(batch.batchCode)")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(theme.primary)
+                                Spacer()
+                                Text("\(batch.requestCount) đơn · \(SalaryAdvanceContract.formatVndAmount(batch.totalAmountVnd))")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textSecondary)
+                            }
+                            if !batch.recipientDisplayName.isEmpty {
+                                Text("Chi cho: \(batch.recipientDisplayName)")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textSecondary)
+                            }
+                            if batch.hasBill {
+                                Text(viewer.isPureQldaViewer ? "Bill Kế toán chuyển tiền cho bạn" : "Chứng từ Kế toán chi tiền (KT → QLDA)")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                let billEntries: [SalaryAdvanceDisbursementBatchBill] = batch.bills.isEmpty
+                                    ? [SalaryAdvanceDisbursementBatchBill(billId: "", uploadedAt: batch.disbursedAt)]
+                                    : batch.bills
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(Array(billEntries.enumerated()), id: \.offset) { idx, billEntry in
+                                            let billPath = SalaryAdvanceContract.buildDisbursementBatchBillPath(
+                                                batchId: batch.batchId,
+                                                billId: billEntry.billId.isEmpty ? nil : billEntry.billId,
+                                                cacheBust: billEntry.uploadedAt.isEmpty ? nil : billEntry.uploadedAt
+                                            )
+                                            VStack(spacing: 3) {
+                                                AuthenticatedRemoteImageView(
+                                                    path: billPath,
+                                                    maxHeight: 88,
+                                                    contentMode: .fill,
+                                                    previewTitle: "Bill chi gộp \(batch.batchCode) · Ảnh #\(idx + 1)"
+                                                )
+                                                .frame(width: 88, height: 88)
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                Text("Ảnh #\(idx + 1)")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundColor(SemanticColors.textPrimary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.white.opacity(0.85))
+                        .cornerRadius(8)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(viewer.isPureQldaViewer ? "Bill Kế toán chuyển tiền cho bạn" : "Chứng từ Kế toán chi tiền (KT → QLDA)")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                Spacer()
+                                if req.allowedActions.canUploadEvidence
+                                    && viewer.hideRedundantDisburserUploadForm
+                                    && remainingBillSlots > 0 {
+                                    PhotosPicker(
+                                        selection: $topBillPhotoItems,
+                                        maxSelectionCount: remainingBillSlots,
+                                        matching: .images
+                                    ) {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "plus.circle.fill")
+                                            Text("Thêm ảnh bill")
+                                        }
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(theme.primary)
+                                        .foregroundColor(.white)
+                                        .clipShape(Capsule())
+                                    }
+                                    .disabled(viewModel.salaryAdvanceEvidenceUploading)
+                                    .accessibilityIdentifier("salary_advance_top_add_bill_button")
+                                    .onChange(of: topBillPhotoItems) { newItems in
+                                        guard !newItems.isEmpty else { return }
+                                        let picked = Array(newItems.prefix(remainingBillSlots))
+                                        Task {
+                                            var payloads: [(data: Data, fileName: String)] = []
+                                            let stamp = Int(Date().timeIntervalSince1970)
+                                            for (idx, item) in picked.enumerated() {
+                                                if let data = try? await item.loadTransferable(type: Data.self) {
+                                                    let fmt = Self.detectImageMimeAndExtension(from: data)
+                                                    payloads.append((data: data, fileName: "bill-kt-\(stamp)-\(idx + 1).\(fmt.ext)"))
+                                                }
+                                            }
+                                            if !payloads.isEmpty {
+                                                await viewModel.uploadSalaryAdvanceEvidenceBatch(payloads)
+                                            }
+                                            topBillPhotoItems = []
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let progressText = viewModel.salaryAdvanceEvidenceUploadProgress,
+                               viewer.hideRedundantDisburserUploadForm,
+                               !progressText.isEmpty {
+                                HStack(spacing: 6) {
+                                    ProgressView().scaleEffect(0.75)
+                                    Text(progressText)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(theme.primary)
+                                }
+                            }
+
+                            if !accountantBills.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(Array(accountantBills.enumerated()), id: \.element.evidenceVersion) { idx, bill in
+                                            VStack(spacing: 3) {
+                                                AuthenticatedRemoteImageView(
+                                                    path: bill.previewUrl,
+                                                    maxHeight: 88,
+                                                    contentMode: .fill,
+                                                    previewTitle: viewer.isPureQldaViewer
+                                                        ? "Bill Kế toán chuyển tiền · Ảnh #\(idx + 1)"
+                                                        : "Chứng từ Kế toán chi tiền · Ảnh #\(idx + 1)"
+                                                )
+                                                .frame(width: 88, height: 88)
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                Text("Ảnh #\(idx + 1)")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundColor(SemanticColors.textPrimary)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text("Kế toán chi tiền chưa đính kèm bill chuyển khoản / phiếu chi lẻ.")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textSecondary)
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.white.opacity(0.85))
+                        .cornerRadius(8)
                     }
                 }
                 .padding(10)
@@ -9748,345 +9917,512 @@ struct SalaryAdvanceWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func requestDetailCashEvidenceCard(detail: SalaryAdvanceRequestDetail, theme: MiniBiThemePalette) -> some View {
+    private func requestDetailCashEvidenceCard(
+        detail: SalaryAdvanceRequestDetail,
+        viewer: SalaryAdvanceViewerPresentation,
+        theme: MiniBiThemePalette
+    ) -> some View {
         let req = detail.request
         let evColors = evidenceStateTone(req.evidenceReviewState)
-        let selectedVer = viewModel.salaryAdvanceSelectedEvidenceVersion
-            ?? req.currentEvidence?.version
-            ?? detail.evidenceVersions.first?.version
-        let activeEvidenceItem = detail.evidenceVersions.first(where: { $0.version == selectedVer })
-
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(
-                    req.paymentMethod.uppercased() == "BANK_TRANSFER"
-                        ? (req.isBorrowedId ? "Chứng từ & Ảnh chứng minh mối quan hệ" : "Bill / Chứng từ chuyển khoản & Đối chiếu")
-                        : "Chứng từ nhận tiền & Đối chiếu"
-                )
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(SemanticColors.textPrimary)
-                Spacer()
-                Text(SalaryAdvanceContract.evidenceReviewStateShortLabel(req.evidenceReviewState))
-                    .font(.caption2.weight(.bold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(evColors.bg)
-                    .foregroundColor(evColors.fg)
-                    .clipShape(Capsule())
+        let isBankTransfer = req.paymentMethod.uppercased() == SalaryAdvanceContract.paymentMethodBankTransfer
+        let accountantBills = SalaryAdvanceContract.extractSingleDisbursementAccountantBills(detail)
+        let qldaItems = SalaryAdvanceContract.extractQldaHandoverEvidenceItems(detail)
+        let activeQldaItem: SalaryAdvanceEvidenceStageItem? = {
+            guard !qldaItems.isEmpty else { return nil }
+            if let sel = viewModel.salaryAdvanceSelectedEvidenceVersion,
+               let matched = qldaItems.first(where: { $0.evidenceVersion == sel }) {
+                return matched
             }
-
-            if req.workerPortrait?.available == true {
-                Text("Ảnh chân dung hồ sơ NLĐ trong hệ thống (v\(req.workerPortrait?.version ?? 1)):")
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(SemanticColors.textPrimary)
-
-                AuthenticatedRemoteImageView(
-                    path: SalaryAdvanceContract.buildWorkerPortraitPreviewPath(
-                        requestId: req.requestId,
-                        expectedDocumentId: req.workerPortrait?.documentId
-                    ),
-                    maxHeight: 190,
-                    contentMode: .fit,
-                    previewTitle: "Ảnh chân dung hồ sơ NLĐ (v\(req.workerPortrait?.version ?? 1))"
-                )
+            return qldaItems.last
+        }()
+        let activeQldaIndex: Int = {
+            guard let activeQldaItem,
+                  let idx = qldaItems.firstIndex(where: { $0.evidenceVersion == activeQldaItem.evidenceVersion }) else {
+                return qldaItems.count
             }
+            return idx + 1
+        }()
 
-            if !detail.evidenceVersions.isEmpty {
-                Divider()
-                Text(
-                    req.paymentMethod.uppercased() == "BANK_TRANSFER" && req.isBorrowedId
-                        ? "Ảnh chứng minh mối quan hệ / chứng từ (\(detail.evidenceVersions.count) phiên bản):"
-                        : "Ảnh chứng từ đã tải (\(detail.evidenceVersions.count) phiên bản):"
-                )
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(SemanticColors.textPrimary)
+        if viewer.isPureQldaViewer {
+            // Radically simplified Step 2 UI for low-tech QLDA viewers (BI PR #155)
+            // Zero raw "Ảnh v1 / Ảnh v2" pills or "(v2 · 490.3 KB)" byte sizes.
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(isBankTransfer ? "Gửi ảnh chuyển tiền cho NLĐ" : "Gửi ảnh giao tiền mặt cho NLĐ")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(SemanticColors.textPrimary)
+                    Spacer()
+                    Text(SalaryAdvanceContract.evidenceSimpleStatusLabel(req.evidenceReviewState))
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(evColors.bg)
+                        .foregroundColor(evColors.fg)
+                        .clipShape(Capsule())
+                }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(detail.evidenceVersions) { ev in
-                            let isSel = ev.version == selectedVer
-                            Button {
-                                viewModel.selectSalaryAdvanceEvidenceVersion(ev.version)
-                            } label: {
-                                Text("Phiên bản v\(ev.version)")
-                                    .font(.caption2.weight(isSel ? .bold : .medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(isSel ? theme.primaryLight : Color(hex: 0xF8FAFC))
-                                    .foregroundColor(isSel ? theme.primary : SemanticColors.textSecondary)
-                                    .cornerRadius(6)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .stroke(isSel ? theme.primary : SemanticColors.borderSubtle, lineWidth: 1)
-                                    )
+                if req.allowedActions.canUploadEvidence {
+                    if let progressText = viewModel.salaryAdvanceEvidenceUploadProgress, !progressText.isEmpty {
+                        HStack(spacing: 6) {
+                            ProgressView().scaleEffect(0.75)
+                            Text(progressText)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(theme.primary)
+                        }
+                    }
+
+                    if let evErr = viewModel.salaryAdvanceEvidenceError, !evErr.isEmpty {
+                        Text(evErr)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                    }
+
+                    TextField(
+                        "Ghi chú ngắn (không bắt buộc)...",
+                        text: Binding(
+                            get: { viewModel.salaryAdvanceEvidenceCaptionDraft },
+                            set: { viewModel.updateSalaryAdvanceEvidenceCaptionDraft($0) }
+                        )
+                    )
+                    .focused($focusedField, equals: .evidenceCaption)
+                    .font(.subheadline)
+                    .padding(10)
+                    .background(Color(hex: 0xF8FAFC))
+                    .cornerRadius(8)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                    )
+                    .id(FocusedField.evidenceCaption)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            KeyboardDismissal.dismiss()
+                            showEvidenceCamera = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "camera.fill")
+                                Text("Chụp ảnh")
                             }
-                            .buttonStyle(.plain)
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(theme.primary)
+                            .foregroundColor(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.salaryAdvanceEvidenceUploading)
+
+                        PhotosPicker(
+                            selection: $evidencePhotoItems,
+                            maxSelectionCount: SalaryAdvanceContract.evidenceMaxPhotosPerBatch,
+                            matching: .images
+                        ) {
+                            HStack(spacing: 6) {
+                                if viewModel.salaryAdvanceEvidenceUploading {
+                                    ProgressView().scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: "photo.on.rectangle.angled")
+                                }
+                                Text("Chọn ảnh (nhiều ảnh)")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(Color(hex: 0xEBF3FB))
+                            .foregroundColor(Color(hex: 0x1E6BB8))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .disabled(viewModel.salaryAdvanceEvidenceUploading)
+                        .onChange(of: evidencePhotoItems) { newItems in
+                            guard !newItems.isEmpty else { return }
+                            let picked = Array(newItems.prefix(SalaryAdvanceContract.evidenceMaxPhotosPerBatch))
+                            Task {
+                                var payloads: [(data: Data, fileName: String)] = []
+                                let stamp = Int(Date().timeIntervalSince1970)
+                                for (idx, item) in picked.enumerated() {
+                                    if let data = try? await item.loadTransferable(type: Data.self) {
+                                        let fmt = Self.detectImageMimeAndExtension(from: data)
+                                        payloads.append((data: data, fileName: "chung-tu-qlda-\(stamp)-\(idx + 1).\(fmt.ext)"))
+                                    }
+                                }
+                                if !payloads.isEmpty {
+                                    await viewModel.uploadSalaryAdvanceEvidenceBatch(payloads)
+                                }
+                                evidencePhotoItems = []
+                            }
                         }
                     }
                 }
 
-                if let selectedVer {
-                    AuthenticatedRemoteImageView(
-                        path: SalaryAdvanceContract.buildEvidencePhotoPreviewPath(requestId: req.requestId, version: selectedVer),
-                        maxHeight: 230,
-                        contentMode: .fit,
-                        previewTitle: "Ảnh chứng từ ứng lương (v\(selectedVer))"
-                    )
-                }
+                Divider()
 
-                if let activeEv = activeEvidenceItem {
-                    Text("Tải lên bởi: \(SalaryAdvanceContract.resolveActorDisplayName(activeEv.uploadedByDisplayName, fallbackLabel: "QLDA")) · \(SalaryAdvanceContract.formatDateTimeVi(activeEv.uploadedAt)) · \(SalaryAdvanceContract.formatFileSizeBytes(activeEv.sizeBytes))")
-                        .font(.caption2)
-                        .foregroundColor(SemanticColors.textSecondary)
-                    if let note = activeEv.captionNote, !note.isEmpty {
-                        Text("Ghi chú ảnh: \(note)")
-                            .font(.caption)
-                            .foregroundColor(SemanticColors.textPrimary)
-                    }
-                }
-            } else {
-                Text(
-                    req.paymentMethod.uppercased() == "BANK_TRANSFER"
-                        ? "Chưa có ảnh Bill / chứng từ chuyển khoản (tùy chọn)."
-                        : "Chưa có ảnh chứng từ nhận tiền mặt được tải lên."
-                )
+                Text("Ảnh bạn đã gửi cho NLĐ (\(qldaItems.count) ảnh)")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(SemanticColors.textPrimary)
+
+                if qldaItems.isEmpty {
+                    Text(
+                        isBankTransfer
+                            ? "Bạn chưa gửi ảnh chuyển tiền cho NLĐ. Hãy bấm «Chụp ảnh» hoặc «Chọn ảnh (nhiều ảnh)» ở trên để gửi."
+                            : "Bạn chưa gửi ảnh giao tiền mặt cho NLĐ. Hãy bấm «Chụp ảnh» hoặc «Chọn ảnh (nhiều ảnh)» ở trên để gửi."
+                    )
                     .font(.caption)
                     .foregroundColor(SemanticColors.textSecondary)
-            }
-
-            if req.allowedActions.canUploadEvidence {
-                Divider()
-                let uploadTitle: String = {
-                    if req.paymentMethod.uppercased() == "BANK_TRANSFER" && req.isBorrowedId {
-                        return detail.evidenceVersions.isEmpty
-                            ? "Tải ảnh chứng minh mối quan hệ (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
-                            : "Tải thêm ảnh chứng từ / mối quan hệ (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
-                    }
-                    if req.paymentMethod.uppercased() == "BANK_TRANSFER" {
-                        return detail.evidenceVersions.isEmpty
-                            ? "Tải ảnh Bill / chứng từ chuyển khoản (tùy chọn · tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh)"
-                            : "Tải thêm ảnh Bill / chứng từ chuyển khoản (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh)"
-                    }
-                    return detail.evidenceVersions.isEmpty
-                        ? "Tải ảnh NLĐ lúc nhận tiền mặt (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
-                        : "Tải thêm ảnh chứng từ nhận tiền (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
-                }()
-                Text(uploadTitle)
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(theme.primary)
-
-                Text("Chọn tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi (JPG, PNG · ≤ 10 MB/ảnh).")
-                    .font(.caption2)
-                    .foregroundColor(SemanticColors.textSecondary)
-
-                if let progressText = viewModel.salaryAdvanceEvidenceUploadProgress, !progressText.isEmpty {
-                    HStack(spacing: 6) {
-                        ProgressView().scaleEffect(0.75)
-                        Text(progressText)
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(theme.primary)
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                if let evErr = viewModel.salaryAdvanceEvidenceError, !evErr.isEmpty {
-                    Text(evErr)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(SemanticColors.dangerText)
-                }
-
-                TextField(
-                    "Ghi chú kèm ảnh nhận tiền (tùy chọn)...",
-                    text: Binding(
-                        get: { viewModel.salaryAdvanceEvidenceCaptionDraft },
-                        set: { viewModel.updateSalaryAdvanceEvidenceCaptionDraft($0) }
-                    )
-                )
-                .focused($focusedField, equals: .evidenceCaption)
-                .font(.subheadline)
-                .padding(10)
-                .background(Color(hex: 0xF8FAFC))
-                .cornerRadius(8)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                )
-                .id(FocusedField.evidenceCaption)
-
-                HStack(spacing: 8) {
-                    Button {
-                        KeyboardDismissal.dismiss()
-                        showEvidenceCamera = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "camera.fill")
-                            Text("Chụp ảnh")
-                        }
-                        .font(.caption.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(theme.primary)
-                        .foregroundColor(.white)
-                        .cornerRadius(8)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(viewModel.salaryAdvanceEvidenceUploading)
-
-                    PhotosPicker(
-                        selection: $evidencePhotoItems,
-                        maxSelectionCount: SalaryAdvanceContract.evidenceMaxPhotosPerBatch,
-                        matching: .images
-                    ) {
-                        HStack(spacing: 5) {
-                            if viewModel.salaryAdvanceEvidenceUploading {
-                                ProgressView().scaleEffect(0.8)
-                            } else {
-                                Image(systemName: "photo.on.rectangle.angled")
-                            }
-                            Text(
-                                viewModel.salaryAdvanceEvidenceUploading
-                                    ? (viewModel.salaryAdvanceEvidenceUploadProgress ?? "Đang tải...")
-                                    : "Chọn tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh"
-                            )
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .font(.caption.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Color(hex: 0xEBF3FB))
-                        .foregroundColor(Color(hex: 0x1E6BB8))
-                        .cornerRadius(8)
-                    }
-                    .disabled(viewModel.salaryAdvanceEvidenceUploading)
-                    .onChange(of: evidencePhotoItems) { newItems in
-                        guard !newItems.isEmpty else { return }
-                        let picked = Array(newItems.prefix(SalaryAdvanceContract.evidenceMaxPhotosPerBatch))
-                        Task {
-                            var payloads: [(data: Data, fileName: String)] = []
-                            let stamp = Int(Date().timeIntervalSince1970)
-                            for (idx, item) in picked.enumerated() {
-                                if let data = try? await item.loadTransferable(type: Data.self) {
-                                    payloads.append((data: data, fileName: "chung-tu-\(stamp)-\(idx + 1).jpg"))
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(hex: 0xF8FAFC))
+                    .cornerRadius(8)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8)], spacing: 8) {
+                        ForEach(Array(qldaItems.enumerated()), id: \.element.evidenceVersion) { idx, item in
+                            VStack(alignment: .leading, spacing: 3) {
+                                AuthenticatedRemoteImageView(
+                                    path: item.previewUrl,
+                                    maxHeight: 96,
+                                    contentMode: .fill,
+                                    previewTitle: "Ảnh bạn gửi cho NLĐ · Ảnh #\(idx + 1)"
+                                )
+                                .frame(height: 96)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                Text("Ảnh #\(idx + 1)")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                if let note = item.captionNote, !note.isEmpty {
+                                    Text(note)
+                                        .font(.caption2)
+                                        .foregroundColor(SemanticColors.textSecondary)
+                                        .lineLimit(1)
                                 }
                             }
-                            if !payloads.isEmpty {
-                                await viewModel.uploadSalaryAdvanceEvidenceBatch(payloads)
-                            }
-                            evidencePhotoItems = []
                         }
                     }
                 }
             }
-
-            if req.allowedActions.canReviewEvidence {
-                Divider()
-                Text("Đối chiếu chứng từ (Kế toán dự án)")
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(theme.primary)
-
-                if !req.allowedActions.canUploadEvidence,
-                   let evErr = viewModel.salaryAdvanceEvidenceError,
-                   !evErr.isEmpty {
-                    Text(evErr)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(SemanticColors.dangerText)
+            .padding(14)
+            .background(Color.white)
+            .cornerRadius(12)
+        } else {
+            // Accountant / Disburser / Admin / BoD Comparison & Review View (BI PR #155)
+            // Strictly shows ONLY QLDA handover photos here; Disbursing Accountant bills live in top card.
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(
+                        isBankTransfer
+                            ? "Đối chiếu tài khoản thụ hưởng & ảnh QLDA chuyển tiền cho NLĐ"
+                            : "Đối chiếu ảnh chân dung & ảnh QLDA giao tiền cho NLĐ"
+                    )
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(SemanticColors.textPrimary)
+                    Spacer()
+                    Text(SalaryAdvanceContract.evidenceSimpleStatusLabel(req.evidenceReviewState))
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(evColors.bg)
+                        .foregroundColor(evColors.fg)
+                        .clipShape(Capsule())
                 }
 
-                TextField(
-                    "Ghi chú đối chiếu (tùy chọn, tối đa 1.000 ký tự)...",
-                    text: Binding(
-                        get: { evidenceReviewNoteDraft },
-                        set: { evidenceReviewNoteDraft = String($0.prefix(1000)) }
-                    ),
-                    axis: .vertical
-                )
-                .lineLimit(2...4)
-                .focused($focusedField, equals: .evidenceReviewNote)
-                .font(.subheadline)
-                .padding(10)
-                .background(Color(hex: 0xF8FAFC))
-                .cornerRadius(8)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                )
-                .id(FocusedField.evidenceReviewNote)
-
-                HStack(spacing: 8) {
-                    Button {
-                        KeyboardDismissal.dismiss()
-                        let noteToSend = evidenceReviewNoteDraft
-                        Task {
-                            let ok = await viewModel.submitSalaryAdvanceEvidenceReview(
-                                decision: "REVIEWED",
-                                note: noteToSend
-                            )
-                            if ok {
-                                evidenceReviewNoteDraft = ""
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if viewModel.salaryAdvanceEvidenceReviewSubmitting {
-                                ProgressView().tint(.white).scaleEffect(0.8)
-                            } else {
-                                Image(systemName: "checkmark.seal.fill")
-                            }
-                            Text("Xác nhận đã đối chiếu")
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
+                if !isBankTransfer, req.workerPortrait?.available == true {
+                    Text("Ảnh chân dung hồ sơ NLĐ trong hệ thống:")
                         .font(.caption.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(SemanticColors.successText)
-                        .foregroundColor(.white)
-                        .cornerRadius(8)
+                        .foregroundColor(SemanticColors.textPrimary)
+
+                    AuthenticatedRemoteImageView(
+                        path: SalaryAdvanceContract.buildWorkerPortraitPreviewPath(
+                            requestId: req.requestId,
+                            expectedDocumentId: req.workerPortrait?.documentId
+                        ),
+                        maxHeight: 190,
+                        contentMode: .fit,
+                        previewTitle: "Ảnh chân dung hồ sơ NLĐ"
+                    )
+                }
+
+                if !qldaItems.isEmpty {
+                    Divider()
+                    Text("Ảnh QLDA gửi cho NLĐ (\(qldaItems.count) ảnh):")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(SemanticColors.textPrimary)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(qldaItems.enumerated()), id: \.element.evidenceVersion) { idx, item in
+                                let isSel = item.evidenceVersion == activeQldaItem?.evidenceVersion
+                                Button {
+                                    viewModel.selectSalaryAdvanceEvidenceVersion(item.evidenceVersion)
+                                } label: {
+                                    Text("Ảnh #\(idx + 1)")
+                                        .font(.caption2.weight(isSel ? .bold : .medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(isSel ? theme.primaryLight : Color(hex: 0xF8FAFC))
+                                        .foregroundColor(isSel ? theme.primary : SemanticColors.textSecondary)
+                                        .cornerRadius(6)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .stroke(isSel ? theme.primary : SemanticColors.borderSubtle, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(viewModel.salaryAdvanceEvidenceReviewSubmitting || viewModel.salaryAdvanceEvidenceUploading)
-                    .accessibilityIdentifier("salary_advance_evidence_review_approve_button")
 
-                    Button {
-                        KeyboardDismissal.dismiss()
-                        let trimmedNote = evidenceReviewNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Task {
-                            let ok = await viewModel.submitSalaryAdvanceEvidenceReview(
-                                decision: "RETAKE_REQUIRED",
-                                note: trimmedNote.isEmpty ? nil : trimmedNote
-                            )
-                            if ok {
-                                evidenceReviewNoteDraft = ""
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
-                            Text("Yêu cầu chụp lại")
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .font(.caption.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(SemanticColors.warningBg)
-                        .foregroundColor(SemanticColors.warningText)
-                        .cornerRadius(8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(SemanticColors.warningBorder, lineWidth: 1)
+                    if let activeQldaItem {
+                        AuthenticatedRemoteImageView(
+                            path: activeQldaItem.previewUrl,
+                            maxHeight: 230,
+                            contentMode: .fit,
+                            previewTitle: "Ảnh QLDA gửi cho NLĐ · Ảnh #\(activeQldaIndex)"
                         )
+                        Text("QLDA gửi cho NLĐ: \(activeQldaItem.uploadedByDisplayName) · \(SalaryAdvanceContract.formatDateTimeVi(activeQldaItem.uploadedAt))")
+                            .font(.caption2)
+                            .foregroundColor(SemanticColors.textSecondary)
+                        if let note = activeQldaItem.captionNote, !note.isEmpty {
+                            Text("Ghi chú ảnh: \(note)")
+                                .font(.caption)
+                                .foregroundColor(SemanticColors.textPrimary)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(viewModel.salaryAdvanceEvidenceReviewSubmitting || viewModel.salaryAdvanceEvidenceUploading)
-                    .accessibilityIdentifier("salary_advance_evidence_review_retake_button")
+                } else {
+                    if isBankTransfer && !accountantBills.isEmpty {
+                        Text("QLDA chưa gửi ảnh chuyển tiền cho NLĐ. Kế toán chi tiền đã đính kèm \(accountantBills.count) bill ở mục Chứng từ Kế toán chi tiền phía trên (nếu KT chuyển thẳng cho NLĐ thì đối chiếu trực tiếp bill đó).")
+                            .font(.caption)
+                            .foregroundColor(SemanticColors.infoText)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.infoBg)
+                            .cornerRadius(8)
+                    } else {
+                        Text(
+                            isBankTransfer
+                                ? "QLDA chưa gửi ảnh chuyển tiền cho NLĐ."
+                                : "Chưa có ảnh QLDA giao tiền mặt cho NLĐ."
+                        )
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.textSecondary)
+                    }
+                }
+
+                // Hide duplicate upload panel for Disbursing Accountant on already-disbursed requests (PR #155)
+                if req.allowedActions.canUploadEvidence && !viewer.hideRedundantDisburserUploadForm {
+                    Divider()
+                    let uploadTitle = isBankTransfer
+                        ? "Tải ảnh Bill / chứng từ chuyển khoản (tùy chọn · tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh)"
+                        : "Tải ảnh giao tiền mặt (tối đa \(SalaryAdvanceContract.evidenceMaxPhotosPerBatch) ảnh/lần gửi)"
+                    Text(uploadTitle)
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(theme.primary)
+
+                    if let progressText = viewModel.salaryAdvanceEvidenceUploadProgress, !progressText.isEmpty {
+                        HStack(spacing: 6) {
+                            ProgressView().scaleEffect(0.75)
+                            Text(progressText)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(theme.primary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    if let evErr = viewModel.salaryAdvanceEvidenceError, !evErr.isEmpty {
+                        Text(evErr)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                    }
+
+                    TextField(
+                        "Ghi chú kèm ảnh (tùy chọn)...",
+                        text: Binding(
+                            get: { viewModel.salaryAdvanceEvidenceCaptionDraft },
+                            set: { viewModel.updateSalaryAdvanceEvidenceCaptionDraft($0) }
+                        )
+                    )
+                    .focused($focusedField, equals: .evidenceCaption)
+                    .font(.subheadline)
+                    .padding(10)
+                    .background(Color(hex: 0xF8FAFC))
+                    .cornerRadius(8)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                    )
+                    .id(FocusedField.evidenceCaption)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            KeyboardDismissal.dismiss()
+                            showEvidenceCamera = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "camera.fill")
+                                Text("Chụp ảnh")
+                            }
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(theme.primary)
+                            .foregroundColor(.white)
+                            .cornerRadius(8)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.salaryAdvanceEvidenceUploading)
+
+                        PhotosPicker(
+                            selection: $evidencePhotoItems,
+                            maxSelectionCount: SalaryAdvanceContract.evidenceMaxPhotosPerBatch,
+                            matching: .images
+                        ) {
+                            HStack(spacing: 5) {
+                                if viewModel.salaryAdvanceEvidenceUploading {
+                                    ProgressView().scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: "photo.on.rectangle.angled")
+                                }
+                                Text("Chọn ảnh (nhiều ảnh)")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color(hex: 0xEBF3FB))
+                            .foregroundColor(Color(hex: 0x1E6BB8))
+                            .cornerRadius(8)
+                        }
+                        .disabled(viewModel.salaryAdvanceEvidenceUploading)
+                        .onChange(of: evidencePhotoItems) { newItems in
+                            guard !newItems.isEmpty else { return }
+                            let picked = Array(newItems.prefix(SalaryAdvanceContract.evidenceMaxPhotosPerBatch))
+                            Task {
+                                var payloads: [(data: Data, fileName: String)] = []
+                                let stamp = Int(Date().timeIntervalSince1970)
+                                for (idx, item) in picked.enumerated() {
+                                    if let data = try? await item.loadTransferable(type: Data.self) {
+                                        let fmt = Self.detectImageMimeAndExtension(from: data)
+                                        payloads.append((data: data, fileName: "chung-tu-\(stamp)-\(idx + 1).\(fmt.ext)"))
+                                    }
+                                }
+                                if !payloads.isEmpty {
+                                    await viewModel.uploadSalaryAdvanceEvidenceBatch(payloads)
+                                }
+                                evidencePhotoItems = []
+                            }
+                        }
+                    }
+                }
+
+                if req.allowedActions.canReviewEvidence {
+                    Divider()
+                    Text("Đối chiếu chứng từ (Kế toán dự án)")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(theme.primary)
+
+                    if !(req.allowedActions.canUploadEvidence && !viewer.hideRedundantDisburserUploadForm),
+                       let evErr = viewModel.salaryAdvanceEvidenceError,
+                       !evErr.isEmpty {
+                        Text(evErr)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                    }
+
+                    TextField(
+                        "Ghi chú đối chiếu (tùy chọn, tối đa 1.000 ký tự)...",
+                        text: Binding(
+                            get: { evidenceReviewNoteDraft },
+                            set: { evidenceReviewNoteDraft = String($0.prefix(1000)) }
+                        ),
+                        axis: .vertical
+                    )
+                    .lineLimit(2...4)
+                    .focused($focusedField, equals: .evidenceReviewNote)
+                    .font(.subheadline)
+                    .padding(10)
+                    .background(Color(hex: 0xF8FAFC))
+                    .cornerRadius(8)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                    )
+                    .id(FocusedField.evidenceReviewNote)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            KeyboardDismissal.dismiss()
+                            let noteToSend = evidenceReviewNoteDraft
+                            Task {
+                                let ok = await viewModel.submitSalaryAdvanceEvidenceReview(
+                                    decision: "REVIEWED",
+                                    note: noteToSend
+                                )
+                                if ok {
+                                    evidenceReviewNoteDraft = ""
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if viewModel.salaryAdvanceEvidenceReviewSubmitting {
+                                    ProgressView().tint(.white).scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: "checkmark.seal.fill")
+                                }
+                                Text("Xác nhận đã đối chiếu")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(SemanticColors.successText)
+                            .foregroundColor(.white)
+                            .cornerRadius(8)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.salaryAdvanceEvidenceReviewSubmitting || viewModel.salaryAdvanceEvidenceUploading)
+                        .accessibilityIdentifier("salary_advance_evidence_review_approve_button")
+
+                        Button {
+                            KeyboardDismissal.dismiss()
+                            let trimmedNote = evidenceReviewNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Task {
+                                let ok = await viewModel.submitSalaryAdvanceEvidenceReview(
+                                    decision: "RETAKE_REQUIRED",
+                                    note: trimmedNote.isEmpty ? nil : trimmedNote
+                                )
+                                if ok {
+                                    evidenceReviewNoteDraft = ""
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
+                                Text("Yêu cầu chụp lại")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(SemanticColors.warningBg)
+                            .foregroundColor(SemanticColors.warningText)
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(SemanticColors.warningBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.salaryAdvanceEvidenceReviewSubmitting || viewModel.salaryAdvanceEvidenceUploading)
+                        .accessibilityIdentifier("salary_advance_evidence_review_retake_button")
+                    }
                 }
             }
+            .padding(14)
+            .background(Color.white)
+            .cornerRadius(12)
         }
-        .padding(14)
-        .background(Color.white)
-        .cornerRadius(12)
     }
 
     @ViewBuilder

@@ -3077,4 +3077,221 @@ extension HRPBTests {
         XCTAssertTrue(sentKeys.isSubset(of: allowedHistoryKeys))
         XCTAssertTrue(sentKeys.contains("year_month"))
     }
+
+    // MARK: - BI PR #155 (25f84d04) Two-Stage Evidence Separation, Multi-Bill Batch & Simplified QLDA UI
+
+    func testPr155Sync_TwoStageEvidenceSeparationBatchBillsAndViewerPresentation() throws {
+        let events: [SalaryAdvanceEventItem] = [
+            SalaryAdvanceEventItem(
+                eventId: "ev-kt-1",
+                eventSeq: 1,
+                eventType: "EVIDENCE_UPLOADED",
+                actorUserId: "u-kt",
+                actorDisplayName: "Nguyễn Thị Thúy Quỳnh",
+                actorRole: "PROJECT_ACCOUNTANT",
+                evidenceVersion: 1,
+                evidenceKind: "BANK_TRANSFER_RECEIPT",
+                createdAt: "2026-12-29T01:00:00Z"
+            ),
+            SalaryAdvanceEventItem(
+                eventId: "ev-pm-2",
+                eventSeq: 2,
+                eventType: "EVIDENCE_UPLOADED",
+                actorUserId: "u-pm",
+                actorDisplayName: "Đỗ Đức Thuận",
+                actorRole: "PROJECT_MANAGER",
+                evidenceVersion: 2,
+                evidenceKind: "BANK_TRANSFER_RECEIPT", // Even on BANK_TRANSFER_RECEIPT, PM MUST stay in QLDA stage!
+                createdAt: "2026-12-29T01:10:00Z"
+            ),
+            SalaryAdvanceEventItem(
+                eventId: "ev-bod-3",
+                eventSeq: 3,
+                eventType: "EVIDENCE_UPLOADED",
+                actorUserId: "u-bod",
+                actorDisplayName: "Ban Giám đốc",
+                actorRole: "ADMIN_BOD",
+                evidenceVersion: 3,
+                evidenceKind: "CASH_HANDOVER_PHOTO",
+                createdAt: "2026-12-29T01:20:00Z"
+            ),
+            SalaryAdvanceEventItem(
+                eventId: "ev-pm-4",
+                eventSeq: 4,
+                eventType: "EVIDENCE_UPLOADED",
+                actorUserId: "u-pm",
+                actorDisplayName: "Đỗ Đức Thuận",
+                actorRole: "PROJECT_MANAGER",
+                evidenceVersion: 4,
+                evidenceKind: "CASH_HANDOVER_PHOTO",
+                createdAt: "2026-12-29T01:30:00Z"
+            )
+        ]
+
+        // 1. Strict actor_role separation for CASH
+        let cashDetail = SalaryAdvanceRequestDetail(
+            request: SalaryAdvanceRequestSummary(
+                requestId: "req-pr155-cash",
+                projectId: "proj-155",
+                projectDisplayName: "Luxshare BG",
+                workerEntryId: "w-155",
+                workerEmployeeCode: "hrp-155",
+                workerDisplayName: "Lê Văn A",
+                requestedAmountVnd: "2000000",
+                paymentMethod: "CASH",
+                initialContent: "",
+                requestState: "APPROVED",
+                evidenceReviewState: "PENDING_REVIEW",
+                version: 5,
+                createdByUserId: "u-pm",
+                createdByDisplayName: "Đỗ Đức Thuận",
+                workerAdvance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary(),
+                allowedActions: SalaryAdvanceAllowedActions(canUploadEvidence: true),
+                lastActivityAt: "2026-12-29T01:30:00Z",
+                createdAt: "2026-12-29T00:50:00Z",
+                updatedAt: "2026-12-29T01:30:00Z",
+                disbursedAt: "2026-12-29T01:00:00Z"
+            ),
+            events: events,
+            evidenceVersions: [],
+            workerAdvance30dSummary: nil,
+            replayed: false
+        )
+
+        let cashAcctBills = SalaryAdvanceContract.extractSingleDisbursementAccountantBills(cashDetail)
+        let cashQldaPhotos = SalaryAdvanceContract.extractQldaHandoverEvidenceItems(cashDetail)
+        XCTAssertEqual(cashAcctBills.map(\.evidenceVersion), [3, 1]) // descending newest-first
+        XCTAssertEqual(cashQldaPhotos.map(\.evidenceVersion), [2, 4]) // ascending for "Ảnh #1", "Ảnh #2"
+        XCTAssertEqual(cashQldaPhotos.first?.uploadedByDisplayName, "Đỗ Đức Thuận")
+        XCTAssertEqual(cashAcctBills.first?.previewUrl, "/api/salary-advance/requests/req-pr155-cash/evidence/3/preview")
+
+        // 2. Strict actor_role separation for BANK_TRANSFER (PM BANK_TRANSFER_RECEIPT MUST NOT leak to KT bills!)
+        let bankDetail = SalaryAdvanceContract.parseRequestDetail([
+            "ok": true,
+            "data": [
+                "request": [
+                    "request_id": "req-pr155-bank",
+                    "project_id": "proj-155",
+                    "project_display_name": "Luxshare BG",
+                    "worker_entry_id": "w-155",
+                    "worker_employee_code": "hrp-155",
+                    "worker_display_name": "Lê Văn A",
+                    "requested_amount_vnd": "3000000",
+                    "payment_method": "BANK_TRANSFER",
+                    "request_state": "APPROVED",
+                    "evidence_review_state": "REVIEWED",
+                    "version": 6,
+                    "disbursed_at": "2026-12-29T01:00:00Z",
+                    "disbursement_batch": [
+                        "batch_id": "batch-155",
+                        "batch_code": "CHI-20261229-01",
+                        "recipient_user_id": "u-pm",
+                        "recipient_display_name": "Đỗ Đức Thuận",
+                        "total_amount_vnd": "5000000",
+                        "request_count": 2,
+                        "has_bill": true,
+                        "bill_count": 2,
+                        "disbursed_at": "2026-12-29T01:00:00Z",
+                        "bills": [
+                            [
+                                "bill_id": "bill-a1",
+                                "bill_mime_type": "image/jpeg",
+                                "bill_size_bytes": 123456,
+                                "uploaded_at": "2026-12-29T01:01:00Z",
+                                "uploaded_by_user_id": "u-kt",
+                                "uploaded_by_display_name": "Nguyễn Thị Thúy Quỳnh"
+                            ],
+                            [
+                                "bill_id": "bill-b2",
+                                "bill_mime_type": "image/png",
+                                "bill_size_bytes": 65432,
+                                "uploaded_at": "2026-12-29T01:02:00Z",
+                                "uploaded_by_user_id": "u-kt",
+                                "uploaded_by_display_name": "Nguyễn Thị Thúy Quỳnh"
+                            ]
+                        ]
+                    ]
+                ],
+                "events": [
+                    [
+                        "event_id": "ev-b-1",
+                        "event_seq": 1,
+                        "event_type": "EVIDENCE_UPLOADED",
+                        "actor_user_id": "u-kt",
+                        "actor_display_name": "Nguyễn Thị Thúy Quỳnh",
+                        "actor_role": "PROJECT_ACCOUNTANT",
+                        "evidence_version": 1,
+                        "evidence_kind": "BANK_TRANSFER_RECEIPT",
+                        "created_at": "2026-12-29T01:00:00Z"
+                    ],
+                    [
+                        "event_id": "ev-b-2",
+                        "event_seq": 2,
+                        "event_type": "EVIDENCE_UPLOADED",
+                        "actor_user_id": "u-pm",
+                        "actor_display_name": "Đỗ Đức Thuận",
+                        "actor_role": "PROJECT_MANAGER",
+                        "evidence_version": 2,
+                        "evidence_kind": "BANK_TRANSFER_RECEIPT",
+                        "created_at": "2026-12-29T01:05:00Z"
+                    ]
+                ]
+            ]
+        ])
+
+        let bankAcctBills = SalaryAdvanceContract.extractSingleDisbursementAccountantBills(bankDetail)
+        let bankQldaPhotos = SalaryAdvanceContract.extractQldaHandoverEvidenceItems(bankDetail)
+        XCTAssertEqual(bankAcctBills.map(\.evidenceVersion), [1])
+        XCTAssertEqual(bankQldaPhotos.map(\.evidenceVersion), [2])
+
+        // 3. Multi-bill batch parsing & `?bill_id=` stream URL + `/bill` fallback
+        let batch = try XCTUnwrap(bankDetail.request.disbursementBatch)
+        XCTAssertEqual(batch.batchId, "batch-155")
+        XCTAssertEqual(batch.batchCode, "CHI-20261229-01")
+        XCTAssertEqual(batch.requestCount, 2)
+        XCTAssertEqual(batch.totalAmountVnd, "5000000")
+        XCTAssertEqual(batch.billCount, 2)
+        XCTAssertEqual(batch.bills.count, 2)
+        XCTAssertTrue(batch.hasBill)
+        XCTAssertEqual(
+            SalaryAdvanceContract.buildDisbursementBatchBillPath(batchId: "batch-155", billId: "bill-a1"),
+            "/api/salary-advance/disbursement-batches/batch-155/bill?bill_id=bill-a1"
+        )
+        XCTAssertEqual(
+            SalaryAdvanceContract.buildDisbursementBatchBillPath(batchId: "batch-155", billId: nil),
+            "/api/salary-advance/disbursement-batches/batch-155/bill"
+        )
+
+        // 4. Viewer presentation gating (`isPureQldaViewer` vs `hideRedundantDisburserUploadForm`)
+        let purePmCtx = SalaryAdvanceActorContext(
+            appUserId: "u-pm",
+            displayName: "Đỗ Đức Thuận",
+            isProjectManager: true,
+            isProjectAccountant: false,
+            isDisbursingAccountant: false,
+            isSupervisoryViewer: false,
+            managedProjects: [SalaryAdvanceManagedProjectOption(projectId: "proj-155", displayName: "Luxshare BG")]
+        )
+        let purePmPresentation = SalaryAdvanceContract.resolveViewerPresentation(detail: cashDetail, context: purePmCtx)
+        XCTAssertTrue(purePmPresentation.isCurrentRequestProjectManager)
+        XCTAssertTrue(purePmPresentation.isPureQldaViewer)
+        XCTAssertFalse(purePmPresentation.hideRedundantDisburserUploadForm)
+
+        let disburserCtx = SalaryAdvanceActorContext(
+            appUserId: "u-disb",
+            displayName: "Kế toán chi tiền",
+            isProjectManager: false,
+            isProjectAccountant: false,
+            isDisbursingAccountant: true,
+            isSupervisoryViewer: false
+        )
+        let disburserPresentation = SalaryAdvanceContract.resolveViewerPresentation(detail: cashDetail, context: disburserCtx)
+        XCTAssertFalse(disburserPresentation.isPureQldaViewer)
+        XCTAssertTrue(disburserPresentation.hideRedundantDisburserUploadForm)
+
+        // 5. Simple status labels for QLDA
+        XCTAssertEqual(SalaryAdvanceContract.evidenceSimpleStatusLabel("PENDING_REVIEW"), "Chờ Kế toán xác nhận")
+        XCTAssertEqual(SalaryAdvanceContract.evidenceSimpleStatusLabel("REVIEWED"), "Đã đối chiếu")
+        XCTAssertEqual(SalaryAdvanceContract.evidenceSimpleStatusLabel("RETAKE_REQUIRED"), "Cần chụp lại")
+    }
 }

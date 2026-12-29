@@ -672,6 +672,114 @@ public struct SalaryAdvanceProjectAccountantActor: Equatable, Sendable {
     public var username: String? { nil }
 }
 
+public struct SalaryAdvanceDisbursementBatchBill: Identifiable, Equatable, Sendable {
+    public var id: String { billId }
+    public let billId: String
+    public let billMimeType: String
+    public let billSizeBytes: Int64
+    public let uploadedAt: String
+    public let uploadedByUserId: String
+    public let uploadedByDisplayName: String
+
+    public init(
+        billId: String,
+        billMimeType: String = "image/jpeg",
+        billSizeBytes: Int64 = 0,
+        uploadedAt: String = "",
+        uploadedByUserId: String = "",
+        uploadedByDisplayName: String = ""
+    ) {
+        self.billId = billId
+        self.billMimeType = billMimeType
+        self.billSizeBytes = max(0, billSizeBytes)
+        self.uploadedAt = uploadedAt
+        self.uploadedByUserId = uploadedByUserId
+        self.uploadedByDisplayName = uploadedByDisplayName
+    }
+}
+
+public struct SalaryAdvanceDisbursementBatchBadge: Identifiable, Equatable, Sendable {
+    public var id: String { batchId }
+    public let batchId: String
+    public let batchCode: String
+    public let recipientUserId: String
+    public let recipientDisplayName: String
+    public let totalAmountVnd: String
+    public let requestCount: Int
+    public let hasBill: Bool
+    public let billCount: Int
+    public let bills: [SalaryAdvanceDisbursementBatchBill]
+    public let note: String?
+    public let disbursedByUserId: String
+    public let disbursedByDisplayName: String
+    public let disbursedAt: String
+
+    public init(
+        batchId: String,
+        batchCode: String,
+        recipientUserId: String = "",
+        recipientDisplayName: String = "",
+        totalAmountVnd: String = "0",
+        requestCount: Int = 0,
+        hasBill: Bool = false,
+        billCount: Int? = nil,
+        bills: [SalaryAdvanceDisbursementBatchBill] = [],
+        note: String? = nil,
+        disbursedByUserId: String = "",
+        disbursedByDisplayName: String = "",
+        disbursedAt: String = ""
+    ) {
+        self.batchId = batchId
+        self.batchCode = batchCode
+        self.recipientUserId = recipientUserId
+        self.recipientDisplayName = recipientDisplayName
+        self.totalAmountVnd = totalAmountVnd
+        self.requestCount = max(0, requestCount)
+        self.hasBill = hasBill || !bills.isEmpty
+        self.billCount = billCount ?? (bills.isEmpty ? (hasBill ? 1 : 0) : bills.count)
+        self.bills = bills
+        self.note = note
+        self.disbursedByUserId = disbursedByUserId
+        self.disbursedByDisplayName = disbursedByDisplayName
+        self.disbursedAt = disbursedAt
+    }
+}
+
+public struct SalaryAdvanceEvidenceStageItem: Identifiable, Equatable, Sendable {
+    public var id: Int { evidenceVersion }
+    public let evidenceVersion: Int
+    public let previewUrl: String
+    public let uploadedByDisplayName: String
+    public let uploadedAt: String
+    public let captionNote: String?
+    public let evidenceKind: String
+    public let actorRole: String
+
+    public init(
+        evidenceVersion: Int,
+        previewUrl: String,
+        uploadedByDisplayName: String,
+        uploadedAt: String,
+        captionNote: String? = nil,
+        evidenceKind: String = "CASH_HANDOVER_PHOTO",
+        actorRole: String
+    ) {
+        self.evidenceVersion = evidenceVersion
+        self.previewUrl = previewUrl
+        self.uploadedByDisplayName = uploadedByDisplayName
+        self.uploadedAt = uploadedAt
+        self.captionNote = captionNote
+        self.evidenceKind = evidenceKind
+        self.actorRole = actorRole
+    }
+}
+
+public struct SalaryAdvanceViewerPresentation: Equatable, Sendable {
+    public let isCurrentRequestProjectManager: Bool
+    public let isPureQldaViewer: Bool
+    public let hideRedundantDisburserUploadForm: Bool
+}
+
 public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
     public var id: String { requestId }
     public let requestId: String
@@ -723,6 +831,7 @@ public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
     public let disbursedByDisplayName: String?
     public let disbursedAt: String?
     public let disbursedNote: String?
+    public let disbursementBatch: SalaryAdvanceDisbursementBatchBadge?
 
     public init(
         requestId: String,
@@ -773,7 +882,8 @@ public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
         disbursedByUserId: String? = nil,
         disbursedByDisplayName: String? = nil,
         disbursedAt: String? = nil,
-        disbursedNote: String? = nil
+        disbursedNote: String? = nil,
+        disbursementBatch: SalaryAdvanceDisbursementBatchBadge? = nil
     ) {
         self.requestId = requestId
         self.projectId = projectId
@@ -825,6 +935,7 @@ public struct SalaryAdvanceRequestSummary: Identifiable, Equatable, Sendable {
         self.disbursedByDisplayName = disbursedByDisplayName
         self.disbursedAt = disbursedAt
         self.disbursedNote = disbursedNote
+        self.disbursementBatch = disbursementBatch
     }
 
     public var workerStartDate: String? { workerFirstWorkDate }
@@ -1013,6 +1124,135 @@ public enum SalaryAdvanceContract {
             return historyApprovedAndReviewedRuleNoteVi
         }
         return historyApprovedRuleNoteVi
+    }
+
+    public static func evidenceSimpleStatusLabel(_ state: String) -> String {
+        switch state.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "PENDING_REVIEW", "UPLOADED_PENDING_REVIEW":
+            return "Chờ Kế toán xác nhận"
+        case "REVIEWED":
+            return "Đã đối chiếu"
+        case "RETAKE_REQUIRED":
+            return "Cần chụp lại"
+        default:
+            return "Chưa có ảnh"
+        }
+    }
+
+    public static func buildDisbursementBatchBillPath(
+        batchId: String,
+        billId: String? = nil,
+        cacheBust: String? = nil
+    ) -> String {
+        let encodedBatch = batchId.trimmingCharacters(in: .whitespacesAndNewlines)
+            .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? batchId
+        let base = "/api/salary-advance/disbursement-batches/\(encodedBatch)/bill"
+        var params: [String] = []
+        if let cleanBill = billId?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanBill.isEmpty {
+            let encBill = cleanBill.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cleanBill
+            params.append("bill_id=\(encBill)")
+        }
+        if let cleanBust = cacheBust?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanBust.isEmpty {
+            let encBust = cleanBust.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cleanBust
+            params.append("v=\(encBust)")
+        }
+        return params.isEmpty ? base : "\(base)?\(params.joined(separator: "&"))"
+    }
+
+    /// Extracts ONLY payment bills / cash vouchers uploaded by the Disbursing Accountant
+    /// (`PROJECT_ACCOUNTANT` / `ADMIN_BOD` — Step: KT chi tiền → QLDA), strictly excluding
+    /// QLDA handover photos (`PROJECT_MANAGER`), even on `BANK_TRANSFER_RECEIPT`.
+    /// Ordered newest-to-oldest (`evidenceVersion` descending).
+    public static func extractSingleDisbursementAccountantBills(
+        _ detail: SalaryAdvanceRequestDetail?
+    ) -> [SalaryAdvanceEvidenceStageItem] {
+        guard let detail else { return [] }
+        let requestId = detail.request.requestId
+        var items: [SalaryAdvanceEvidenceStageItem] = []
+        for ev in detail.events {
+            guard ev.eventType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "EVIDENCE_UPLOADED",
+                  let evVer = ev.evidenceVersion, evVer >= 1 else {
+                continue
+            }
+            let roleUpper = ev.actorRole.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard roleUpper == "PROJECT_ACCOUNTANT" || roleUpper == "ADMIN_BOD" else {
+                continue
+            }
+            let kind = ev.evidenceKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "BANK_TRANSFER_RECEIPT"
+                ? "BANK_TRANSFER_RECEIPT"
+                : "CASH_HANDOVER_PHOTO"
+            items.append(
+                SalaryAdvanceEvidenceStageItem(
+                    evidenceVersion: evVer,
+                    previewUrl: buildEvidencePhotoPreviewPath(requestId: requestId, evidenceVersion: evVer),
+                    uploadedByDisplayName: resolveActorDisplayName(ev.actorDisplayName, fallbackLabel: "Kế toán"),
+                    uploadedAt: ev.createdAt,
+                    captionNote: ev.messageText,
+                    evidenceKind: kind,
+                    actorRole: roleUpper
+                )
+            )
+        }
+        return items.sorted { $0.evidenceVersion > $1.evidenceVersion }
+    }
+
+    /// Extracts ONLY worker handover / payout evidence uploaded by QLDA (`PROJECT_MANAGER` —
+    /// Step: QLDA giao/chuyển tiền → NLĐ), strictly separated from Disbursing Accountant bills.
+    /// Ordered oldest-to-newest (`evidenceVersion` ascending) so UI labels them naturally `Ảnh #1`, `Ảnh #2`, ...
+    public static func extractQldaHandoverEvidenceItems(
+        _ detail: SalaryAdvanceRequestDetail?
+    ) -> [SalaryAdvanceEvidenceStageItem] {
+        guard let detail else { return [] }
+        let requestId = detail.request.requestId
+        var items: [SalaryAdvanceEvidenceStageItem] = []
+        for ev in detail.events {
+            guard ev.eventType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "EVIDENCE_UPLOADED",
+                  let evVer = ev.evidenceVersion, evVer >= 1 else {
+                continue
+            }
+            let roleUpper = ev.actorRole.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard roleUpper == "PROJECT_MANAGER" else {
+                continue
+            }
+            let kind = ev.evidenceKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "BANK_TRANSFER_RECEIPT"
+                ? "BANK_TRANSFER_RECEIPT"
+                : "CASH_HANDOVER_PHOTO"
+            items.append(
+                SalaryAdvanceEvidenceStageItem(
+                    evidenceVersion: evVer,
+                    previewUrl: buildEvidencePhotoPreviewPath(requestId: requestId, evidenceVersion: evVer),
+                    uploadedByDisplayName: resolveActorDisplayName(ev.actorDisplayName, fallbackLabel: "QLDA"),
+                    uploadedAt: ev.createdAt,
+                    captionNote: ev.messageText,
+                    evidenceKind: kind,
+                    actorRole: roleUpper
+                )
+            )
+        }
+        return items.sorted { $0.evidenceVersion < $1.evidenceVersion }
+    }
+
+    public static func resolveViewerPresentation(
+        detail: SalaryAdvanceRequestDetail,
+        context: SalaryAdvanceActorContext?
+    ) -> SalaryAdvanceViewerPresentation {
+        let isCurrentPm = (context?.isProjectManager == true)
+            && (context?.managedProjects.contains(where: { $0.projectId == detail.request.projectId }) == true)
+        let isPureQlda = isCurrentPm
+            && context?.isDisbursingAccountant != true
+            && context?.isProjectAccountant != true
+            && context?.isSupervisoryViewer != true
+            && context?.isBod != true
+            && context?.isFullAdmin != true
+        let hasDisbursedAt = !(detail.request.disbursedAt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hideRedundantUpload = hasDisbursedAt
+            && (context?.isDisbursingAccountant == true)
+            && !isCurrentPm
+        return SalaryAdvanceViewerPresentation(
+            isCurrentRequestProjectManager: isCurrentPm,
+            isPureQldaViewer: isPureQlda,
+            hideRedundantDisburserUploadForm: hideRedundantUpload
+        )
     }
 
     public static func countCurrentCycleEvidencePhotos(detail: SalaryAdvanceRequestDetail) -> Int {
@@ -2525,6 +2765,41 @@ public enum SalaryAdvanceContract {
         let parsedActions = parseAllowedActions(obj["allowed_actions"] as? [String: Any])
         let canConfirmDisbursed = obj.optBool("can_confirm_disbursed", defaultValue: parsedActions.canConfirmDisbursed)
 
+        let disbursementBatch: SalaryAdvanceDisbursementBatchBadge? = {
+            guard let b = obj["disbursement_batch"] as? [String: Any] else { return nil }
+            let batchId = b.optString("batch_id")
+            guard !batchId.isEmpty else { return nil }
+            let parsedBills: [SalaryAdvanceDisbursementBatchBill] = b.optObjectArray("bills").compactMap { billObj in
+                let billId = billObj.optString("bill_id")
+                guard !billId.isEmpty else { return nil }
+                return SalaryAdvanceDisbursementBatchBill(
+                    billId: billId,
+                    billMimeType: billObj.optString("bill_mime_type", defaultValue: "image/jpeg"),
+                    billSizeBytes: billObj.optInt64("bill_size_bytes") ?? 0,
+                    uploadedAt: billObj.optString("uploaded_at"),
+                    uploadedByUserId: billObj.optString("uploaded_by_user_id"),
+                    uploadedByDisplayName: billObj.optString("uploaded_by_display_name")
+                )
+            }
+            let rawHasBill = b.optBool("has_bill", defaultValue: !parsedBills.isEmpty)
+            let rawBillCount = b.optNullableInt("bill_count")
+            return SalaryAdvanceDisbursementBatchBadge(
+                batchId: batchId,
+                batchCode: b.optString("batch_code", defaultValue: batchId),
+                recipientUserId: b.optString("recipient_user_id"),
+                recipientDisplayName: b.optString("recipient_display_name"),
+                totalAmountVnd: b.optString("total_amount_vnd", defaultValue: "0"),
+                requestCount: max(0, b.optInt("request_count", defaultValue: 0)),
+                hasBill: rawHasBill,
+                billCount: rawBillCount,
+                bills: parsedBills,
+                note: b.optNullableString("note"),
+                disbursedByUserId: b.optString("disbursed_by_user_id"),
+                disbursedByDisplayName: b.optString("disbursed_by_display_name"),
+                disbursedAt: b.optString("disbursed_at")
+            )
+        }()
+
         return SalaryAdvanceRequestSummary(
             requestId: obj.optString("request_id"),
             projectId: obj.optString("project_id"),
@@ -2574,7 +2849,8 @@ public enum SalaryAdvanceContract {
             disbursedByUserId: obj.optNullableString("disbursed_by_user_id"),
             disbursedByDisplayName: obj.optNullableString("disbursed_by_display_name"),
             disbursedAt: obj.optNullableString("disbursed_at"),
-            disbursedNote: obj.optNullableString("disbursed_note")
+            disbursedNote: obj.optNullableString("disbursed_note"),
+            disbursementBatch: disbursementBatch
         )
     }
 
