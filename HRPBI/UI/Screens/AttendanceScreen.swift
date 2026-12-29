@@ -120,6 +120,9 @@ public struct AttendanceScreen: View {
     @State private var decisionReasonInput: String = ""
     @State private var localDecisionDialogError: String?
     @State private var expandedInboxRequestIds: Set<String> = []
+    @State private var inboxFiltersExpanded: Bool = false
+    @State private var inboxFromDatePicker: Date = Date()
+    @State private var inboxToDatePicker: Date = Date()
     @State private var datePickerTargetDay: LeaveDraftDayInput?
     @State private var datePickerSelection: Date = Date()
     @State private var datePickerModeIsRange: Bool = false
@@ -227,6 +230,10 @@ public struct AttendanceScreen: View {
         }
         .sheet(isPresented: $isShowingCapturedPhotoZoomSheet) {
             capturedPhotoBeautyPreviewSheet(theme: theme)
+                .hrpSheetPresentation(detents: [.large])
+        }
+        .sheet(isPresented: $viewModel.leaveEmployeeHistoryOpen) {
+            LeaveEmployeeHistorySheet(viewModel: viewModel)
                 .hrpSheetPresentation(detents: [.large])
         }
         .sheet(isPresented: Binding(
@@ -1983,6 +1990,183 @@ public struct AttendanceScreen: View {
                                 }
                             }
                         }
+
+                        // Compact Search & Advanced Filters (PR #154 / #403)
+                        let activeAdvCount = (viewModel.leaveInboxLeaveTypeFilter != "ALL" ? 1 : 0)
+                            + (viewModel.leaveInboxUnitKindFilter != "ALL" ? 1 : 0)
+                            + (!viewModel.leaveInboxFromDate.isEmpty ? 1 : 0)
+                            + (!viewModel.leaveInboxToDate.isEmpty ? 1 : 0)
+                        let hasAnyAdvFilter = activeAdvCount > 0 || !viewModel.leaveInboxSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textMuted)
+                                TextField(
+                                    "Tìm tên, mã NV, team hoặc lý do...",
+                                    text: Binding(
+                                        get: { viewModel.leaveInboxSearch },
+                                        set: { viewModel.setLeaveInboxSearch($0) }
+                                    )
+                                )
+                                .font(.caption)
+                                .submitLabel(.search)
+                                if !viewModel.leaveInboxSearch.isEmpty {
+                                    Button {
+                                        viewModel.setLeaveInboxSearch("")
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundColor(SemanticColors.textMuted)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 8)
+                            .background(Color(hex: 0xF8FAFC))
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    inboxFiltersExpanded.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "line.3.horizontal.decrease.circle")
+                                    Text(activeAdvCount > 0 ? "Lọc (\(activeAdvCount))" : "Lọc")
+                                }
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background((inboxFiltersExpanded || activeAdvCount > 0) ? theme.primaryLight : Color(hex: 0xF8FAFC))
+                                .foregroundColor((inboxFiltersExpanded || activeAdvCount > 0) ? theme.primary : SemanticColors.textPrimary)
+                                .cornerRadius(8)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke((inboxFiltersExpanded || activeAdvCount > 0) ? theme.primary : SemanticColors.borderSubtle, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if inboxFiltersExpanded {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Menu {
+                                        Button("Tất cả loại nghỉ") {
+                                            viewModel.setLeaveInboxLeaveTypeFilter("ALL")
+                                        }
+                                        ForEach(LeaveContract.leaveTypes, id: \.self) { t in
+                                            Button(LeaveContract.leaveTypeShortLabel(t)) {
+                                                viewModel.setLeaveInboxLeaveTypeFilter(t)
+                                            }
+                                        }
+                                    } label: {
+                                        HStack {
+                                            Text(viewModel.leaveInboxLeaveTypeFilter == "ALL"
+                                                ? "Loại nghỉ: Tất cả"
+                                                : "Loại: \(LeaveContract.leaveTypeShortLabel(viewModel.leaveInboxLeaveTypeFilter))")
+                                                .font(.caption.weight(.medium))
+                                                .foregroundColor(SemanticColors.textPrimary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            Image(systemName: "chevron.down")
+                                                .font(.caption2)
+                                                .foregroundColor(SemanticColors.textMuted)
+                                        }
+                                        .padding(8)
+                                        .background(Color(hex: 0xF8FAFC))
+                                        .cornerRadius(8)
+                                    }
+
+                                    Menu {
+                                        Button("Tất cả bộ phận") {
+                                            viewModel.setLeaveInboxUnitKindFilter("ALL")
+                                        }
+                                        ForEach(LeaveContract.unitKinds, id: \.self) { u in
+                                            Button(LeaveContract.leaveUnitKindLabel(u)) {
+                                                viewModel.setLeaveInboxUnitKindFilter(u)
+                                            }
+                                        }
+                                    } label: {
+                                        HStack {
+                                            Text(viewModel.leaveInboxUnitKindFilter == "ALL"
+                                                ? "Bộ phận: Tất cả"
+                                                : LeaveContract.leaveUnitKindLabel(viewModel.leaveInboxUnitKindFilter))
+                                                .font(.caption.weight(.medium))
+                                                .foregroundColor(SemanticColors.textPrimary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            Image(systemName: "chevron.down")
+                                                .font(.caption2)
+                                                .foregroundColor(SemanticColors.textMuted)
+                                        }
+                                        .padding(8)
+                                        .background(Color(hex: 0xF8FAFC))
+                                        .cornerRadius(8)
+                                    }
+                                }
+
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Từ ngày")
+                                            .font(.caption2)
+                                            .foregroundColor(SemanticColors.textMuted)
+                                        DatePicker(
+                                            "",
+                                            selection: $inboxFromDatePicker,
+                                            displayedComponents: .date
+                                        )
+                                        .labelsHidden()
+                                        .datePickerStyle(.compact)
+                                        .onChange(of: inboxFromDatePicker) { newDate in
+                                            let iso = LeaveContract.todayVietnamIsoDate(now: newDate)
+                                            viewModel.setLeaveInboxDateRange(fromDate: iso, toDate: viewModel.leaveInboxToDate)
+                                        }
+                                    }
+                                    Spacer()
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Đến ngày")
+                                            .font(.caption2)
+                                            .foregroundColor(SemanticColors.textMuted)
+                                        DatePicker(
+                                            "",
+                                            selection: $inboxToDatePicker,
+                                            displayedComponents: .date
+                                        )
+                                        .labelsHidden()
+                                        .datePickerStyle(.compact)
+                                        .onChange(of: inboxToDatePicker) { newDate in
+                                            let iso = LeaveContract.todayVietnamIsoDate(now: newDate)
+                                            viewModel.setLeaveInboxDateRange(fromDate: viewModel.leaveInboxFromDate, toDate: iso)
+                                        }
+                                    }
+                                }
+
+                                if !viewModel.leaveInboxFromDate.isEmpty || !viewModel.leaveInboxToDate.isEmpty {
+                                    Text("Khoảng ngày: \(viewModel.leaveInboxFromDate.isEmpty ? "..." : LeaveContract.formatIsoDateVi(viewModel.leaveInboxFromDate)) → \(viewModel.leaveInboxToDate.isEmpty ? "..." : LeaveContract.formatIsoDateVi(viewModel.leaveInboxToDate))")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(theme.primary)
+                                }
+
+                                if hasAnyAdvFilter {
+                                    Button("Xóa lọc") {
+                                        viewModel.resetLeaveInboxFilters()
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(theme.primary)
+                                }
+                            }
+                            .padding(10)
+                            .background(Color(hex: 0xF8FAFC))
+                            .cornerRadius(10)
+                        }
                     }
                     .padding(14)
                     .background(Color.white)
@@ -2051,9 +2235,23 @@ public struct AttendanceScreen: View {
                                         let displayName = req.requester?.displayName.isEmpty == false
                                             ? req.requester!.displayName
                                             : req.appUserId
-                                        Text(displayName)
-                                            .font(.subheadline.weight(.bold))
-                                            .foregroundColor(SemanticColors.textPrimary)
+                                        Button {
+                                            viewModel.openLeaveEmployeeHistory(
+                                                appUserId: req.appUserId,
+                                                displayName: displayName
+                                            )
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Text(displayName)
+                                                    .font(.subheadline.weight(.bold))
+                                                    .foregroundColor(theme.primary)
+                                                    .underline()
+                                                Image(systemName: "clock.arrow.circlepath")
+                                                    .font(.caption2)
+                                                    .foregroundColor(theme.primary)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
 
                                         let metaParts: [String] = [
                                             req.requester?.personnelCode.flatMap { $0.isEmpty ? nil : "Mã NV: \($0)" },
@@ -2109,18 +2307,45 @@ public struct AttendanceScreen: View {
                                     .font(.caption2)
                                     .foregroundColor(SemanticColors.textMuted)
 
-                                Button {
-                                    if isExpanded {
-                                        expandedInboxRequestIds.remove(req.requestId)
-                                    } else {
-                                        expandedInboxRequestIds.insert(req.requestId)
+                                HStack {
+                                    Button {
+                                        if isExpanded {
+                                            expandedInboxRequestIds.remove(req.requestId)
+                                        } else {
+                                            expandedInboxRequestIds.insert(req.requestId)
+                                        }
+                                    } label: {
+                                        Text(isExpanded ? "Thu gọn chi tiết" : "Xem chi tiết đơn")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(theme.primary)
                                     }
-                                } label: {
-                                    Text(isExpanded ? "Thu gọn chi tiết" : "Xem chi tiết đơn")
-                                        .font(.caption.weight(.semibold))
+                                    .buttonStyle(.plain)
+
+                                    Spacer()
+
+                                    let historyDisplayName = req.requester?.displayName.isEmpty == false
+                                        ? req.requester!.displayName
+                                        : req.appUserId
+                                    Button {
+                                        viewModel.openLeaveEmployeeHistory(
+                                            appUserId: req.appUserId,
+                                            displayName: historyDisplayName
+                                        )
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "calendar.badge.clock")
+                                            Text("Lịch sử nghỉ")
+                                        }
+                                        .font(.caption.weight(.bold))
                                         .foregroundColor(theme.primary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(theme.primaryLight)
+                                        .cornerRadius(6)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("leave_approval_history_button_\(req.requestId)")
                                 }
-                                .buttonStyle(.plain)
 
                                 if isExpanded {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -4361,6 +4586,271 @@ private struct AttendancePhotoPreviewSheet: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Employee Leave History & Remaining Balance Sheet (PR #154 / #403)
+
+private struct LeaveEmployeeHistorySheet: View {
+    @ObservedObject var viewModel: MiniBiViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    private let pageSize = 10
+
+    var body: some View {
+        let theme = viewModel.selectedTheme
+        let data = viewModel.leaveEmployeeHistoryData
+        let years = LeaveContract.selectableHistoryLeaveYears()
+        let selectedYear = viewModel.leaveEmployeeHistoryYear
+        let months: [(value: String, label: String)] = [("", "Cả năm")] + (1...12).map { m in
+            let ym = String(format: "%04d-%02d", selectedYear, m)
+            return (ym, String(format: "T%02d", m))
+        }
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    // Employee Header
+                    VStack(alignment: .leading, spacing: 3) {
+                        let name = data?.account?.displayName.isEmpty == false
+                            ? data!.account!.displayName
+                            : viewModel.leaveEmployeeHistoryTargetName
+                        Text(name.isEmpty ? "Nhân sự" : name)
+                            .font(.headline.weight(.bold))
+                            .foregroundColor(SemanticColors.textPrimary)
+                        if let code = data?.account?.personnelCode, !code.isEmpty {
+                            Text("Mã NV: \(code) · \(LeaveContract.leaveUnitKindLabel(data?.routing.unitKind ?? "UNCLASSIFIED"))")
+                                .font(.caption)
+                                .foregroundColor(SemanticColors.textSecondary)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white)
+                    .cornerRadius(12)
+
+                    // Year, Month & Status Filters
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            ForEach(years, id: \.self) { yr in
+                                let selected = viewModel.leaveEmployeeHistoryYear == yr && viewModel.leaveEmployeeHistoryYearMonth.isEmpty
+                                Button {
+                                    viewModel.setLeaveEmployeeHistoryYear(yr)
+                                } label: {
+                                    Text("Năm \(yr)")
+                                        .font(.caption.weight(selected ? .bold : .medium))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(selected ? theme.primary : Color(hex: 0xF1F5F9))
+                                        .foregroundColor(selected ? .white : SemanticColors.textSecondary)
+                                        .cornerRadius(8)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(months, id: \.value) { m in
+                                    let selected = viewModel.leaveEmployeeHistoryYearMonth == m.value
+                                    Button {
+                                        viewModel.setLeaveEmployeeHistoryMonth(m.value)
+                                    } label: {
+                                        Text(m.label)
+                                            .font(.caption2.weight(selected ? .bold : .medium))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(selected ? theme.primaryLight : Color(hex: 0xF8FAFC))
+                                            .foregroundColor(selected ? theme.primary : SemanticColors.textSecondary)
+                                            .cornerRadius(6)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(LeaveContract.requestStatusFilters, id: \.self) { code in
+                                    let selected = viewModel.leaveEmployeeHistoryStatusFilter == code
+                                    Button {
+                                        viewModel.setLeaveEmployeeHistoryStatus(code)
+                                    } label: {
+                                        Text(LeaveContract.leaveRequestStatusLabel(code))
+                                            .font(.caption2.weight(selected ? .bold : .medium))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(selected ? theme.primary : Color(hex: 0xF1F5F9))
+                                            .foregroundColor(selected ? .white : SemanticColors.textSecondary)
+                                            .cornerRadius(6)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .background(Color.white)
+                    .cornerRadius(12)
+
+                    if let data {
+                        // Balance & Approved Units Summary
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Tổng hợp phép năm \(data.leaveYear)")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(theme.primary)
+                            HStack(spacing: 8) {
+                                historyStatTile("Còn lại", LeaveContract.formatHalfDayUnits(data.balance.availableUnits), theme.primary)
+                                historyStatTile("Đã dùng", LeaveContract.formatHalfDayUnits(data.balance.consumedUnits), SemanticColors.textPrimary)
+                                historyStatTile("Giữ chỗ", LeaveContract.formatHalfDayUnits(data.balance.reservedUnits), SemanticColors.warningText)
+                            }
+                            HStack(spacing: 8) {
+                                historyStatTile("Chờ duyệt (PN)", LeaveContract.formatHalfDayUnits(data.balance.pendingAnnualUnits), SemanticColors.infoText)
+                                historyStatTile(
+                                    viewModel.leaveEmployeeHistoryYearMonth.isEmpty
+                                        ? "Đã duyệt trong năm"
+                                        : "Đã duyệt (\(viewModel.leaveEmployeeHistoryYearMonth))",
+                                    LeaveContract.formatHalfDayUnits(data.totalApprovedUnits),
+                                    SemanticColors.successText
+                                )
+                            }
+                        }
+                        .padding(12)
+                        .background(Color.white)
+                        .cornerRadius(12)
+                    }
+
+                    if let err = viewModel.leaveEmployeeHistoryError, !err.isEmpty {
+                        HStack {
+                            Text(err)
+                                .font(.caption)
+                                .foregroundColor(SemanticColors.dangerText)
+                            Spacer()
+                            Button("Thử lại") {
+                                Task { await viewModel.loadLeaveEmployeeHistory(page: viewModel.leaveEmployeeHistoryPage) }
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(SemanticColors.dangerText)
+                        }
+                        .padding(12)
+                        .background(SemanticColors.dangerBg)
+                        .cornerRadius(10)
+                    }
+
+                    if viewModel.leaveEmployeeHistoryLoading {
+                        HStack {
+                            Spacer()
+                            ProgressView("Đang tải lịch sử nghỉ phép...")
+                                .padding(.vertical, 24)
+                            Spacer()
+                        }
+                        .background(Color.white)
+                        .cornerRadius(12)
+                    } else if let data, data.items.isEmpty {
+                        Text("Không có đơn nghỉ phép nào trong kỳ đã chọn.")
+                            .font(.caption)
+                            .foregroundColor(SemanticColors.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(20)
+                            .background(Color.white)
+                            .cornerRadius(12)
+                    } else if let data {
+                        Text("Danh sách đơn (\(data.total))")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(SemanticColors.textSecondary)
+
+                        ForEach(data.items) { item in
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(LeaveContract.leaveRequestStatusLabel(item.status))
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(theme.primaryLight)
+                                        .foregroundColor(theme.primary)
+                                        .cornerRadius(6)
+                                    Spacer()
+                                    Text(LeaveContract.formatHalfDayUnits(item.requestedUnits))
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(SemanticColors.textPrimary)
+                                }
+                                let daysText = item.days.map {
+                                    "\(LeaveContract.formatIsoDateVi($0.leaveDate)) (\(LeaveContract.leaveSessionShortLabel($0.sessionCode)) · \(LeaveContract.leaveTypeShortLabel($0.leaveType)))"
+                                }.joined(separator: ", ")
+                                Text(daysText.isEmpty ? "—" : daysText)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                let reasonText = item.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                                Text("Lý do: \(reasonText.isEmpty ? "Không ghi lý do" : reasonText)")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textSecondary)
+                                Text("Gửi lúc: \(WorkReportsContract.formatIsoDateTimeVi(item.submittedAt))")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.white)
+                            .cornerRadius(10)
+                        }
+
+                        if data.total > pageSize {
+                            let totalPages = max(1, (data.total + pageSize - 1) / pageSize)
+                            HStack {
+                                Button("Trang trước") {
+                                    Task { await viewModel.loadLeaveEmployeeHistory(page: max(1, viewModel.leaveEmployeeHistoryPage - 1)) }
+                                }
+                                .font(.caption.weight(.bold))
+                                .disabled(viewModel.leaveEmployeeHistoryPage <= 1)
+
+                                Spacer()
+                                Text("Trang \(viewModel.leaveEmployeeHistoryPage)/\(totalPages)")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(SemanticColors.textSecondary)
+                                Spacer()
+
+                                Button("Trang sau") {
+                                    Task { await viewModel.loadLeaveEmployeeHistory(page: min(totalPages, viewModel.leaveEmployeeHistoryPage + 1)) }
+                                }
+                                .font(.caption.weight(.bold))
+                                .disabled(viewModel.leaveEmployeeHistoryPage >= totalPages)
+                            }
+                            .padding(12)
+                            .background(Color.white)
+                            .cornerRadius(10)
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .background(SemanticColors.canvasCalm)
+            .navigationTitle("Lịch sử nghỉ phép")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") {
+                        viewModel.closeLeaveEmployeeHistory()
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func historyStatTile(_ label: String, _ value: String, _ valueColor: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(SemanticColors.textMuted)
+            Text(value)
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(valueColor)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(hex: 0xF8FAFC))
+        .cornerRadius(8)
     }
 }
 

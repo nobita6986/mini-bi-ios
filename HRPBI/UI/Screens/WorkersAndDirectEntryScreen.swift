@@ -7276,12 +7276,33 @@ struct SalaryAdvanceWorkspaceView: View {
     @State private var listFilterExpanded: Bool = false
     @State private var showWithdrawConfirmAlert: Bool = false
     @State private var showConfirmDisbursedSheet: Bool = false
+    @State private var showApproveDisburseSheet: Bool = false
     @State private var confirmDisbursedNote: String = ""
+    @State private var confirmDisbursedChecked: Bool = false
+    @State private var disburseReceiptItems: [(id: UUID, data: Data, fileName: String)] = []
+    @State private var disburseReceiptPhotoItems: [PhotosPickerItem] = []
+    @State private var showDisburseReceiptCamera: Bool = false
+    @State private var disburseSheetError: String? = nil
     @State private var showRejectConfirmSheet: Bool = false
     @State private var rejectReasonNote: String = ""
     @State private var evidenceReviewNoteDraft: String = ""
     @State private var evidencePhotoItems: [PhotosPickerItem] = []
     @State private var showEvidenceCamera: Bool = false
+
+    // Quick STK / BANK_QR Update Panel (Create SA Screen — PR #154 & #399)
+    @State private var quickBankOpen: Bool = false
+    @State private var quickBankId: String = ""
+    @State private var quickBankCustomName: String = ""
+    @State private var quickBankAccountNumber: String = ""
+    @State private var quickBankAccountHolder: String = ""
+    @State private var quickQrPhotoItem: PhotosPickerItem? = nil
+
+    private static func detectImageMimeAndExtension(from data: Data) -> (mime: String, ext: String) {
+        if data.count >= 8 && data.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+            return ("image/png", "png")
+        }
+        return ("image/jpeg", "jpg")
+    }
 
     var body: some View {
         let theme = viewModel.selectedTheme
@@ -7386,8 +7407,31 @@ struct SalaryAdvanceWorkspaceView: View {
             }
         }
         .sheet(isPresented: $showConfirmDisbursedSheet) {
-            confirmDisbursedSheetView(theme: theme)
-                .hrpSheetPresentation(detents: [.medium])
+            transitionDisbursementSheetView(action: "CONFIRM_DISBURSED", theme: theme)
+                .hrpSheetPresentation(detents: [.large])
+        }
+        .sheet(isPresented: $showApproveDisburseSheet) {
+            transitionDisbursementSheetView(action: "APPROVE", theme: theme)
+                .hrpSheetPresentation(detents: [.large])
+        }
+        .sheet(isPresented: $showDisburseReceiptCamera) {
+            CameraPhotoCaptureSheet { capturedData in
+                let maxSlots: Int = {
+                    guard let detail = viewModel.salaryAdvanceActiveDetail else {
+                        return SalaryAdvanceContract.evidenceMaxPhotosPerBatch
+                    }
+                    return showApproveDisburseSheet
+                        ? SalaryAdvanceContract.evidenceMaxPhotosPerBatch
+                        : max(0, SalaryAdvanceContract.evidenceMaxPhotosPerBatch - SalaryAdvanceContract.countCurrentCycleEvidencePhotos(detail: detail))
+                }()
+                guard disburseReceiptItems.count < maxSlots else { return }
+                let fmt = Self.detectImageMimeAndExtension(from: capturedData)
+                disburseReceiptItems.append((
+                    id: UUID(),
+                    data: capturedData,
+                    fileName: "chung-tu-chi-\(Int(Date().timeIntervalSince1970)).\(fmt.ext)"
+                ))
+            }
         }
         .sheet(isPresented: $showRejectConfirmSheet) {
             rejectOrCancelRequestSheetView(theme: theme)
@@ -7420,7 +7464,7 @@ struct SalaryAdvanceWorkspaceView: View {
                   SalaryAdvanceContract.describeWorkerEligibility(worker).isEligible,
                   !viewModel.salaryAdvanceCreateSubmitting,
                   SalaryAdvanceContract.normalizePositiveVndInput(viewModel.salaryAdvanceAmountRaw) != nil,
-                  !viewModel.salaryAdvanceInitialContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                  viewModel.salaryAdvanceInitialContent.trimmingCharacters(in: .whitespacesAndNewlines).count <= 2000 else {
                 return false
             }
             if viewModel.salaryAdvancePaymentMethod == SalaryAdvanceContract.paymentMethodBankTransfer &&
@@ -7932,11 +7976,17 @@ struct SalaryAdvanceWorkspaceView: View {
                                     Text(
                                         isBorrowedNonSelf
                                             ? bankDesc.statusLabel
-                                            : "Tài khoản thụ hưởng của NLĐ"
+                                            : (worker.bankAccount?.isQrOnly == true
+                                                ? "Đủ điều kiện chuyển khoản bằng mã QR (BANK_QR)"
+                                                : "Tài khoản thụ hưởng của NLĐ")
                                     )
                                         .font(.caption2.weight(.bold))
                                         .foregroundColor(isBorrowedNonSelf ? SemanticColors.warningText : SemanticColors.successText)
-                                    Text("\(bankDesc.institutionName ?? "—") · STK: \(bankDesc.accountNumberDisplay ?? "—") · Chủ TK: \(bankDesc.accountHolderName ?? "—")")
+                                    Text(
+                                        worker.bankAccount?.isQrOnly == true && (bankDesc.accountNumberDisplay ?? "").isEmpty
+                                            ? "Hồ sơ đã có ảnh mã QR nhận tiền (BANK_QR)."
+                                            : "\(bankDesc.institutionName ?? "—") · STK: \(bankDesc.accountNumberDisplay ?? "—") · Chủ TK: \(bankDesc.accountHolderName ?? "—")"
+                                    )
                                         .font(.caption)
                                         .foregroundColor(SemanticColors.textPrimary)
                                 }
@@ -7953,6 +8003,8 @@ struct SalaryAdvanceWorkspaceView: View {
                                     .background(SemanticColors.dangerBg)
                                     .cornerRadius(8)
                             }
+
+                            quickBankUpdatePanel(worker: worker, theme: theme)
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
@@ -7986,11 +8038,11 @@ struct SalaryAdvanceWorkspaceView: View {
                         .id(FocusedField.amount)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Nội dung đề nghị *")
+                            Text("Nội dung đề nghị (tùy chọn)")
                                 .font(.caption.weight(.bold))
                                 .foregroundColor(SemanticColors.textPrimary)
                             TextField(
-                                "Nhập lý do / nội dung đề nghị ứng lương...",
+                                "Nhập lý do / nội dung đề nghị ứng lương (không bắt buộc)...",
                                 text: Binding(
                                     get: { viewModel.salaryAdvanceInitialContent },
                                     set: { viewModel.updateSalaryAdvanceInitialContent($0) }
@@ -8822,30 +8874,51 @@ struct SalaryAdvanceWorkspaceView: View {
             .background(Color(hex: 0xF8FAFC))
             .cornerRadius(8)
 
-            HStack {
-                Text("Ứng 30 ngày gần nhất: \(req.workerAdvance30dSummary.totalCount) lần · \(SalaryAdvanceContract.formatVndAmount(req.workerAdvance30dSummary.totalAmountVnd))")
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(SemanticColors.textPrimary)
-                Spacer()
-                Button {
-                    Task { await viewModel.openSalaryAdvanceRequestWorkerHistory(req.requestId) }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "eye.fill")
-                        Text("Lịch sử ứng")
-                    }
-                    .font(.caption.weight(.bold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color(hex: 0xF8FAFC))
-                    .foregroundColor(theme.primary)
-                    .cornerRadius(8)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(SemanticColors.borderSubtle, lineWidth: 1)
-                    )
+            if req.requestState.uppercased() == "HANDLED_EXTERNALLY",
+               let extNote = req.handledExternallyNote, !extNote.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Ghi chú xử lý ngoài BI (lịch sử)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(SemanticColors.textMuted)
+                    Text(extNote)
+                        .font(.caption)
+                        .foregroundColor(SemanticColors.textPrimary)
                 }
-                .buttonStyle(.plain)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SemanticColors.chipIdleBg)
+                .cornerRadius(8)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Ứng 30 ngày gần nhất: \(req.workerAdvance30dSummary.totalCount) lần · \(SalaryAdvanceContract.formatVndAmount(req.workerAdvance30dSummary.totalAmountVnd))")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(SemanticColors.textPrimary)
+                    Spacer()
+                    Button {
+                        Task { await viewModel.openSalaryAdvanceRequestWorkerHistory(req.requestId) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "eye.fill")
+                            Text("Lịch sử ứng")
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color(hex: 0xF8FAFC))
+                        .foregroundColor(theme.primary)
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text(SalaryAdvanceContract.historyQualifyingRuleDescription(req.workerAdvance30dSummary.qualifyingRule))
+                    .font(.caption2)
+                    .foregroundColor(SemanticColors.textMuted)
             }
         }
         .padding(14)
@@ -8868,13 +8941,258 @@ struct SalaryAdvanceWorkspaceView: View {
     }
 
     @ViewBuilder
+    private func quickBankUpdatePanel(worker: SalaryAdvanceWorkerOption, theme: MiniBiThemePalette) -> some View {
+        let isBusy = viewModel.salaryAdvanceQuickBankSaving || viewModel.salaryAdvanceQuickQrUploading
+        let catalog = viewModel.salaryAdvanceQuickBankCatalog
+
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                KeyboardDismissal.dismiss()
+                if !quickBankOpen {
+                    let existing = worker.bankAccount
+                    quickBankId = existing?.bankId ?? ""
+                    quickBankCustomName = (existing?.bankId?.isEmpty == false) ? "" : (existing?.institutionName ?? "")
+                    quickBankAccountNumber = existing?.accountNumber ?? ""
+                    quickBankAccountHolder = existing?.accountHolderName ?? worker.displayName
+                    viewModel.salaryAdvanceQuickBankError = nil
+                    viewModel.salaryAdvanceQuickQrError = nil
+                    Task { await viewModel.loadSalaryAdvanceQuickBankCatalogIfNeeded() }
+                }
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    quickBankOpen.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "building.columns.fill")
+                        .font(.caption)
+                    Text("Cập nhật nhanh STK / Mã QR")
+                        .font(.caption.weight(.bold))
+                    Spacer()
+                    Image(systemName: quickBankOpen ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.bold))
+                }
+                .foregroundColor(theme.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(theme.primaryLight.opacity(0.6))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("salary_advance_quick_bank_toggle_button")
+
+            if quickBankOpen {
+                VStack(alignment: .leading, spacing: 10) {
+                    // Cách 1: Nhập / Cập nhật STK vào hồ sơ NLĐ
+                    Text("Cách 1: Lưu STK ngân hàng vào hồ sơ NLĐ")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(SemanticColors.textSecondary)
+
+                    if let bankErr = viewModel.salaryAdvanceQuickBankError, !bankErr.isEmpty {
+                        Text(bankErr)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.dangerBg)
+                            .cornerRadius(6)
+                    }
+
+                    if !catalog.isEmpty {
+                        Menu {
+                            ForEach(catalog) { bank in
+                                Button {
+                                    quickBankId = bank.bankId
+                                    quickBankCustomName = ""
+                                } label: {
+                                    HStack {
+                                        Text(bank.displayName)
+                                        if quickBankId == bank.bankId {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                            Button("Ngân hàng / Ví khác (nhập tay)") {
+                                quickBankId = "__OTHER__"
+                            }
+                        } label: {
+                            HStack {
+                                let labelText: String = {
+                                    if quickBankId == "__OTHER__" {
+                                        return "Ngân hàng / Ví khác (nhập tay)"
+                                    }
+                                    if let found = catalog.first(where: { $0.bankId == quickBankId }) {
+                                        return found.displayName
+                                    }
+                                    return "Chọn ngân hàng..."
+                                }()
+                                Text(labelText)
+                                    .font(.caption)
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            .padding(9)
+                            .background(Color.white)
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                        .disabled(isBusy)
+                    }
+
+                    if catalog.isEmpty || quickBankId.isEmpty || quickBankId == "__OTHER__" {
+                        TextField(
+                            viewModel.salaryAdvanceQuickBankCatalogLoading
+                                ? "Đang tải danh sách ngân hàng..."
+                                : "Tên ngân hàng / Ví (VD: Vietcombank, MBBank...)",
+                            text: $quickBankCustomName
+                        )
+                        .font(.caption)
+                        .padding(9)
+                        .background(Color.white)
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                        )
+                        .disabled(isBusy)
+                    }
+
+                    TextField("Số tài khoản (hỗ trợ chữ & số, không dấu cách)", text: $quickBankAccountNumber)
+                        .font(.caption.monospaced())
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                        .padding(9)
+                        .background(Color.white)
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                        )
+                        .disabled(isBusy)
+
+                    TextField("Tên chủ tài khoản (chính chủ NLĐ)", text: $quickBankAccountHolder)
+                        .font(.caption)
+                        .padding(9)
+                        .background(Color.white)
+                        .cornerRadius(8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                        )
+                        .disabled(isBusy)
+
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        Task {
+                            let ok = await viewModel.saveSalaryAdvanceQuickBankAccount(
+                                bankId: quickBankId,
+                                customBankName: quickBankCustomName,
+                                accountNumber: quickBankAccountNumber,
+                                accountHolderName: quickBankAccountHolder
+                            )
+                            if ok {
+                                quickBankOpen = false
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if viewModel.salaryAdvanceQuickBankSaving {
+                                ProgressView().tint(.white).scaleEffect(0.8)
+                            }
+                            Text(viewModel.salaryAdvanceQuickBankSaving ? "Đang lưu STK..." : "Lưu STK vào hồ sơ NLĐ")
+                                .font(.caption.weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(theme.primary)
+                        .foregroundColor(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                    .accessibilityIdentifier("salary_advance_create_save_bank_button")
+
+                    Divider()
+
+                    // Cách 2: Tải ảnh mã QR nhận tiền (BANK_QR)
+                    Text("Cách 2: Tải ảnh mã QR nhận tiền (Ngân hàng / MoMo / ZaloPay)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(SemanticColors.textSecondary)
+
+                    if let qrErr = viewModel.salaryAdvanceQuickQrError, !qrErr.isEmpty {
+                        Text(qrErr)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.dangerBg)
+                            .cornerRadius(6)
+                    }
+
+                    PhotosPicker(selection: $quickQrPhotoItem, matching: .images) {
+                        HStack(spacing: 6) {
+                            if viewModel.salaryAdvanceQuickQrUploading {
+                                ProgressView().scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "qrcode.viewfinder")
+                            }
+                            Text(viewModel.salaryAdvanceQuickQrUploading ? "Đang tải ảnh mã QR..." : "Tải ảnh mã QR nhận tiền (BANK_QR)")
+                                .font(.caption.weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(Color(hex: 0xEBF3FB))
+                        .foregroundColor(Color(hex: 0x1E6BB8))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .disabled(isBusy)
+                    .onChange(of: quickQrPhotoItem) { newItem in
+                        guard let newItem else { return }
+                        Task {
+                            if let data = try? await newItem.loadTransferable(type: Data.self) {
+                                let fmt = Self.detectImageMimeAndExtension(from: data)
+                                let ok = await viewModel.uploadSalaryAdvanceQuickBankQr(
+                                    data: data,
+                                    fileName: "bank-qr-\(Int(Date().timeIntervalSince1970)).\(fmt.ext)",
+                                    mimeType: fmt.mime
+                                )
+                                if ok {
+                                    quickBankOpen = false
+                                }
+                            } else {
+                                viewModel.salaryAdvanceQuickQrError = "Không thể đọc dữ liệu ảnh đã chọn. Vui lòng thử ảnh JPEG hoặc PNG khác."
+                            }
+                            quickQrPhotoItem = nil
+                        }
+                    }
+
+                    Text("Chấp nhận JPEG/PNG (tối đa 10 MB). Có mã QR sẽ đủ điều kiện tạo đơn chuyển khoản ngay.")
+                        .font(.caption2)
+                        .foregroundColor(SemanticColors.textMuted)
+                }
+                .padding(10)
+                .background(Color(hex: 0xF8FAFC))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(SemanticColors.borderSubtle, lineWidth: 1)
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
     private func requestDetailPmActionsCard(req: SalaryAdvanceRequestSummary, theme: MiniBiThemePalette) -> some View {
         let canConfirmDisbursed = req.canConfirmDisbursed || req.allowedActions.canConfirmDisbursed
         let hasAccountantActions = canConfirmDisbursed
             || req.allowedActions.canApprove
             || req.allowedActions.canRequestInfo
             || req.allowedActions.canReject
-            || req.allowedActions.canMarkHandledExternally
         let hasPmActions = req.allowedActions.canProvideInfo || req.allowedActions.canWithdraw
 
         if hasAccountantActions || hasPmActions {
@@ -8887,6 +9205,10 @@ struct SalaryAdvanceWorkspaceView: View {
                     Button {
                         KeyboardDismissal.dismiss()
                         confirmDisbursedNote = ""
+                        confirmDisbursedChecked = false
+                        disburseReceiptItems = []
+                        disburseReceiptPhotoItems = []
+                        disburseSheetError = nil
                         showConfirmDisbursedSheet = true
                     } label: {
                         HStack(spacing: 6) {
@@ -8904,20 +9226,19 @@ struct SalaryAdvanceWorkspaceView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .disabled(viewModel.salaryAdvanceActionSubmitting)
+                    .disabled(viewModel.salaryAdvanceActionSubmitting || viewModel.salaryAdvanceEvidenceUploading)
                     .accessibilityIdentifier("salary_advance_confirm_disbursed_button")
                 }
 
                 if req.allowedActions.canProvideInfo
                     || req.allowedActions.canWithdraw
                     || req.allowedActions.canApprove
-                    || req.allowedActions.canRequestInfo
-                    || req.allowedActions.canMarkHandledExternally {
+                    || req.allowedActions.canRequestInfo {
                     TextField(
                         req.allowedActions.canProvideInfo
-                            ? "Nội dung phản hồi bổ sung thông tin cho Kế toán *"
+                            ? "Nội dung phản hồi bổ sung thông tin (tùy chọn)..."
                             : (req.allowedActions.canRequestInfo
-                                ? "Ghi chú chấp thuận hoặc nội dung cần QLDA bổ sung..."
+                                ? "Ghi chú chấp thuận hoặc yêu cầu bổ sung (tùy chọn)..."
                                 : "Ghi chú xử lý (tùy chọn)..."),
                         text: Binding(
                             get: { viewModel.salaryAdvanceActionNoteDraft },
@@ -8943,7 +9264,16 @@ struct SalaryAdvanceWorkspaceView: View {
                         if req.allowedActions.canApprove {
                             Button {
                                 KeyboardDismissal.dismiss()
-                                Task { await viewModel.submitSalaryAdvanceTransitionAction("APPROVE") }
+                                if viewModel.salaryAdvanceContext?.isDisbursingAccountant == true {
+                                    confirmDisbursedNote = viewModel.salaryAdvanceActionNoteDraft
+                                    confirmDisbursedChecked = false
+                                    disburseReceiptItems = []
+                                    disburseReceiptPhotoItems = []
+                                    disburseSheetError = nil
+                                    showApproveDisburseSheet = true
+                                } else {
+                                    Task { await viewModel.submitSalaryAdvanceTransitionAction("APPROVE") }
+                                }
                             } label: {
                                 Text("Chấp thuận")
                                     .font(.caption.weight(.bold))
@@ -8954,7 +9284,7 @@ struct SalaryAdvanceWorkspaceView: View {
                                     .cornerRadius(8)
                             }
                             .buttonStyle(.plain)
-                            .disabled(viewModel.salaryAdvanceActionSubmitting)
+                            .disabled(viewModel.salaryAdvanceActionSubmitting || viewModel.salaryAdvanceEvidenceUploading)
                         }
 
                         if req.allowedActions.canRequestInfo {
@@ -8971,7 +9301,7 @@ struct SalaryAdvanceWorkspaceView: View {
                                     .cornerRadius(8)
                             }
                             .buttonStyle(.plain)
-                            .disabled(viewModel.salaryAdvanceActionSubmitting)
+                            .disabled(viewModel.salaryAdvanceActionSubmitting || viewModel.salaryAdvanceEvidenceUploading)
                         }
                     }
                 }
@@ -9019,23 +9349,6 @@ struct SalaryAdvanceWorkspaceView: View {
                         .accessibilityIdentifier("salary_advance_reject_button")
                     }
 
-                    if req.allowedActions.canMarkHandledExternally {
-                        Button {
-                            KeyboardDismissal.dismiss()
-                            Task { await viewModel.submitSalaryAdvanceTransitionAction("MARK_HANDLED_EXTERNALLY") }
-                        } label: {
-                            Text("Xử lý ngoài BI")
-                                .font(.caption.weight(.bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(SemanticColors.chipIdleBg)
-                                .foregroundColor(SemanticColors.textPrimary)
-                                .cornerRadius(8)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(viewModel.salaryAdvanceActionSubmitting)
-                    }
-
                     if req.allowedActions.canWithdraw {
                         Button {
                             KeyboardDismissal.dismiss()
@@ -9061,28 +9374,89 @@ struct SalaryAdvanceWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func confirmDisbursedSheetView(theme: MiniBiThemePalette) -> some View {
+    private func transitionDisbursementSheetView(action: String, theme: MiniBiThemePalette) -> some View {
+        let detail = viewModel.salaryAdvanceActiveDetail
+        let req = detail?.request
+        let remainingSlots: Int = {
+            if action == "APPROVE" {
+                return SalaryAdvanceContract.evidenceMaxPhotosPerBatch
+            }
+            guard let detail else { return SalaryAdvanceContract.evidenceMaxPhotosPerBatch }
+            return max(0, SalaryAdvanceContract.evidenceMaxPhotosPerBatch - SalaryAdvanceContract.countCurrentCycleEvidencePhotos(detail: detail))
+        }()
+        let uiState = SalaryAdvanceContract.resolveTransitionDisbursementUiState(
+            action: action,
+            paymentMethod: req?.paymentMethod,
+            canDisburse: viewModel.salaryAdvanceContext?.isDisbursingAccountant == true,
+            confirmDisbursedChecked: confirmDisbursedChecked,
+            selectedFileCount: disburseReceiptItems.count,
+            remainingEvidenceSlots: remainingSlots,
+            defaultSubmitLabel: action == "APPROVE" ? "Chấp thuận yêu cầu" : "Xác nhận đã chi tiền"
+        )
+        let isSubmitting = viewModel.salaryAdvanceActionSubmitting || viewModel.salaryAdvanceEvidenceUploading
+        let canPressSubmit = !isSubmitting && !uiState.submitBlockedByCheckbox
+        let pickerRemaining = max(0, remainingSlots - disburseReceiptItems.count)
+
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "info.circle.fill")
-                            .font(.subheadline)
-                            .foregroundColor(SemanticColors.infoText)
-                        Text("Việc tải ảnh Bill / chứng từ chuyển khoản là tùy chọn (không bắt buộc). Bạn có thể xác nhận đã chi tiền ngay và đính kèm Bill trước hoặc sau khi xác nhận.")
-                            .font(.caption)
-                            .foregroundColor(SemanticColors.infoText)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if let err = disburseSheetError, !err.isEmpty {
+                        Text(err)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SemanticColors.dangerText)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SemanticColors.dangerBg)
+                            .cornerRadius(8)
                     }
-                    .padding(12)
-                    .background(SemanticColors.infoBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    if let req {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("SỐ TIỀN ĐỢT CHI")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundColor(SemanticColors.textSecondary)
+                                    Text(SalaryAdvanceContract.formatVndAmount(req.requestedAmountVnd))
+                                        .font(.title3.weight(.bold))
+                                        .foregroundColor(theme.primary)
+                                }
+                                Spacer()
+                                Text(SalaryAdvanceContract.paymentMethodLabel(req.paymentMethod))
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(theme.primaryLight)
+                                    .foregroundColor(theme.primary)
+                                    .clipShape(Capsule())
+                            }
+                            Text("NLĐ: \(req.workerDisplayName) (\(req.workerEmployeeCode))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SemanticColors.textPrimary)
+                            Text("Dự án: \(req.projectDisplayName)")
+                                .font(.caption2)
+                                .foregroundColor(SemanticColors.textSecondary)
+                            if req.paymentMethod.uppercased() == SalaryAdvanceContract.paymentMethodBankTransfer,
+                               let snap = req.paymentDestinationSnapshot {
+                                Text("TK nhận: \(snap.institutionName) · \(snap.accountNumber) · \(snap.accountHolderName)")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(SemanticColors.textPrimary)
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.white)
+                                    .cornerRadius(6)
+                            }
+                        }
+                        .padding(12)
+                        .background(theme.primaryLight.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Ghi chú xác nhận chi tiền (tùy chọn)")
+                        Text(action == "APPROVE" ? "Ghi chú chấp thuận / chi tiền (tùy chọn)" : "Ghi chú xác nhận chi tiền (tùy chọn)")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(SemanticColors.textSecondary)
-                        TextField("Nhập mã giao dịch hoặc ghi chú chi tiền (không bắt buộc)...", text: $confirmDisbursedNote, axis: .vertical)
+                        TextField("Nhập mã giao dịch hoặc ghi chú (không bắt buộc)...", text: $confirmDisbursedNote, axis: .vertical)
                             .lineLimit(2...4)
                             .font(.subheadline)
                             .padding(10)
@@ -9092,36 +9466,226 @@ struct SalaryAdvanceWorkspaceView: View {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .stroke(SemanticColors.borderSubtle, lineWidth: 1)
                             )
+                            .disabled(isSubmitting)
+                    }
+
+                    if uiState.showDisbursementSection {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button {
+                                confirmDisbursedChecked.toggle()
+                                if !confirmDisbursedChecked {
+                                    disburseReceiptItems = []
+                                }
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: confirmDisbursedChecked ? "checkmark.square.fill" : "square")
+                                        .font(.title3)
+                                        .foregroundColor(confirmDisbursedChecked ? theme.primary : SemanticColors.textMuted)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Xác nhận đã chi tiền")
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundColor(SemanticColors.textPrimary)
+                                        Text(
+                                            action == "APPROVE"
+                                                ? "Tick nếu đã chuyển khoản / chi tiền mặt ngay lúc duyệt để mở nút tải lên Bill CK hoặc Phiếu chi."
+                                                : "Tick sau khi đã đối chiếu đúng số tiền & người đề nghị để mở nút tải lên Bill CK hoặc Phiếu chi."
+                                        )
+                                        .font(.caption2)
+                                        .foregroundColor(SemanticColors.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer()
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isSubmitting)
+                            .accessibilityIdentifier("salary_advance_transition_confirm_disbursed_checkbox")
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(uiState.uploadSectionLabel)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(SemanticColors.textPrimary)
+                                    Spacer()
+                                    if !disburseReceiptItems.isEmpty {
+                                        Text("\(disburseReceiptItems.count) ảnh đã chọn")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundColor(theme.primary)
+                                    }
+                                }
+
+                                Text(uiState.uploadHelperText)
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textSecondary)
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        KeyboardDismissal.dismiss()
+                                        showDisburseReceiptCamera = true
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "camera.fill")
+                                            Text("Chụp ảnh")
+                                        }
+                                        .font(.caption.weight(.bold))
+                                        .frame(maxWidth: .infinity, minHeight: 38)
+                                        .background(uiState.uploadButtonEnabled ? theme.primary : Color.gray.opacity(0.3))
+                                        .foregroundColor(.white)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!uiState.uploadButtonEnabled || isSubmitting)
+
+                                    PhotosPicker(
+                                        selection: $disburseReceiptPhotoItems,
+                                        maxSelectionCount: max(1, pickerRemaining),
+                                        matching: .images
+                                    ) {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "photo.on.rectangle.angled")
+                                            Text(uiState.uploadButtonLabel)
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.8)
+                                        }
+                                        .font(.caption.weight(.bold))
+                                        .frame(maxWidth: .infinity, minHeight: 38)
+                                        .background(uiState.uploadButtonEnabled ? Color(hex: 0xEBF3FB) : Color(hex: 0xF1F5F9))
+                                        .foregroundColor(uiState.uploadButtonEnabled ? Color(hex: 0x1E6BB8) : SemanticColors.textMuted)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                    .disabled(!uiState.uploadButtonEnabled || isSubmitting)
+                                    .onChange(of: disburseReceiptPhotoItems) { newItems in
+                                        guard !newItems.isEmpty else { return }
+                                        let allowed = max(0, remainingSlots - disburseReceiptItems.count)
+                                        let picked = Array(newItems.prefix(allowed))
+                                        Task {
+                                            let stamp = Int(Date().timeIntervalSince1970)
+                                            for (idx, item) in picked.enumerated() {
+                                                if let data = try? await item.loadTransferable(type: Data.self) {
+                                                    let fmt = Self.detectImageMimeAndExtension(from: data)
+                                                    disburseReceiptItems.append((
+                                                        id: UUID(),
+                                                        data: data,
+                                                        fileName: "chung-tu-chi-\(stamp)-\(idx + 1).\(fmt.ext)"
+                                                    ))
+                                                }
+                                            }
+                                            disburseReceiptPhotoItems = []
+                                        }
+                                    }
+                                }
+
+                                if !disburseReceiptItems.isEmpty {
+                                    VStack(spacing: 6) {
+                                        ForEach(disburseReceiptItems, id: \.id) { item in
+                                            HStack(spacing: 8) {
+                                                if let uiImg = UIImage(data: item.data) {
+                                                    Image(uiImage: uiImg)
+                                                        .resizable()
+                                                        .scaledToFill()
+                                                        .frame(width: 40, height: 40)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                                }
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(item.fileName)
+                                                        .font(.caption2.weight(.semibold))
+                                                        .lineLimit(1)
+                                                    Text(SalaryAdvanceContract.formatFileSizeBytes(Int64(item.data.count)))
+                                                        .font(.caption2)
+                                                        .foregroundColor(SemanticColors.textMuted)
+                                                }
+                                                Spacer()
+                                                Button {
+                                                    disburseReceiptItems.removeAll { $0.id == item.id }
+                                                } label: {
+                                                    Image(systemName: "xmark.circle.fill")
+                                                        .foregroundColor(SemanticColors.dangerText)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .disabled(isSubmitting)
+                                            }
+                                            .padding(6)
+                                            .background(Color.white)
+                                            .cornerRadius(8)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(10)
+                            .background(Color.white.opacity(uiState.uploadButtonEnabled ? 1 : 0.65))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(uiState.uploadButtonEnabled ? theme.primary.opacity(0.4) : SemanticColors.borderSubtle, style: StrokeStyle(lineWidth: 1, dash: [4]))
+                            )
+                        }
+                        .padding(12)
+                        .background(Color(hex: 0xF8FAFC))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    if let progressText = viewModel.salaryAdvanceEvidenceUploadProgress, !progressText.isEmpty {
+                        HStack(spacing: 6) {
+                            ProgressView().scaleEffect(0.8)
+                            Text(progressText)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(theme.primary)
+                        }
                     }
 
                     Button {
                         KeyboardDismissal.dismiss()
+                        disburseSheetError = nil
                         let note = confirmDisbursedNote
-                        showConfirmDisbursedSheet = false
+                        let checked = confirmDisbursedChecked
+                        let receipts = disburseReceiptItems.map { (data: $0.data, fileName: $0.fileName) }
                         Task {
-                            await viewModel.submitSalaryAdvanceTransitionAction("CONFIRM_DISBURSED", noteOverride: note)
+                            let res = await viewModel.submitSalaryAdvanceTransitionWithOptionalReceipts(
+                                action: action,
+                                note: note,
+                                confirmDisbursed: checked,
+                                receipts: receipts
+                            )
+                            if res.ok {
+                                disburseReceiptItems = []
+                                confirmDisbursedNote = ""
+                                confirmDisbursedChecked = false
+                                showConfirmDisbursedSheet = false
+                                showApproveDisburseSheet = false
+                            } else {
+                                disburseSheetError = res.errorMessage
+                            }
                         }
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "checkmark.seal.fill")
-                            Text("Xác nhận đã chi tiền")
+                            if isSubmitting {
+                                ProgressView().tint(.white).scaleEffect(0.85)
+                            } else {
+                                Image(systemName: "checkmark.seal.fill")
+                            }
+                            Text(isSubmitting ? "Đang xử lý..." : uiState.submitLabel)
                                 .font(.subheadline.weight(.bold))
                         }
                         .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(SemanticColors.successText)
+                        .background(canPressSubmit ? SemanticColors.successText : Color.gray.opacity(0.4))
                         .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(!canPressSubmit)
                 }
                 .padding(16)
             }
             .background(SemanticColors.canvasCalm)
-            .navigationTitle("Xác nhận đã chi tiền")
+            .navigationTitle(action == "APPROVE" ? "Chấp thuận & Chi tiền" : "Xác nhận đã chi tiền")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Hủy") { showConfirmDisbursedSheet = false }
+                    Button("Hủy") {
+                        showConfirmDisbursedSheet = false
+                        showApproveDisburseSheet = false
+                    }
+                    .disabled(isSubmitting)
                 }
             }
         }
@@ -9138,10 +9702,10 @@ struct SalaryAdvanceWorkspaceView: View {
                         .foregroundColor(SemanticColors.textPrimary)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Lý do từ chối / hủy đơn *")
+                        Text("Lý do từ chối / hủy đơn (tùy chọn)")
                             .font(.caption.weight(.bold))
-                            .foregroundColor(SemanticColors.dangerText)
-                        TextField("Nhập lý do từ chối hoặc hủy đơn...", text: $rejectReasonNote, axis: .vertical)
+                            .foregroundColor(SemanticColors.textSecondary)
+                        TextField("Nhập lý do từ chối hoặc hủy đơn (không bắt buộc)...", text: $rejectReasonNote, axis: .vertical)
                             .lineLimit(2...5)
                             .font(.subheadline)
                             .padding(10)
@@ -9156,21 +9720,19 @@ struct SalaryAdvanceWorkspaceView: View {
                     Button(role: .destructive) {
                         KeyboardDismissal.dismiss()
                         let trimmed = rejectReasonNote.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
                         showRejectConfirmSheet = false
                         Task {
-                            await viewModel.submitSalaryAdvanceTransitionAction("REJECT", noteOverride: trimmed)
+                            await viewModel.submitSalaryAdvanceTransitionAction("REJECT", noteOverride: trimmed.isEmpty ? nil : trimmed)
                         }
                     } label: {
                         Text(isApproved ? "Xác nhận hủy đơn" : "Xác nhận từ chối")
                             .font(.subheadline.weight(.bold))
                             .frame(maxWidth: .infinity, minHeight: 46)
-                            .background(rejectReasonNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.gray.opacity(0.45) : SemanticColors.dangerText)
+                            .background(SemanticColors.dangerText)
                             .foregroundColor(.white)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .disabled(rejectReasonNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(16)
             }
@@ -9432,7 +9994,7 @@ struct SalaryAdvanceWorkspaceView: View {
                 }
 
                 TextField(
-                    "Ghi chú đối chiếu (bắt buộc khi yêu cầu chụp lại, tối đa 1.000 ký tự)...",
+                    "Ghi chú đối chiếu (tùy chọn, tối đa 1.000 ký tự)...",
                     text: Binding(
                         get: { evidenceReviewNoteDraft },
                         set: { evidenceReviewNoteDraft = String($0.prefix(1000)) }
@@ -9489,15 +10051,10 @@ struct SalaryAdvanceWorkspaceView: View {
                     Button {
                         KeyboardDismissal.dismiss()
                         let trimmedNote = evidenceReviewNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmedNote.isEmpty else {
-                            viewModel.salaryAdvanceEvidenceError = "Vui lòng nhập lý do yêu cầu chụp lại chứng từ (1–1.000 ký tự)."
-                            focusedField = .evidenceReviewNote
-                            return
-                        }
                         Task {
                             let ok = await viewModel.submitSalaryAdvanceEvidenceReview(
                                 decision: "RETAKE_REQUIRED",
-                                note: trimmedNote
+                                note: trimmedNote.isEmpty ? nil : trimmedNote
                             )
                             if ok {
                                 evidenceReviewNoteDraft = ""
@@ -9782,13 +10339,18 @@ struct SalaryAdvanceWorkerHistorySheet: View {
                         }
 
                         if let summary = viewModel.salaryAdvanceHistoryResponse {
-                            HStack {
-                                Text("Tổng số lần: \(summary.totalCount) lần")
-                                    .font(.caption.weight(.bold))
-                                Spacer()
-                                Text("Tổng tiền: \(SalaryAdvanceContract.formatVndAmount(summary.totalAmountVnd))")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundColor(theme.primary)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Tổng số lần: \(summary.totalCount) lần")
+                                        .font(.caption.weight(.bold))
+                                    Spacer()
+                                    Text("Tổng tiền: \(SalaryAdvanceContract.formatVndAmount(summary.totalAmountVnd))")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(theme.primary)
+                                }
+                                Text(SalaryAdvanceContract.historyQualifyingRuleDescription(summary.qualifyingRule))
+                                    .font(.caption2)
+                                    .foregroundColor(SemanticColors.textMuted)
                             }
                             .padding(12)
                             .background(Color.white)

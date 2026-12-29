@@ -68,6 +68,7 @@ public struct SalaryAdvanceActorContext: Equatable, Sendable {
     public let isBod: Bool
     public let isProjectManager: Bool
     public let isProjectAccountant: Bool
+    public let isDisbursingAccountant: Bool
     public let isSupervisoryViewer: Bool
     public let managedProjects: [SalaryAdvanceManagedProjectOption]
     public let accountantProjects: [SalaryAdvanceManagedProjectOption]
@@ -105,6 +106,7 @@ public struct SalaryAdvanceActorContext: Equatable, Sendable {
         isBod: Bool = false,
         isProjectManager: Bool = false,
         isProjectAccountant: Bool = false,
+        isDisbursingAccountant: Bool = false,
         isSupervisoryViewer: Bool = false,
         managedProjects: [SalaryAdvanceManagedProjectOption] = [],
         accountantProjects: [SalaryAdvanceManagedProjectOption] = [],
@@ -118,6 +120,7 @@ public struct SalaryAdvanceActorContext: Equatable, Sendable {
         self.isBod = isBod
         self.isProjectManager = isProjectManager
         self.isProjectAccountant = isProjectAccountant
+        self.isDisbursingAccountant = isDisbursingAccountant
         self.isSupervisoryViewer = isSupervisoryViewer
         self.managedProjects = managedProjects
         self.accountantProjects = accountantProjects
@@ -133,6 +136,7 @@ public struct SalaryAdvanceWorkerBankAccountSummary: Equatable, Sendable, Codabl
     public let accountNumber: String?
     public let accountHolderName: String?
     public let isSelfOwned: Bool
+    public let isQrOnly: Bool
 
     enum CodingKeys: String, CodingKey {
         case hasBankAccount = "has_bank_account"
@@ -141,6 +145,7 @@ public struct SalaryAdvanceWorkerBankAccountSummary: Equatable, Sendable, Codabl
         case accountNumber = "account_number"
         case accountHolderName = "account_holder_name"
         case isSelfOwned = "is_self_owned"
+        case isQrOnly = "is_qr_only"
     }
 
     public init(
@@ -149,7 +154,8 @@ public struct SalaryAdvanceWorkerBankAccountSummary: Equatable, Sendable, Codabl
         institutionName: String? = nil,
         accountNumber: String? = nil,
         accountHolderName: String? = nil,
-        isSelfOwned: Bool = false
+        isSelfOwned: Bool = false,
+        isQrOnly: Bool = false
     ) {
         self.hasBankAccount = hasBankAccount
         self.bankId = bankId
@@ -157,6 +163,7 @@ public struct SalaryAdvanceWorkerBankAccountSummary: Equatable, Sendable, Codabl
         self.accountNumber = accountNumber
         self.accountHolderName = accountHolderName
         self.isSelfOwned = isSelfOwned
+        self.isQrOnly = isQrOnly
     }
 
     public init(from decoder: Decoder) throws {
@@ -167,6 +174,7 @@ public struct SalaryAdvanceWorkerBankAccountSummary: Equatable, Sendable, Codabl
         self.accountNumber = try c.decodeIfPresent(String.self, forKey: .accountNumber)
         self.accountHolderName = try c.decodeIfPresent(String.self, forKey: .accountHolderName)
         self.isSelfOwned = try c.decodeIfPresent(Bool.self, forKey: .isSelfOwned) ?? false
+        self.isQrOnly = try c.decodeIfPresent(Bool.self, forKey: .isQrOnly) ?? false
     }
 }
 
@@ -174,6 +182,7 @@ public struct SalaryAdvanceWorkerRollingAdvanceSummary: Equatable, Sendable, Cod
     public let windowDays: Int
     public let windowFromDate: String
     public let windowToDate: String
+    public let qualifyingRule: String
     public let totalCount: Int
     public let totalAmountVnd: String
 
@@ -181,6 +190,7 @@ public struct SalaryAdvanceWorkerRollingAdvanceSummary: Equatable, Sendable, Cod
         case windowDays = "window_days"
         case windowFromDate = "window_from_date"
         case windowToDate = "window_to_date"
+        case qualifyingRule = "qualifying_rule"
         case totalCount = "total_count"
         case totalAmountVnd = "total_amount_vnd"
     }
@@ -189,12 +199,16 @@ public struct SalaryAdvanceWorkerRollingAdvanceSummary: Equatable, Sendable, Cod
         windowDays: Int = 30,
         windowFromDate: String = "",
         windowToDate: String = "",
+        qualifyingRule: String = SalaryAdvanceContract.qualifyingRuleApproved,
         totalCount: Int = 0,
         totalAmountVnd: String = "0"
     ) {
         self.windowDays = windowDays
         self.windowFromDate = windowFromDate
         self.windowToDate = windowToDate
+        self.qualifyingRule = qualifyingRule == SalaryAdvanceContract.qualifyingRuleApprovedAndEvidenceReviewed
+            ? SalaryAdvanceContract.qualifyingRuleApprovedAndEvidenceReviewed
+            : SalaryAdvanceContract.qualifyingRuleApproved
         self.totalCount = totalCount
         self.totalAmountVnd = totalAmountVnd
     }
@@ -204,6 +218,10 @@ public struct SalaryAdvanceWorkerRollingAdvanceSummary: Equatable, Sendable, Cod
         self.windowDays = try c.decodeIfPresent(Int.self, forKey: .windowDays) ?? 30
         self.windowFromDate = try c.decodeIfPresent(String.self, forKey: .windowFromDate) ?? ""
         self.windowToDate = try c.decodeIfPresent(String.self, forKey: .windowToDate) ?? ""
+        let rawRule = try c.decodeIfPresent(String.self, forKey: .qualifyingRule) ?? SalaryAdvanceContract.qualifyingRuleApproved
+        self.qualifyingRule = rawRule == SalaryAdvanceContract.qualifyingRuleApprovedAndEvidenceReviewed
+            ? SalaryAdvanceContract.qualifyingRuleApprovedAndEvidenceReviewed
+            : SalaryAdvanceContract.qualifyingRuleApproved
         self.totalCount = max(0, try c.decodeIfPresent(Int.self, forKey: .totalCount) ?? 0)
         self.totalAmountVnd = try c.decodeIfPresent(String.self, forKey: .totalAmountVnd) ?? "0"
     }
@@ -422,6 +440,7 @@ public struct SalaryAdvanceWorkerHistoryResponse: Equatable, Sendable {
     public let month: String?
     public let fromDate: String?
     public let toDate: String?
+    public let qualifyingRule: String
     public let totalCount: Int
     public let totalAmountVnd: String
     public let nextCursor: String?
@@ -436,6 +455,7 @@ public struct SalaryAdvanceWorkerHistoryResponse: Equatable, Sendable {
         month: String? = nil,
         fromDate: String? = nil,
         toDate: String? = nil,
+        qualifyingRule: String = SalaryAdvanceContract.qualifyingRuleApproved,
         totalCount: Int = 0,
         totalAmountVnd: String = "0",
         nextCursor: String? = nil,
@@ -449,12 +469,26 @@ public struct SalaryAdvanceWorkerHistoryResponse: Equatable, Sendable {
         self.month = month
         self.fromDate = fromDate
         self.toDate = toDate
+        self.qualifyingRule = qualifyingRule == SalaryAdvanceContract.qualifyingRuleApprovedAndEvidenceReviewed
+            ? SalaryAdvanceContract.qualifyingRuleApprovedAndEvidenceReviewed
+            : SalaryAdvanceContract.qualifyingRuleApproved
         self.totalCount = totalCount
         self.totalAmountVnd = totalAmountVnd
         self.nextCursor = nextCursor
         self.hasMore = hasMore
         self.items = items
     }
+}
+
+public struct SalaryAdvanceTransitionDisbursementUiState: Equatable, Sendable {
+    public let showDisbursementSection: Bool
+    public let requireDisbursedCheckboxToSubmit: Bool
+    public let uploadButtonEnabled: Bool
+    public let submitBlockedByCheckbox: Bool
+    public let uploadButtonLabel: String
+    public let uploadSectionLabel: String
+    public let uploadHelperText: String
+    public let submitLabel: String
 }
 
 public struct SalaryAdvanceEligibilityDescription: Equatable, Sendable {
@@ -969,6 +1003,182 @@ public enum SalaryAdvanceContract {
     public static let paymentMethods: [String] = [paymentMethodCash, paymentMethodBankTransfer]
     public static let evidenceMaxBytes: Int = 10 * 1024 * 1024 // 10 MB
     public static let evidenceMaxPhotosPerBatch: Int = 5
+    public static let qualifyingRuleApproved = "APPROVED"
+    public static let qualifyingRuleApprovedAndEvidenceReviewed = "APPROVED_AND_EVIDENCE_REVIEWED"
+    public static let historyApprovedRuleNoteVi = "Tính tất cả các yêu cầu ứng lương đã được Kế toán chấp thuận (APPROVED), tính theo ngày duyệt ứng (múi giờ Việt Nam)."
+    public static let historyApprovedAndReviewedRuleNoteVi = "Tính các yêu cầu ứng lương đã được Kế toán chấp thuận và hoàn tất đối chiếu chứng từ."
+
+    public static func historyQualifyingRuleDescription(_ rule: String?) -> String {
+        if rule?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == qualifyingRuleApprovedAndEvidenceReviewed {
+            return historyApprovedAndReviewedRuleNoteVi
+        }
+        return historyApprovedRuleNoteVi
+    }
+
+    public static func countCurrentCycleEvidencePhotos(detail: SalaryAdvanceRequestDetail) -> Int {
+        var latestRetakeSeq = -1
+        for ev in detail.events where ev.eventType.uppercased() == "EVIDENCE_RETAKE_REQUESTED" && ev.eventSeq > latestRetakeSeq {
+            latestRetakeSeq = ev.eventSeq
+        }
+        if latestRetakeSeq < 0 {
+            return detail.evidenceVersions.count
+        }
+        let uploadedAfterRetakeIds = Set(
+            detail.events
+                .filter { $0.eventType.uppercased() == "EVIDENCE_UPLOADED" && $0.eventSeq > latestRetakeSeq }
+                .map(\.eventId)
+        )
+        return detail.evidenceVersions.filter { uploadedAfterRetakeIds.contains($0.eventId) }.count
+    }
+
+    public static func resolveTransitionDisbursementUiState(
+        action: String,
+        paymentMethod: String?,
+        canDisburse: Bool = false,
+        confirmDisbursedChecked: Bool,
+        selectedFileCount: Int,
+        remainingEvidenceSlots: Int,
+        defaultSubmitLabel: String
+    ) -> SalaryAdvanceTransitionDisbursementUiState {
+        let cleanAction = action.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let showDisbursementSection = cleanAction == "CONFIRM_DISBURSED" || (cleanAction == "APPROVE" && canDisburse)
+        let isBankTransfer = paymentMethod?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == paymentMethodBankTransfer
+        let uploadSectionLabel = isBankTransfer
+            ? "Bill chuyển khoản hoặc Phiếu chi (tùy chọn)"
+            : "Phiếu chi hoặc Bill chuyển khoản (tùy chọn)"
+
+        guard showDisbursementSection else {
+            return SalaryAdvanceTransitionDisbursementUiState(
+                showDisbursementSection: false,
+                requireDisbursedCheckboxToSubmit: false,
+                uploadButtonEnabled: false,
+                submitBlockedByCheckbox: false,
+                uploadButtonLabel: "Tải lên Bill CK / Phiếu chi",
+                uploadSectionLabel: uploadSectionLabel,
+                uploadHelperText: "",
+                submitLabel: defaultSubmitLabel
+            )
+        }
+
+        let requireDisbursedCheckboxToSubmit = cleanAction == "CONFIRM_DISBURSED"
+        let submitBlockedByCheckbox = requireDisbursedCheckboxToSubmit && !confirmDisbursedChecked
+        let hasRemainingSlots = (remainingEvidenceSlots - selectedFileCount) > 0
+        let uploadButtonEnabled = confirmDisbursedChecked && hasRemainingSlots
+
+        let uploadButtonLabel: String
+        if selectedFileCount > 0 {
+            uploadButtonLabel = "Chọn thêm ảnh Bill CK / Phiếu chi"
+        } else {
+            uploadButtonLabel = isBankTransfer
+                ? "Tải lên Bill CK / Phiếu chi"
+                : "Tải lên Phiếu chi / Bill CK"
+        }
+
+        let uploadHelperText: String
+        if !confirmDisbursedChecked {
+            uploadHelperText = "Tick «Xác nhận đã chi tiền» ở trên để bật nút tải lên Bill chuyển khoản hoặc Phiếu chi."
+        } else if !hasRemainingSlots {
+            uploadHelperText = "Đã đạt giới hạn tối đa \(evidenceMaxPhotosPerBatch) ảnh chứng từ cho đợt hiện tại."
+        } else {
+            uploadHelperText = "Đính kèm ảnh Bill chuyển khoản hoặc Phiếu chi (JPEG/PNG, tối đa 10 MB · không bắt buộc)."
+        }
+
+        var submitLabel = defaultSubmitLabel
+        if cleanAction == "APPROVE" {
+            if confirmDisbursedChecked {
+                submitLabel = selectedFileCount > 0
+                    ? "Chấp thuận, Xác nhận chi & Tải chứng từ"
+                    : "Chấp thuận & Xác nhận đã chi tiền"
+            }
+        } else if cleanAction == "CONFIRM_DISBURSED" {
+            submitLabel = selectedFileCount > 0
+                ? "Xác nhận đã chi & Tải chứng từ"
+                : defaultSubmitLabel
+        }
+
+        return SalaryAdvanceTransitionDisbursementUiState(
+            showDisbursementSection: true,
+            requireDisbursedCheckboxToSubmit: requireDisbursedCheckboxToSubmit,
+            uploadButtonEnabled: uploadButtonEnabled,
+            submitBlockedByCheckbox: submitBlockedByCheckbox,
+            uploadButtonLabel: uploadButtonLabel,
+            uploadSectionLabel: uploadSectionLabel,
+            uploadHelperText: uploadHelperText,
+            submitLabel: submitLabel
+        )
+    }
+
+    private static let quickBankAccountRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9]{1,64}$"#)
+
+    public static func validateQuickBankAccountInput(
+        bankId: String?,
+        customBankName: String?,
+        accountNumber: String?,
+        accountHolderName: String?
+    ) -> (errorMessage: String?, sanitizedAccountNumber: String, sanitizedHolder: String, useCatalogBank: Bool, resolvedBankId: String?, resolvedBankName: String?) {
+        let strippedAcc = (accountNumber ?? "").filter { !$0.isWhitespace }
+        let accRange = NSRange(strippedAcc.startIndex..<strippedAcc.endIndex, in: strippedAcc)
+        guard !strippedAcc.isEmpty,
+              quickBankAccountRegex.firstMatch(in: strippedAcc, options: [], range: accRange) != nil else {
+            return ("Số tài khoản chỉ gồm chữ cái không dấu và chữ số (1–64 ký tự, không khoảng trắng).", "", "", false, nil, nil)
+        }
+        let trimmedHolder = (accountHolderName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHolder.isEmpty else {
+            return ("Vui lòng nhập tên chủ tài khoản ngân hàng (chính chủ NLĐ).", strippedAcc, "", false, nil, nil)
+        }
+        let cleanBankId = (bankId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let useCatalog = !cleanBankId.isEmpty && cleanBankId != "__OTHER__"
+        let cleanCustomName = (customBankName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard useCatalog || !cleanCustomName.isEmpty else {
+            return ("Vui lòng chọn ngân hàng trong danh sách hoặc nhập tên ngân hàng / ví.", strippedAcc, trimmedHolder, false, nil, nil)
+        }
+        return (
+            nil,
+            strippedAcc,
+            trimmedHolder,
+            useCatalog,
+            useCatalog ? cleanBankId : nil,
+            useCatalog ? nil : cleanCustomName
+        )
+    }
+
+    public static func buildQuickBankPrivilegedEditPatch(
+        bankId: String?,
+        customBankName: String?,
+        accountNumber: String?,
+        accountHolderName: String?
+    ) throws -> [String: Any] {
+        let checked = validateQuickBankAccountInput(
+            bankId: bankId,
+            customBankName: customBankName,
+            accountNumber: accountNumber,
+            accountHolderName: accountHolderName
+        )
+        if let err = checked.errorMessage {
+            throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: err])
+        }
+        let bankIdValue: Any
+        if let resolvedBankId = checked.resolvedBankId {
+            bankIdValue = resolvedBankId
+        } else {
+            bankIdValue = NSNull()
+        }
+        let bankNameValue: Any
+        if let resolvedBankName = checked.resolvedBankName {
+            bankNameValue = resolvedBankName
+        } else {
+            bankNameValue = NSNull()
+        }
+        return [
+            "payment": [
+                "state": "provided",
+                "bank_id": bankIdValue,
+                "bank_name": bankNameValue,
+                "account_number": checked.sanitizedAccountNumber,
+                "account_holder_name": checked.sanitizedHolder
+            ]
+        ]
+    }
 
     public static func formatBorrowedIdBadge(
         isBorrowedId: Bool,
@@ -1038,8 +1248,7 @@ public enum SalaryAdvanceContract {
         ("NEEDS_INFO", "Cần bổ sung"),
         ("APPROVED", "Đã chấp thuận"),
         ("REJECTED", "Đã từ chối"),
-        ("WITHDRAWN", "Đã rút"),
-        ("HANDLED_EXTERNALLY", "Xử lý ngoài BI")
+        ("WITHDRAWN", "Đã rút")
     ]
 
     public static let evidenceReviewStateFilterOptions: [(key: String, label: String)] = [
@@ -1079,6 +1288,7 @@ public enum SalaryAdvanceContract {
         guard let context else { return false }
         return canShowPmSalaryAdvanceEntry(context)
             || context.isProjectAccountant
+            || context.isDisbursingAccountant
             || !context.activeAccountantProjects.isEmpty
             || context.isSupervisoryViewer
             || !context.activeSupervisoryProjects.isEmpty
@@ -1089,8 +1299,9 @@ public enum SalaryAdvanceContract {
     public static func availableQueues(for context: SalaryAdvanceActorContext?) -> [(key: String, label: String)] {
         guard let context else { return [] }
         var queues: [(key: String, label: String)] = []
-        if context.isProjectAccountant || !context.activeAccountantProjects.isEmpty {
-            queues.append(("ACCOUNTANT", "Kế toán DA"))
+        if context.isProjectAccountant || context.isDisbursingAccountant || !context.activeAccountantProjects.isEmpty {
+            let isDisbursingOnly = context.isDisbursingAccountant && !context.isProjectAccountant
+            queues.append(("ACCOUNTANT", isDisbursingOnly ? "Chi tiền & Up bill" : "Kế toán DA"))
         }
         if canShowPmSalaryAdvanceEntry(context) {
             queues.append(("PM", "QLDA"))
@@ -1106,7 +1317,7 @@ public enum SalaryAdvanceContract {
         if canShowPmSalaryAdvanceEntry(context) {
             return "PM"
         }
-        if context.isProjectAccountant || !context.activeAccountantProjects.isEmpty {
+        if context.isProjectAccountant || context.isDisbursingAccountant || !context.activeAccountantProjects.isEmpty {
             return "ACCOUNTANT"
         }
         if context.isSupervisoryViewer || !context.activeSupervisoryProjects.isEmpty || context.isBod || context.isFullAdmin {
@@ -1176,9 +1387,9 @@ public enum SalaryAdvanceContract {
     public static func bankIneligibleReasonLabel(_ code: String?) -> String? {
         switch code?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
         case "BANK_ACCOUNT_MISSING":
-            return "Hồ sơ NLĐ chưa có thông tin tài khoản ngân hàng"
+            return "Hồ sơ NLĐ chưa có thông tin tài khoản ngân hàng (STK) hoặc ảnh mã QR nhận tiền (BANK_QR)"
         case "BANK_ACCOUNT_NUMBER_MISSING":
-            return "Hồ sơ NLĐ thiếu số tài khoản ngân hàng"
+            return "Hồ sơ NLĐ thiếu số tài khoản ngân hàng (STK) hoặc ảnh mã QR nhận tiền (BANK_QR)"
         case "BANK_ACCOUNT_INSTITUTION_MISSING":
             return "Hồ sơ NLĐ thiếu tên ngân hàng"
         case "BANK_ACCOUNT_HOLDER_MISSING":
@@ -1272,6 +1483,18 @@ public enum SalaryAdvanceContract {
         let bank = worker.bankAccount
         let reasonText = bankIneligibleReasonLabel(worker.bankIneligibleReason)
         if worker.bankTransferEligible {
+            if bank?.isQrOnly == true {
+                return SalaryAdvanceBankStatusDescription(
+                    canUseBankTransfer: true,
+                    isSelfOwned: bank?.isSelfOwned ?? true,
+                    statusLabel: "Đủ điều kiện chuyển khoản bằng mã QR (BANK_QR)",
+                    pickerStatusLabel: "Có mã QR (BANK_QR)",
+                    blockingMessage: nil,
+                    institutionName: bank?.institutionName,
+                    accountNumberDisplay: bank?.accountNumber,
+                    accountHolderName: bank?.accountHolderName
+                )
+            }
             let isSelfOwned = bank?.isSelfOwned ?? !worker.isBorrowedId
             if worker.isBorrowedId && !isSelfOwned {
                 return SalaryAdvanceBankStatusDescription(
@@ -1296,13 +1519,13 @@ public enum SalaryAdvanceContract {
                 accountHolderName: bank?.accountHolderName
             )
         }
-        let detail = reasonText ?? "Hồ sơ ngân hàng chưa đủ điều kiện chuyển khoản chính chủ"
+        let detail = reasonText ?? "Hồ sơ NLĐ chưa có STK ngân hàng chính chủ hoặc ảnh mã QR nhận tiền (BANK_QR)"
         return SalaryAdvanceBankStatusDescription(
             canUseBankTransfer: false,
             isSelfOwned: false,
             statusLabel: "Chưa đủ điều kiện chuyển khoản",
-            pickerStatusLabel: "Chưa đủ TK chính chủ",
-            blockingMessage: "Không thể chọn Chuyển khoản: \(detail). Vui lòng chọn Tiền mặt hoặc cập nhật tài khoản ngân hàng chính chủ.",
+            pickerStatusLabel: "Chưa có STK/QR",
+            blockingMessage: "Không thể chọn Chuyển khoản: \(detail). Vui lòng chọn Tiền mặt hoặc cập nhật nhanh STK / ảnh mã QR nhận tiền (BANK_QR) bên dưới.",
             institutionName: bank?.institutionName,
             accountNumberDisplay: bank?.accountNumber,
             accountHolderName: bank?.accountHolderName
@@ -1722,9 +1945,6 @@ public enum SalaryAdvanceContract {
             throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Phương thức nhận tiền không hợp lệ (chỉ hỗ trợ Tiền mặt hoặc Chuyển khoản)."])
         }
         let cleanContent = initialContent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanContent.isEmpty else {
-            throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Vui lòng nhập nội dung đề nghị ứng lương."])
-        }
         guard cleanContent.count <= 2000 else {
             throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Nội dung đề nghị ứng lương tối đa 2.000 ký tự."])
         }
@@ -1777,48 +1997,23 @@ public enum SalaryAdvanceContract {
             throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Thao tác xử lý không hợp lệ."])
         }
         let cleanMsg = messageText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if cleanAction == "PROVIDE_INFO" {
-            if cleanMsg.isEmpty {
-                throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Vui lòng nhập nội dung phản hồi bổ sung thông tin cho Kế toán."])
-            }
+        if cleanAction == "PROVIDE_INFO" || cleanAction == "REQUEST_INFO" {
             if cleanMsg.count > 2000 {
-                throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Nội dung phản hồi bổ sung thông tin không được vượt quá 2.000 ký tự."])
-            }
-        } else if cleanAction == "REQUEST_INFO" {
-            if cleanMsg.isEmpty {
                 throw NSError(
                     domain: "SalaryAdvance",
                     code: 400,
-                    userInfo: [
-                        NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_MESSAGE_REQUIRED"]
-                            ?? "Vui lòng nhập nội dung yêu cầu bổ sung thông tin (1–2.000 ký tự)."
-                    ]
+                    userInfo: [NSLocalizedDescriptionKey: "Nội dung ghi chú không được vượt quá 2.000 ký tự."]
                 )
             }
-            if cleanMsg.count > 2000 {
-                throw NSError(domain: "SalaryAdvance", code: 400, userInfo: [NSLocalizedDescriptionKey: "Nội dung yêu cầu bổ sung thông tin không được vượt quá 2.000 ký tự."])
-            }
-        } else if cleanAction == "REJECT" {
-            if cleanMsg.isEmpty {
-                throw NSError(
-                    domain: "SalaryAdvance",
-                    code: 400,
-                    userInfo: [
-                        NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_REQUIRED"]
-                            ?? "Vui lòng nhập lý do từ chối hoặc hủy đơn ứng lương (1–1.000 ký tự)."
-                    ]
-                )
-            }
-            if cleanMsg.count > 1000 {
-                throw NSError(
-                    domain: "SalaryAdvance",
-                    code: 400,
-                    userInfo: [
-                        NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_TOO_LONG"]
-                            ?? "Lý do không được vượt quá 1.000 ký tự."
-                    ]
-                )
-            }
+        } else if cleanMsg.count > 1000 {
+            throw NSError(
+                domain: "SalaryAdvance",
+                code: 400,
+                userInfo: [
+                    NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_TOO_LONG"]
+                        ?? "Lý do không được vượt quá 1.000 ký tự."
+                ]
+            )
         }
         let cleanIdem = idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard cleanIdem.count >= 8 else {
@@ -1904,16 +2099,6 @@ public enum SalaryAdvanceContract {
             : "CASH_HANDOVER_PHOTO"
 
         let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if cleanDecision == "RETAKE_REQUIRED" && cleanNote.isEmpty {
-            throw NSError(
-                domain: "SalaryAdvance",
-                code: 400,
-                userInfo: [
-                    NSLocalizedDescriptionKey: BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_REQUIRED"]
-                        ?? "Vui lòng nhập lý do yêu cầu chụp lại chứng từ (1–1.000 ký tự)."
-                ]
-            )
-        }
         if cleanNote.count > 1000 {
             throw NSError(
                 domain: "SalaryAdvance",
@@ -2000,10 +2185,16 @@ public enum SalaryAdvanceContract {
                 ?? "Thông tin đối chiếu ảnh chân dung NLĐ không hợp lệ với loại chứng từ đã tải lên."
         case "SALARY_ADVANCE_MESSAGE_REQUIRED":
             return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_MESSAGE_REQUIRED"]
-                ?? "Vui lòng nhập nội dung yêu cầu bổ sung thông tin (1–2.000 ký tự)."
+                ?? "Nội dung tin nhắn không hợp lệ (1–2.000 ký tự)."
         case "SALARY_ADVANCE_REASON_REQUIRED":
             return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_REQUIRED"]
-                ?? "Vui lòng nhập lý do từ chối hoặc yêu cầu chụp lại chứng từ (1–1.000 ký tự)."
+                ?? "Lý do không hợp lệ (tối đa 1.000 ký tự)."
+        case "SALARY_ADVANCE_NOTE_INVALID":
+            return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_NOTE_INVALID"]
+                ?? "Ghi chú hoặc lý do không hợp lệ (tối đa 1.000–2.000 ký tự)."
+        case "SALARY_ADVANCE_CONTENT_INVALID":
+            return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_CONTENT_INVALID"]
+                ?? "Nội dung đề nghị ứng lương không hợp lệ (tối đa 2.000 ký tự)."
         case "SALARY_ADVANCE_REASON_TOO_LONG":
             return BackendHttpClient.codeMessagesVi["SALARY_ADVANCE_REASON_TOO_LONG"]
                 ?? "Lý do không được vượt quá 1.000 ký tự."
@@ -2075,6 +2266,7 @@ public enum SalaryAdvanceContract {
             isBod: data.optBool("is_bod"),
             isProjectManager: data.optBool("is_project_manager"),
             isProjectAccountant: data.optBool("is_project_accountant") || !accountantProjects.isEmpty,
+            isDisbursingAccountant: data.optBool("is_disbursing_accountant"),
             isSupervisoryViewer: data.optBool("is_supervisory_viewer") || !supervisoryProjects.isEmpty,
             managedProjects: projects,
             accountantProjects: accountantProjects,
@@ -2099,18 +2291,13 @@ public enum SalaryAdvanceContract {
                     institutionName: bankObj.optNullableString("institution_name"),
                     accountNumber: bankObj.optNullableString("account_number"),
                     accountHolderName: bankObj.optNullableString("account_holder_name"),
-                    isSelfOwned: bankObj.optBool("is_self_owned", defaultValue: !isBorrowedId)
+                    isSelfOwned: bankObj.optBool("is_self_owned", defaultValue: !isBorrowedId),
+                    isQrOnly: bankObj.optBool("is_qr_only", defaultValue: false)
                 )
             }()
             let summary30d: SalaryAdvanceWorkerRollingAdvanceSummary? = {
                 guard let sumObj = w["advance_30d_summary"] as? [String: Any] else { return nil }
-                return SalaryAdvanceWorkerRollingAdvanceSummary(
-                    windowDays: sumObj.optInt("window_days", defaultValue: 30),
-                    windowFromDate: sumObj.optString("window_from_date"),
-                    windowToDate: sumObj.optString("window_to_date"),
-                    totalCount: max(0, sumObj.optInt("total_count", defaultValue: 0)),
-                    totalAmountVnd: sumObj.optString("total_amount_vnd", defaultValue: "0")
-                )
+                return parseRolling30dSummary(sumObj)
             }()
             let eligObj = w["eligibility"] as? [String: Any]
             let workerCode = w.optNullableString("worker_code") ?? eligObj?.optNullableString("worker_code")
@@ -2180,6 +2367,7 @@ public enum SalaryAdvanceContract {
                 evidenceKind: item.optNullableString("evidence_kind")
             )
         }
+        let rawHistoryRule = data.optString("qualifying_rule", defaultValue: qualifyingRuleApproved)
         return SalaryAdvanceWorkerHistoryResponse(
             workerEntryId: data.optString("worker_entry_id"),
             workerEmployeeCode: data.optString("worker_employee_code"),
@@ -2188,6 +2376,9 @@ public enum SalaryAdvanceContract {
             month: data.optNullableString("month"),
             fromDate: data.optNullableString("from_date"),
             toDate: data.optNullableString("to_date"),
+            qualifyingRule: rawHistoryRule == qualifyingRuleApprovedAndEvidenceReviewed
+                ? qualifyingRuleApprovedAndEvidenceReviewed
+                : qualifyingRuleApproved,
             totalCount: max(0, data.optInt("total_count", defaultValue: items.count)),
             totalAmountVnd: data.optString("total_amount_vnd", defaultValue: "0"),
             nextCursor: data.optNullableString("next_cursor"),
@@ -2217,12 +2408,17 @@ public enum SalaryAdvanceContract {
         let windowDays = obj.optInt("window_days", defaultValue: 30)
         let fromDate = obj.optString("window_from_date")
         let toDate = obj.optString("window_to_date")
+        let rawRule = obj.optString("qualifying_rule", defaultValue: qualifyingRuleApproved)
+        let rule = rawRule == qualifyingRuleApprovedAndEvidenceReviewed
+            ? qualifyingRuleApprovedAndEvidenceReviewed
+            : qualifyingRuleApproved
         let totalCount = max(0, obj.optInt("total_count", "count_30d", defaultValue: 0))
         let totalAmount = obj.optString("total_amount_vnd", "total_amount_vnd_30d", defaultValue: "0")
         return SalaryAdvanceWorkerRollingAdvanceSummary(
             windowDays: windowDays > 0 ? windowDays : 30,
             windowFromDate: fromDate,
             windowToDate: toDate,
+            qualifyingRule: rule,
             totalCount: totalCount,
             totalAmountVnd: totalAmount.isEmpty ? "0" : totalAmount
         )
