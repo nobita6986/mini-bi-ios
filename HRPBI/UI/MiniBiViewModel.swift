@@ -6559,7 +6559,11 @@ public final class MiniBiViewModel: ObservableObject {
 
         switch res {
         case .success(var page, _):
-            var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(page.workers)
+            let includeIneligibleOnSearch = !trimmedSearch.isEmpty
+            var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(
+                page.workers,
+                includeIneligibleOnSearch: includeIneligibleOnSearch
+            )
             if !append && !trimmedSearch.isEmpty && filtered.isEmpty {
                 let fallbackRes = await salaryAdvanceService.listProjectWorkers(
                     projectId: projectId,
@@ -6571,7 +6575,10 @@ public final class MiniBiViewModel: ObservableObject {
                     return
                 }
                 if case .success(let fallbackPage, _) = fallbackRes {
-                    let fallbackSelectable = SalaryAdvanceContract.filterSelectableProjectWorkers(fallbackPage.workers)
+                    let fallbackSelectable = SalaryAdvanceContract.filterSelectableProjectWorkers(
+                        fallbackPage.workers,
+                        includeIneligibleOnSearch: includeIneligibleOnSearch
+                    )
                     filtered = fallbackSelectable.filter { worker in
                         SalaryAdvanceContract.matchesWorkerSearchQuery(
                             worker: worker,
@@ -6689,7 +6696,9 @@ public final class MiniBiViewModel: ObservableObject {
             return
         }
         guard let worker = selectedSalaryAdvanceWorker else {
-            salaryAdvanceCreateError = "Vui lòng chọn người lao động."
+            salaryAdvanceCreateError = SalaryAdvanceContract.validateMissingWorkerMessage(
+                workerSearchText: salaryAdvanceWorkerSearch
+            )
             return
         }
         let eligibilityDesc = SalaryAdvanceContract.describeWorkerEligibility(worker)

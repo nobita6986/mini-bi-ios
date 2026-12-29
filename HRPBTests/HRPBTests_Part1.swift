@@ -1331,6 +1331,33 @@ extension HRPBTests {
         // OFF and VENDOR workers must be hidden; HRP workers (both eligible and ineligible) are retained
         XCTAssertEqual(selectable.map(\.workerEntryId), ["w-eligible", "w-ineligible-hrp"])
 
+        // Active search mode keeps eligible workers first and surfaces OFF/VENDOR workers after
+        let selectableOnSearch = SalaryAdvanceContract.filterSelectableProjectWorkers(
+            workersPage.workers,
+            includeIneligibleOnSearch: true
+        )
+        XCTAssertEqual(selectableOnSearch.map(\.workerEntryId).prefix(1), ["w-eligible"])
+        XCTAssertTrue(selectableOnSearch.map(\.workerEntryId).contains("w-ineligible-hrp"))
+        XCTAssertEqual(selectableOnSearch.count, workersPage.workers.count)
+
+        let namedVendorWorker = SalaryAdvanceWorkerOption(
+            workerEntryId: "w-vendor-named",
+            employeeCode: "NV091",
+            displayName: "Phạm Thị Thanh Hà",
+            employmentStatus: "ON",
+            firstWorkDate: "2026-10-01",
+            providerType: "vendor",
+            recruiterDisplayName: "VD Bình Minh (Bắc Ninh)",
+            hasPortrait: true,
+            isEligible: false,
+            ineligibleReasons: []
+        )
+        let namedVendorDesc = SalaryAdvanceContract.describeWorkerEligibility(namedVendorWorker)
+        XCTAssertFalse(namedVendorDesc.isEligible)
+        XCTAssertTrue(namedVendorDesc.reasonLabels.contains(where: { $0.contains("VD Bình Minh (Bắc Ninh)") }))
+        XCTAssertTrue(SalaryAdvanceContract.validateMissingWorkerMessage(workerSearchText: "Phạm Thị Thanh Hà").contains("danh sách gợi ý"))
+        XCTAssertEqual(SalaryAdvanceContract.validateMissingWorkerMessage(workerSearchText: "   "), "Vui lòng chọn người lao động.")
+
         let ineligibleDesc = SalaryAdvanceContract.describeWorkerEligibility(selectable[1])
         XCTAssertFalse(ineligibleDesc.isEligible)
         let ineligibleReasonText = try XCTUnwrap(ineligibleDesc.blockingMessage)

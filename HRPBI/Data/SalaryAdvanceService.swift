@@ -1134,8 +1134,24 @@ public enum SalaryAdvanceContract {
         return false
     }
 
-    public static func filterSelectableProjectWorkers(_ workers: [SalaryAdvanceWorkerOption]) -> [SalaryAdvanceWorkerOption] {
-        workers.filter { !shouldHideProjectWorkerFromSelection($0) }
+    public static func filterSelectableProjectWorkers(
+        _ workers: [SalaryAdvanceWorkerOption],
+        includeIneligibleOnSearch: Bool = false
+    ) -> [SalaryAdvanceWorkerOption] {
+        if includeIneligibleOnSearch {
+            var eligibleFirst: [SalaryAdvanceWorkerOption] = []
+            var ineligibleAfter: [SalaryAdvanceWorkerOption] = []
+            for worker in workers {
+                let hidden = shouldHideProjectWorkerFromSelection(worker)
+                if !hidden && describeWorkerEligibility(worker).isEligible {
+                    eligibleFirst.append(worker)
+                } else {
+                    ineligibleAfter.append(worker)
+                }
+            }
+            return eligibleFirst + ineligibleAfter
+        }
+        return workers.filter { !shouldHideProjectWorkerFromSelection($0) }
     }
 
     public static func workerIneligibleReasonLabel(_ code: String) -> String {
@@ -1175,13 +1191,44 @@ public enum SalaryAdvanceContract {
     }
 
     public static func describeWorkerEligibility(_ worker: SalaryAdvanceWorkerOption) -> SalaryAdvanceEligibilityDescription {
-        let effectiveReasonCodes = worker.ineligibleReasons.filter { code in
-            !(worker.isRecentOffEligible && code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "WORKER_STATUS_OFF")
+        var effectiveReasonCodes: [String] = []
+        func appendUnique(_ code: String) {
+            let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if !effectiveReasonCodes.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                effectiveReasonCodes.append(trimmed)
+            }
         }
-        let reasons = effectiveReasonCodes.map { workerIneligibleReasonLabel($0) }
-        let portraitStatusLabel = worker.hasPortrait ? "Đã có ảnh chân dung" : "Thiếu ảnh chân dung"
         let statusUpper = worker.employmentStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let isRecentOff = statusUpper == "OFF" && worker.isRecentOffEligible
+        for code in worker.ineligibleReasons {
+            if worker.isRecentOffEligible && code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "WORKER_STATUS_OFF" {
+                continue
+            }
+            appendUnique(code)
+        }
+        if worker.providerType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "vendor" {
+            appendUnique("WORKER_VENDOR_RECRUITED")
+        }
+        if statusUpper == "OFF" && !worker.isRecentOffEligible {
+            appendUnique("WORKER_STATUS_OFF")
+        }
+        if statusUpper == "UNCONFIRMED" {
+            appendUnique("WORKER_STATUS_UNCONFIRMED")
+        }
+        let vendorName = (worker.recruiterDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+            ($0.isEmpty || WorkerItem.isUuidLike($0)) ? nil : $0
+        }
+        let reasons = effectiveReasonCodes.map { code -> String in
+            if code.caseInsensitiveCompare("WORKER_VENDOR_RECRUITED") == .orderedSame {
+                if let vendorName {
+                    return "Người lao động do Vendor tuyển dụng (\(vendorName)) không thuộc diện ứng lương trên BI"
+                }
+                return "Người lao động do Vendor tuyển dụng không thuộc diện ứng lương trên BI"
+            }
+            return workerIneligibleReasonLabel(code)
+        }
+        let portraitStatusLabel = worker.hasPortrait ? "Đã có ảnh chân dung" : "Thiếu ảnh chân dung"
 
         if (worker.isEligible || (isRecentOff && effectiveReasonCodes.isEmpty)) && reasons.isEmpty {
             if isRecentOff {
@@ -1643,6 +1690,12 @@ public enum SalaryAdvanceContract {
             reversedChars.append(ch)
         }
         return "\(String(reversedChars.reversed())) đ"
+    }
+
+    public static func validateMissingWorkerMessage(workerSearchText: String) -> String {
+        workerSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Vui lòng chọn người lao động."
+            : "Vui lòng chọn một người lao động đủ điều kiện từ danh sách gợi ý bên dưới."
     }
 
     public static func buildCreateRequestPayload(
