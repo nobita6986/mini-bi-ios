@@ -3309,7 +3309,7 @@ extension HRPBTests {
         let client = makeMockHttpClientForHost(baseUrl)
         let deService = DirectEntryService(httpClient: client)
         MockURLProtocol.resetRecordedUrls()
-        let fakeJpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        let fakeJpeg = Self.makeTinyJpegData()
         let entryId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         MockURLProtocol.requestHandler = { req in
             let path = req.url?.path ?? ""
@@ -3319,13 +3319,12 @@ extension HRPBTests {
                     req,
                     statusCode: 200,
                     json: """
-                    {"ok":true,"document_id":"doc-pt-1","entry_version":4,"upload":{"url":"https://r2.test/put-pt","headers":{}}}
+                    {"ok":true,"document_id":"doc-pt-1","entry_version":4,"upload":{"url":"\(baseUrl)/r2-put/doc-pt-1","headers":{}}}
                     """
                 )
             }
-            if req.url?.host == "r2.test" && method == "PUT" {
-                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-                return (resp, Data())
+            if path == "/r2-put/doc-pt-1" && method == "PUT" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: "{}")
             }
             if path == "/api/direct-entry/entries/\(entryId)/documents/doc-pt-1/finalize" && method == "POST" {
                 return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"entry_version":5}"#)
@@ -3343,7 +3342,11 @@ extension HRPBTests {
             idempotencyKeyPrefix: "sa-qpt"
         )
         guard case .success(let docId, _) = ptUpload else {
-            XCTFail("Expected WORKER_PORTRAIT upload to succeed")
+            if case .failure(let message, let httpStatus, let errorCode, _) = ptUpload {
+                XCTFail("Expected WORKER_PORTRAIT upload to succeed (status=\(httpStatus ?? -1), code=\(errorCode ?? "nil"), message=\(message))")
+            } else {
+                XCTFail("Expected WORKER_PORTRAIT upload to succeed")
+            }
             return
         }
         XCTAssertEqual(docId, "doc-pt-1")
