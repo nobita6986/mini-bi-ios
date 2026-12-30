@@ -3436,13 +3436,17 @@ extension HRPBTests {
         XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "ACCOUNTANT", isDisbursingAccountant: true, isProjectAccountant: true), .projectAccountantAndDisbursing)
         XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "ACCOUNTANT", isDisbursingAccountant: false, isProjectAccountant: true), .projectAccountant)
         XCTAssertEqual(
+            SalaryAdvanceContract.getSalaryAdvanceCompletionFilterCopy(.disbursingOnly).pendingLabel,
+            "Chờ chi tiền"
+        )
+        XCTAssertEqual(
             SalaryAdvanceContract.getSalaryAdvanceCompletionFilterCopy(.disbursingOnly).pendingHint,
-            "Tự ẩn đơn đã chi tiền và đã có bill"
+            "Tự ẩn đơn đã xác nhận chi tiền (tải bill là tùy chọn)"
         )
 
         // BANK_TRANSFER disbursed with bill but NOT yet REVIEWED:
-        // - DISBURSING_ONLY -> COMPLETED (done disbursing + bill attached)
-        // - PM / PROJECT_ACCOUNTANT / COMBINED / SUPERVISORY -> NOT completed (never auto-hide before REVIEWED!)
+        // - DISBURSING_ONLY -> COMPLETED
+        // - PM / PROJECT_ACCOUNTANT / COMBINED / SUPERVISORY -> NOT completed (wait for REVIEWED!)
         let bankDisbursedPendingReview = makeReq(
             id: "r-bt-pend",
             method: "BANK_TRANSFER",
@@ -3457,10 +3461,11 @@ extension HRPBTests {
         XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .projectAccountantAndDisbursing))
         XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .supervisory))
 
-        // Disbursed WITHOUT bill stays PENDING for DISBURSING_ONLY, COMBINED, and SUPERVISORY even if REVIEWED
-        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .disbursingOnly))
-        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .projectAccountantAndDisbursing))
-        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .supervisory))
+        // BI PR #156: Bill upload is OPTIONAL for DISBURSING_ONLY — once disbursed (even without bill),
+        // DISBURSING_ONLY sees it as COMPLETED ("Đã chi xong"), while all other roles close on REVIEWED.
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .disbursingOnly))
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .projectAccountantAndDisbursing))
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .supervisory))
         XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .pm))
         XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .projectAccountant))
 
@@ -3469,9 +3474,9 @@ extension HRPBTests {
             completionFilter: .pending,
             roleMode: .disbursingOnly
         )
-        XCTAssertEqual(filteredPending.pendingCount, 1)
-        XCTAssertEqual(filteredPending.completedCount, 2)
-        XCTAssertEqual(filteredPending.visibleRequests.map(\.requestId), ["r-nobill"])
+        XCTAssertEqual(filteredPending.pendingCount, 0)
+        XCTAssertEqual(filteredPending.completedCount, 3)
+        XCTAssertTrue(filteredPending.visibleRequests.isEmpty)
 
         let filteredAll = SalaryAdvanceContract.filterSalaryAdvanceRequests(
             requests: [disbursedNoBill, disbursedWithSingleBill, bankDisbursedPendingReview],
@@ -3479,5 +3484,103 @@ extension HRPBTests {
             roleMode: .disbursingOnly
         )
         XCTAssertEqual(filteredAll.visibleRequests.count, 3)
+    }
+
+    // MARK: - BI Nhóm A (PR #156, #161, #162, #164)
+
+    func testNhomA_Pr156_161_162_164() throws {
+        // 1. BI PR #156 — DISBURSING_ONLY optional bill regression (disbursedAt set, no bill, NOT yet REVIEWED)
+        let disbursedPendingNoBill = SalaryAdvanceRequestSummary(
+            requestId: "sa-156-nobill",
+            projectId: "p1",
+            projectDisplayName: "DA 1",
+            workerEntryId: "w1",
+            workerEmployeeCode: "hrp-1",
+            workerDisplayName: "NLĐ Test",
+            requestedAmountVnd: "1500000",
+            paymentMethod: "BANK_TRANSFER",
+            initialContent: "",
+            requestState: "APPROVED",
+            evidenceReviewState: "NOT_UPLOADED",
+            version: 2,
+            createdByUserId: "u-pm",
+            createdByDisplayName: "PM",
+            workerAdvance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary(),
+            allowedActions: SalaryAdvanceAllowedActions(canUploadEvidence: true),
+            lastActivityAt: "2026-12-30T01:00:00Z",
+            createdAt: "2026-12-30T00:00:00Z",
+            updatedAt: "2026-12-30T01:00:00Z",
+            disbursedAt: "2026-12-30T01:00:00Z"
+        )
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedPendingNoBill, roleMode: .disbursingOnly))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedPendingNoBill, roleMode: .projectAccountant))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedPendingNoBill, roleMode: .pm))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedPendingNoBill, roleMode: .projectAccountantAndDisbursing))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedPendingNoBill, roleMode: .supervisory))
+
+        // 2. BI PR #164 — Vietnamese diacritic- & case-insensitive local search folding
+        for q in ["Tú", "TÚ", "tu", "  tú  "] {
+            XCTAssertTrue(SalaryAdvanceContract.matchesVietnameseSearch("Nguyễn Minh Tú", query: q), "Failed matching '\(q)'")
+        }
+        for q in ["ĐỨC", "đức", "duc", "DUC"] {
+            XCTAssertTrue(SalaryAdvanceContract.matchesVietnameseSearch("Đỗ Đức Thuận", query: q), "Failed matching '\(q)'")
+        }
+        XCTAssertFalse(SalaryAdvanceContract.matchesVietnameseSearch("Nguyễn Minh Tú", query: "Đức"))
+
+        // 3. BI PR #161 — CRM Lead timestamps parsing & Asia/Ho_Chi_Minh formatting
+        let lead = try XCTUnwrap(CrmContract.parseCareCycleItem([
+            "care_cycle_id": "cc-161",
+            "contact_id": "ct-161",
+            "full_name": "Trần Văn Bình",
+            "queue_state": "ASSIGNED",
+            "stage": "NEW",
+            "created_at": "2026-12-30T01:00:00Z",
+            "latest_source_at": "2026-12-30T02:15:00Z",
+            "assigned_at": "2026-12-30T03:30:00Z",
+            "last_attempt_at": "2026-12-30T04:00:00Z",
+            "last_meaningful_touch_at": "2026-12-30T04:05:00Z"
+        ]))
+        XCTAssertEqual(lead.latestSourceAt, "2026-12-30T02:15:00Z")
+        XCTAssertEqual(lead.createdAt, "2026-12-30T01:00:00Z")
+        XCTAssertEqual(lead.assignedAt, "2026-12-30T03:30:00Z")
+        XCTAssertEqual(lead.lastAttemptAt, "2026-12-30T04:00:00Z")
+        XCTAssertEqual(lead.lastMeaningfulTouchAt, "2026-12-30T04:05:00Z")
+        // 02:15 UTC == 09:15 Asia/Ho_Chi_Minh (UTC+7)
+        XCTAssertEqual(CrmContract.formatHcmShortDateTime("2026-12-30T02:15:00Z"), "30/12 09:15")
+        let refNow = Date(timeIntervalSince1970: Double(AttendanceTimeAnchorManager.parseIso8601ToEpochMs("2026-12-30T04:15:00Z")!) / 1000.0)
+        XCTAssertEqual(CrmContract.formatHcmRelativeAge("2026-12-30T02:15:00Z", now: refNow), "2 giờ trước")
+        XCTAssertEqual(CrmContract.formatHcmRelativeAge("2026-12-27T04:15:00Z", now: refNow), "3 ngày trước")
+
+        // 4. BI PR #162 — CRM Branch Leader parsing & badge copy
+        let branchAccess = CrmContract.parseAccessContext([
+            "data": [
+                "can_access": true,
+                "is_full_admin": false,
+                "roles": ["CRM_MANAGER"],
+                "can_operate_leads": true,
+                "can_self_claim_queue": false,
+                "can_manage_crm": true,
+                "can_admin_crm": false,
+                "can_view_bod_analytics": false,
+                "is_branch_scoped_manager": true,
+                "managed_branch_ids": ["br-hn", "br-bn"],
+                "managed_branches": [
+                    ["branch_id": "br-hn", "branch_code": "HN", "display_name": "Hà Nội"],
+                    ["branch_id": "br-bn", "code": "BN", "name": "Bắc Ninh"]
+                ]
+            ]
+        ])
+        XCTAssertTrue(branchAccess.isBranchScopedManager)
+        XCTAssertEqual(branchAccess.managedBranchIds, ["br-hn", "br-bn"])
+        XCTAssertEqual(branchAccess.managedBranches.count, 2)
+        XCTAssertEqual(branchAccess.managedBranches[0].branchCode, "HN")
+        XCTAssertEqual(branchAccess.managedBranches[1].displayName, "Bắc Ninh")
+        XCTAssertEqual(branchAccess.branchLeaderBadgeText, "CRM Leader · Chi nhánh Hà Nội, Bắc Ninh")
+
+        let defaultAccess = CrmContract.parseAccessContext(["data": ["can_access": true]])
+        XCTAssertFalse(defaultAccess.isBranchScopedManager)
+        XCTAssertTrue(defaultAccess.managedBranchIds.isEmpty)
+        XCTAssertTrue(defaultAccess.managedBranches.isEmpty)
+        XCTAssertNil(defaultAccess.branchLeaderBadgeText)
     }
 }

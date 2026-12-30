@@ -2044,8 +2044,8 @@ struct DirectEntrySearchablePickerSheet: View {
         let filtered = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? items
             : items.filter {
-                $0.label.localizedCaseInsensitiveContains(searchText) ||
-                $0.id.localizedCaseInsensitiveContains(searchText)
+                SalaryAdvanceContract.matchesVietnameseSearch($0.label, query: searchText) ||
+                SalaryAdvanceContract.matchesVietnameseSearch($0.id, query: searchText)
             }
 
         NavigationStack {
@@ -2843,7 +2843,7 @@ public struct WorkersScreen: View {
                 return true
             }
             if !recLabelFilter.isEmpty
-                && worker.nguoiTuyen.trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveContains(recLabelFilter) {
+                && SalaryAdvanceContract.matchesVietnameseSearch(worker.nguoiTuyen, query: recLabelFilter) {
                 return true
             }
             return false

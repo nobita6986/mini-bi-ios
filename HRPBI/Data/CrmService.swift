@@ -1345,6 +1345,19 @@ public enum CrmLabels {
 
 // MARK: - 3. CRM Wire DTOs
 
+public struct CrmBranchRef: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { branchId }
+    public let branchId: String
+    public let branchCode: String
+    public let displayName: String
+
+    public init(branchId: String, branchCode: String = "", displayName: String = "") {
+        self.branchId = branchId
+        self.branchCode = branchCode
+        self.displayName = displayName.isEmpty ? branchId : displayName
+    }
+}
+
 public struct CrmAccessContext: Equatable, Sendable {
     public let canAccess: Bool
     public let isFullAdmin: Bool
@@ -1355,7 +1368,28 @@ public struct CrmAccessContext: Equatable, Sendable {
     public let canResolveDisputes: Bool
     public let canAdminCrm: Bool
     public let canViewBodAnalytics: Bool
+    public let isBranchScopedManager: Bool
+    public let managedBranchIds: [String]
+    public let managedBranches: [CrmBranchRef]
     public let actorPersonId: String?
+
+    /// BI PR #162: Compact Branch Leader badge label for CRM Hub header.
+    public var branchLeaderBadgeText: String? {
+        guard isBranchScopedManager else { return nil }
+        let names = managedBranches
+            .map { $0.displayName.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !names.isEmpty {
+            return "CRM Leader · Chi nhánh \(names.joined(separator: ", "))"
+        }
+        let ids = managedBranchIds
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !ids.isEmpty {
+            return "CRM Leader · Chi nhánh \(ids.joined(separator: ", "))"
+        }
+        return "CRM Leader · Theo chi nhánh"
+    }
 
     /// Pure BOD viewer: analytics-only, zero operational lead/manage/admin/dispute capabilities.
     public var isPureBodViewer: Bool {
@@ -1393,6 +1427,9 @@ public struct CrmAccessContext: Equatable, Sendable {
         canResolveDisputes: false,
         canAdminCrm: false,
         canViewBodAnalytics: false,
+        isBranchScopedManager: false,
+        managedBranchIds: [],
+        managedBranches: [],
         actorPersonId: nil
     )
 
@@ -1406,6 +1443,9 @@ public struct CrmAccessContext: Equatable, Sendable {
         canResolveDisputes: Bool = false,
         canAdminCrm: Bool = false,
         canViewBodAnalytics: Bool = false,
+        isBranchScopedManager: Bool = false,
+        managedBranchIds: [String] = [],
+        managedBranches: [CrmBranchRef] = [],
         actorPersonId: String? = nil
     ) {
         self.canAccess = canAccess
@@ -1417,6 +1457,9 @@ public struct CrmAccessContext: Equatable, Sendable {
         self.canResolveDisputes = canResolveDisputes
         self.canAdminCrm = canAdminCrm
         self.canViewBodAnalytics = canViewBodAnalytics
+        self.isBranchScopedManager = isBranchScopedManager
+        self.managedBranchIds = managedBranchIds
+        self.managedBranches = managedBranches
         self.actorPersonId = actorPersonId
     }
 }
@@ -5593,11 +5636,55 @@ public enum CrmContract {
         return nil
     }
 
+    public static func formatHcmShortDateTime(_ iso: String?) -> String? {
+        guard let raw = iso?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let epochMs = AttendanceTimeAnchorManager.parseIso8601ToEpochMs(raw) else {
+            return nil
+        }
+        let date = Date(timeIntervalSince1970: Double(epochMs) / 1000.0)
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh") ?? .current
+        df.dateFormat = "dd/MM HH:mm"
+        return df.string(from: date)
+    }
+
+    public static func formatHcmRelativeAge(_ iso: String?, now: Date = Date()) -> String? {
+        guard let raw = iso?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let epochMs = AttendanceTimeAnchorManager.parseIso8601ToEpochMs(raw) else {
+            return nil
+        }
+        let diffSeconds = max(0, Int64(now.timeIntervalSince1970) - (epochMs / 1000))
+        if diffSeconds < 60 {
+            return "vừa xong"
+        }
+        let diffMinutes = diffSeconds / 60
+        if diffMinutes < 60 {
+            return "\(diffMinutes) phút trước"
+        }
+        let diffHours = diffMinutes / 60
+        if diffHours < 24 {
+            return "\(diffHours) giờ trước"
+        }
+        let diffDays = diffHours / 24
+        return "\(diffDays) ngày trước"
+    }
+
     public static func parseAccessContext(_ root: [String: Any]) -> CrmAccessContext {
         let data = unwrapData(root)
         let canManage = data.optBool("can_manage_crm")
         let canResolve = parseOptionalBool(data, "can_resolve_disputes") ?? canManage
         let roles = data.optStringArray("roles").compactMap { CrmRoleCode.fromRaw($0) }
+        let managedBranchIds = data.optStringArray("managed_branch_ids")
+        let managedBranches: [CrmBranchRef] = data.optObjectArray("managed_branches").compactMap { obj in
+            let id = obj.optString("branch_id", "id")
+            guard !id.isEmpty else { return nil }
+            let code = obj.optString("branch_code", "code")
+            let name = obj.optString("display_name", "name", defaultValue: id)
+            return CrmBranchRef(branchId: id, branchCode: code, displayName: name)
+        }
         return CrmAccessContext(
             canAccess: data.optBool("can_access"),
             isFullAdmin: data.optBool("is_full_admin"),
@@ -5608,6 +5695,9 @@ public enum CrmContract {
             canResolveDisputes: canResolve,
             canAdminCrm: data.optBool("can_admin_crm"),
             canViewBodAnalytics: data.optBool("can_view_bod_analytics"),
+            isBranchScopedManager: data.optBool("is_branch_scoped_manager", defaultValue: false),
+            managedBranchIds: managedBranchIds,
+            managedBranches: managedBranches,
             actorPersonId: data.optNullableString("actor_person_id")
         )
     }
