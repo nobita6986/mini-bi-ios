@@ -825,6 +825,18 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvancePendingIdempotencyKey: String?
     @Published public var salaryAdvancePendingSignature: String?
 
+    // Salary Advance Quick STK / BANK_QR Update State (PR #154 & #399)
+    @Published public var salaryAdvanceQuickBankCatalog: [DirectEntryCatalogBank] = []
+    @Published public var salaryAdvanceQuickBankCatalogLoading: Bool = false
+    @Published public var salaryAdvanceQuickBankSaving: Bool = false
+    @Published public var salaryAdvanceQuickBankError: String? = nil
+    @Published public var salaryAdvanceQuickQrUploading: Bool = false
+    @Published public var salaryAdvanceQuickQrError: String? = nil
+    @Published public var salaryAdvanceQuickPortraitUploading: Bool = false
+    @Published public var salaryAdvanceQuickPortraitError: String? = nil
+    @Published public var salaryAdvanceDetailPortraitUploading: Bool = false
+    @Published public var salaryAdvanceDetailPortraitError: String? = nil
+
     // Salary Advance PM Queue Request List State
     @Published public var salaryAdvanceRequests: [SalaryAdvanceRequestSummary] = []
     @Published public var salaryAdvanceRequestsLoading: Bool = false
@@ -834,6 +846,7 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var salaryAdvanceRequestsHasMore: Bool = false
     @Published public var salaryAdvancePmBadgeCount: Int = 0
     @Published public var salaryAdvanceListQueue: String = "PM"
+    @Published public var salaryAdvanceListCompletionFilter: SalaryAdvanceCompletionFilter = .pending
     @Published public var salaryAdvanceListProjectFilter: String = "ALL"
     @Published public var salaryAdvanceListStateFilter: String = "ALL"
     @Published public var salaryAdvanceListEvidenceFilter: String = "ALL"
@@ -916,11 +929,30 @@ public final class MiniBiViewModel: ObservableObject {
     @Published public var isMutatingLeave: Bool = false
     @Published public var leaveMutationError: String?
     @Published public var leaveInboxStatusFilter: String = "PENDING"
+    @Published public var leaveInboxSearch: String = ""
+    @Published public var leaveInboxLeaveTypeFilter: String = "ALL"
+    @Published public var leaveInboxUnitKindFilter: String = "ALL"
+    @Published public var leaveInboxFromDate: String = ""
+    @Published public var leaveInboxToDate: String = ""
     @Published public var leaveInboxPage: Int = 1
     @Published public var leaveApprovalInbox: LeaveApprovalInboxProjection?
     @Published public var isLoadingLeaveInbox: Bool = false
     @Published public var isLoadingMoreLeaveInbox: Bool = false
     @Published public var leaveInboxError: String?
+    private var leaveInboxSearchTask: Task<Void, Never>?
+
+    // Employee Leave History & Balance Sheet State (PR #154 / #403)
+    @Published public var leaveEmployeeHistoryOpen: Bool = false
+    @Published public var leaveEmployeeHistoryTargetUserId: String? = nil
+    @Published public var leaveEmployeeHistoryTargetName: String = ""
+    @Published public var leaveEmployeeHistoryYear: Int = LeaveContract.currentVietnamLeaveYear()
+    @Published public var leaveEmployeeHistoryYearMonth: String = ""
+    @Published public var leaveEmployeeHistoryStatusFilter: String = "ALL"
+    @Published public var leaveEmployeeHistoryPage: Int = 1
+    @Published public var leaveEmployeeHistoryLoading: Bool = false
+    @Published public var leaveEmployeeHistoryError: String? = nil
+    @Published public var leaveEmployeeHistoryData: LeaveEmployeeHistoryProjection? = nil
+    private var leaveEmployeeHistorySeq: Int = 0
 
     // MARK: - Attendance Explanation ("Giải trình") & Approval ("Xét duyệt giải trình") State
     @Published public var explanationSelectedDate: String = AttendanceExplanationContract.todayVietnamIsoDate()
@@ -6559,7 +6591,11 @@ public final class MiniBiViewModel: ObservableObject {
 
         switch res {
         case .success(var page, _):
-            var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(page.workers)
+            let includeIneligibleOnSearch = !trimmedSearch.isEmpty
+            var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(
+                page.workers,
+                includeIneligibleOnSearch: includeIneligibleOnSearch
+            )
             if !append && !trimmedSearch.isEmpty && filtered.isEmpty {
                 let fallbackRes = await salaryAdvanceService.listProjectWorkers(
                     projectId: projectId,
@@ -6571,7 +6607,10 @@ public final class MiniBiViewModel: ObservableObject {
                     return
                 }
                 if case .success(let fallbackPage, _) = fallbackRes {
-                    let fallbackSelectable = SalaryAdvanceContract.filterSelectableProjectWorkers(fallbackPage.workers)
+                    let fallbackSelectable = SalaryAdvanceContract.filterSelectableProjectWorkers(
+                        fallbackPage.workers,
+                        includeIneligibleOnSearch: includeIneligibleOnSearch
+                    )
                     filtered = fallbackSelectable.filter { worker in
                         SalaryAdvanceContract.matchesWorkerSearchQuery(
                             worker: worker,
@@ -6689,7 +6728,9 @@ public final class MiniBiViewModel: ObservableObject {
             return
         }
         guard let worker = selectedSalaryAdvanceWorker else {
-            salaryAdvanceCreateError = "Vui lòng chọn người lao động."
+            salaryAdvanceCreateError = SalaryAdvanceContract.validateMissingWorkerMessage(
+                workerSearchText: salaryAdvanceWorkerSearch
+            )
             return
         }
         let eligibilityDesc = SalaryAdvanceContract.describeWorkerEligibility(worker)
@@ -6710,8 +6751,8 @@ public final class MiniBiViewModel: ObservableObject {
             return
         }
         let trimmedContent = salaryAdvanceInitialContent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedContent.isEmpty else {
-            salaryAdvanceCreateError = "Vui lòng nhập nội dung đề nghị ứng lương."
+        guard trimmedContent.count <= 2000 else {
+            salaryAdvanceCreateError = "Nội dung đề nghị ứng lương tối đa 2.000 ký tự."
             return
         }
 
@@ -6801,8 +6842,13 @@ public final class MiniBiViewModel: ObservableObject {
         let resolved = ["PM", "ACCOUNTANT", "SUPERVISORY"].contains(clean) ? clean : SalaryAdvanceContract.defaultQueue(for: salaryAdvanceContext)
         guard salaryAdvanceListQueue != resolved else { return }
         salaryAdvanceListQueue = resolved
+        salaryAdvanceListCompletionFilter = .pending
         salaryAdvanceListProjectFilter = "ALL"
         Task { await loadSalaryAdvanceRequests(append: false, cursor: nil) }
+    }
+
+    public func updateSalaryAdvanceListCompletionFilter(_ filter: SalaryAdvanceCompletionFilter) {
+        salaryAdvanceListCompletionFilter = filter
     }
 
     public func updateSalaryAdvanceListCreatorFilter(_ creatorUserId: String) {
@@ -7012,8 +7058,8 @@ public final class MiniBiViewModel: ObservableObject {
         switch cleanAction {
         case "PROVIDE_INFO":
             guard detail.request.allowedActions.canProvideInfo else { return }
-            if note.isEmpty {
-                salaryAdvanceDetailError = "Vui lòng nhập nội dung phản hồi bổ sung thông tin cho Kế toán."
+            if note.count > 2000 {
+                salaryAdvanceDetailError = "Nội dung phản hồi bổ sung thông tin tối đa 2.000 ký tự."
                 return
             }
         case "WITHDRAW":
@@ -7024,14 +7070,14 @@ public final class MiniBiViewModel: ObservableObject {
             guard detail.request.allowedActions.canApprove else { return }
         case "REJECT":
             guard detail.request.allowedActions.canReject else { return }
-            if note.isEmpty {
-                salaryAdvanceDetailError = "Vui lòng nhập lý do từ chối hoặc hủy đơn ứng lương."
+            if note.count > 1000 {
+                salaryAdvanceDetailError = "Lý do từ chối hoặc hủy đơn tối đa 1.000 ký tự."
                 return
             }
         case "REQUEST_INFO":
             guard detail.request.allowedActions.canRequestInfo else { return }
-            if note.isEmpty {
-                salaryAdvanceDetailError = "Vui lòng nhập nội dung yêu cầu QLDA bổ sung thông tin."
+            if note.count > 2000 {
+                salaryAdvanceDetailError = "Nội dung yêu cầu bổ sung thông tin tối đa 2.000 ký tự."
                 return
             }
         case "MARK_HANDLED_EXTERNALLY":
@@ -7084,6 +7130,453 @@ public final class MiniBiViewModel: ObservableObject {
             } else {
                 salaryAdvanceDetailError = message
             }
+        }
+    }
+
+    /// Executes `CONFIRM_DISBURSED` (or `APPROVE` with optional inline disbursement when authorized as Disbursing Accountant),
+    /// then uploads any attached Bill CK (`BANK_TRANSFER_RECEIPT`) or Phiếu chi (`CASH_HANDOVER_PHOTO`) images
+    /// sequentially via the existing `reserve -> PUT -> finalize` flow, advancing `expected_version` after each photo.
+    public func submitSalaryAdvanceTransitionWithOptionalReceipts(
+        action: String,
+        note: String?,
+        confirmDisbursed: Bool,
+        receipts: [(data: Data, fileName: String)]
+    ) async -> (ok: Bool, errorMessage: String?) {
+        guard !salaryAdvanceActionSubmitting, !salaryAdvanceEvidenceUploading,
+              let detail = salaryAdvanceActiveDetail else {
+            return (false, "Đang xử lý thao tác khác, vui lòng chờ.")
+        }
+        let cleanAction = action.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanNote = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanAction == "CONFIRM_DISBURSED" || cleanAction == "APPROVE" else {
+            return (false, "Thao tác không hợp lệ.")
+        }
+
+        if cleanAction == "CONFIRM_DISBURSED" {
+            guard detail.request.canConfirmDisbursed || detail.request.allowedActions.canConfirmDisbursed else {
+                return (false, "Tài khoản hiện tại không có quyền xác nhận chi tiền cho phiếu này.")
+            }
+            guard confirmDisbursed else {
+                return (false, "Vui lòng tick «Xác nhận đã chi tiền» trước khi gửi.")
+            }
+        } else {
+            guard detail.request.allowedActions.canApprove else {
+                return (false, "Tài khoản hiện tại không có quyền chấp thuận phiếu này.")
+            }
+        }
+
+        if cleanNote.count > 1000 {
+            return (false, "Ghi chú không được vượt quá 1.000 ký tự.")
+        }
+
+        let reqId = detail.request.requestId
+        let maxSlots = cleanAction == "APPROVE"
+            ? SalaryAdvanceContract.evidenceMaxPhotosPerBatch
+            : max(0, SalaryAdvanceContract.evidenceMaxPhotosPerBatch - SalaryAdvanceContract.countCurrentCycleEvidencePhotos(detail: detail))
+        let cappedReceipts = Array(receipts.prefix(maxSlots))
+
+        salaryAdvanceDetailError = nil
+        salaryAdvanceEvidenceError = nil
+        salaryAdvanceConflictBanner = nil
+        salaryAdvanceActionSubmitting = true
+
+        // Step 1: Execute primary action (`CONFIRM_DISBURSED` or `APPROVE`)
+        let primaryRes = await salaryAdvanceService.submitTransitionAction(
+            requestId: reqId,
+            action: cleanAction,
+            expectedVersion: detail.request.version,
+            messageText: cleanNote.isEmpty ? nil : cleanNote,
+            idempotencyKey: salaryAdvanceActionIdempotencyKey
+        )
+        salaryAdvanceActionIdempotencyKey = UUID().uuidString.lowercased()
+
+        var latestDetail: SalaryAdvanceRequestDetail
+        switch primaryRes {
+        case .success(let updated, _):
+            latestDetail = updated
+            applyUpdatedSalaryAdvanceDetail(updated)
+        case .failure(let message, let httpStatus, let errorCode, _):
+            salaryAdvanceActionSubmitting = false
+            if SalaryAdvanceContract.isConflictError(statusCode: httpStatus, errorCode: errorCode) {
+                salaryAdvanceConflictBanner = message
+                await loadSalaryAdvanceRequestDetail(reqId)
+                await loadSalaryAdvanceRequests(append: false, cursor: nil)
+            } else {
+                salaryAdvanceDetailError = message
+            }
+            return (false, message)
+        }
+
+        // Step 2: If `APPROVE` with checkbox checked and server authorizes disbursement, run `CONFIRM_DISBURSED`
+        var didConfirmDisbursed = (cleanAction == "CONFIRM_DISBURSED")
+        let canFollowUpDisburse = cleanAction == "APPROVE"
+            && confirmDisbursed
+            && (latestDetail.request.canConfirmDisbursed || latestDetail.request.allowedActions.canConfirmDisbursed)
+        if canFollowUpDisburse {
+            let disbRes = await salaryAdvanceService.submitTransitionAction(
+                requestId: reqId,
+                action: "CONFIRM_DISBURSED",
+                expectedVersion: latestDetail.request.version,
+                messageText: cleanNote.isEmpty ? nil : cleanNote,
+                idempotencyKey: UUID().uuidString.lowercased()
+            )
+            switch disbRes {
+            case .success(let afterDisb, _):
+                latestDetail = afterDisb
+                didConfirmDisbursed = true
+                applyUpdatedSalaryAdvanceDetail(afterDisb)
+            case .failure(let message, let httpStatus, let errorCode, _):
+                salaryAdvanceActionSubmitting = false
+                if SalaryAdvanceContract.isConflictError(statusCode: httpStatus, errorCode: errorCode) {
+                    salaryAdvanceConflictBanner = message
+                    await loadSalaryAdvanceRequestDetail(reqId)
+                }
+                await loadSalaryAdvanceRequests(append: false, cursor: nil)
+                let combinedMsg = "Đã chấp thuận yêu cầu nhưng xác nhận chi tiền thất bại: \(message)"
+                salaryAdvanceDetailError = combinedMsg
+                return (false, combinedMsg)
+            }
+        }
+        salaryAdvanceActionSubmitting = false
+
+        // Step 3: Upload optional Bill CK / Phiếu chi photos if authorized by server
+        let shouldUploadReceipts = didConfirmDisbursed && !cappedReceipts.isEmpty
+        if shouldUploadReceipts {
+            if !latestDetail.request.allowedActions.canUploadEvidence {
+                await loadSalaryAdvanceRequests(append: false, cursor: nil)
+                let msg = "Đã xác nhận chi tiền nhưng tài khoản chưa có quyền tải chứng từ lên phiếu này."
+                salaryAdvanceEvidenceError = msg
+                return (false, msg)
+            }
+
+            salaryAdvanceEvidenceUploading = true
+            salaryAdvanceEvidenceUploadProgress = nil
+            var nextVersion = latestDetail.request.version
+            var uploadedCount = 0
+
+            for (idx, item) in cappedReceipts.enumerated() {
+                salaryAdvanceEvidenceUploadProgress = "Đang tải chứng từ \(idx + 1)/\(cappedReceipts.count)..."
+                let lowerName = item.fileName.lowercased()
+                let inferredMime = lowerName.hasSuffix(".png") ? "image/png" : "image/jpeg"
+                let attachment = LocalAttachmentItem(fileName: item.fileName, mimeType: inferredMime, data: item.data)
+                let preparedPayload: PreparedContractUploadPayload
+                do {
+                    preparedPayload = try PdfContractMerger.prepareContractUploadPayload(attachments: [attachment])
+                } catch {
+                    salaryAdvanceEvidenceUploading = false
+                    salaryAdvanceEvidenceUploadProgress = nil
+                    await loadSalaryAdvanceRequests(append: false, cursor: nil)
+                    let msg = uploadedCount > 0
+                        ? "Đã xác nhận chi và tải \(uploadedCount)/\(cappedReceipts.count) ảnh; lỗi ảnh #\(idx + 1): \(error.localizedDescription)"
+                        : "Đã xác nhận chi tiền nhưng lỗi xử lý ảnh #\(idx + 1): \(error.localizedDescription)"
+                    salaryAdvanceEvidenceError = msg
+                    return (false, msg)
+                }
+
+                let uploadRes = await salaryAdvanceService.uploadEvidenceBytes(
+                    requestId: reqId,
+                    expectedVersion: nextVersion,
+                    imageData: preparedPayload.data,
+                    mimeType: preparedPayload.mimeType,
+                    captionNote: cleanNote.isEmpty ? nil : cleanNote,
+                    reserveIdempotencyKey: UUID().uuidString.lowercased(),
+                    finalizeIdempotencyKey: UUID().uuidString.lowercased()
+                )
+                switch uploadRes {
+                case .success(let afterUpload, _):
+                    latestDetail = afterUpload
+                    nextVersion = afterUpload.request.version
+                    uploadedCount += 1
+                    applyUpdatedSalaryAdvanceDetail(afterUpload)
+                case .failure(let message, let httpStatus, let errorCode, _):
+                    salaryAdvanceEvidenceUploading = false
+                    salaryAdvanceEvidenceUploadProgress = nil
+                    if SalaryAdvanceContract.isConflictError(statusCode: httpStatus, errorCode: errorCode) {
+                        salaryAdvanceConflictBanner = message
+                        await loadSalaryAdvanceRequestDetail(reqId)
+                    }
+                    await loadSalaryAdvanceRequests(append: false, cursor: nil)
+                    let msg = uploadedCount > 0
+                        ? "Đã xác nhận chi và tải \(uploadedCount)/\(cappedReceipts.count) ảnh; lỗi ảnh #\(idx + 1): \(message)"
+                        : "Đã xác nhận chi tiền nhưng tải chứng từ thất bại: \(message)"
+                    salaryAdvanceEvidenceError = msg
+                    return (false, msg)
+                }
+            }
+
+            salaryAdvanceEvidenceUploading = false
+            salaryAdvanceEvidenceUploadProgress = nil
+            await loadSalaryAdvanceRequests(append: false, cursor: nil)
+            showBanner(
+                cleanAction == "APPROVE"
+                    ? "Đã chấp thuận, xác nhận chi tiền và tải lên \(uploadedCount) ảnh chứng từ."
+                    : "Đã xác nhận chi tiền và tải lên \(uploadedCount) ảnh chứng từ."
+            )
+            return (true, nil)
+        }
+
+        await loadSalaryAdvanceRequests(append: false, cursor: nil)
+        if cleanAction == "APPROVE" {
+            showBanner(didConfirmDisbursed ? "Đã chấp thuận & xác nhận đã chi tiền." : "Đã chấp thuận yêu cầu ứng lương.")
+        } else {
+            showBanner("Đã xác nhận chi tiền ứng lương.")
+        }
+        return (true, nil)
+    }
+
+    // MARK: - Salary Advance Quick STK / BANK_QR Update (Create SA Screen)
+
+    public func loadSalaryAdvanceQuickBankCatalogIfNeeded() async {
+        guard salaryAdvanceQuickBankCatalog.isEmpty, !salaryAdvanceQuickBankCatalogLoading else { return }
+        salaryAdvanceQuickBankCatalogLoading = true
+        let res = await directEntryService.fetchAssigneeOptions()
+        salaryAdvanceQuickBankCatalogLoading = false
+        if case .success(let options, _) = res {
+            salaryAdvanceQuickBankCatalog = options.catalogBanks
+        }
+    }
+
+    public func saveSalaryAdvanceQuickBankAccount(
+        bankId: String?,
+        customBankName: String?,
+        accountNumber: String,
+        accountHolderName: String
+    ) async -> Bool {
+        guard let worker = selectedSalaryAdvanceWorker,
+              let projectId = salaryAdvanceSelectedProjectId, !projectId.isEmpty,
+              !salaryAdvanceQuickBankSaving else {
+            return false
+        }
+        salaryAdvanceQuickBankError = nil
+
+        let patch: [String: Any]
+        let validated = SalaryAdvanceContract.validateQuickBankAccountInput(
+            bankId: bankId,
+            customBankName: customBankName,
+            accountNumber: accountNumber,
+            accountHolderName: accountHolderName
+        )
+        do {
+            patch = try SalaryAdvanceContract.buildQuickBankPrivilegedEditPatch(
+                bankId: bankId,
+                customBankName: customBankName,
+                accountNumber: accountNumber,
+                accountHolderName: accountHolderName
+            )
+        } catch {
+            salaryAdvanceQuickBankError = error.localizedDescription
+            return false
+        }
+
+        let entryId = worker.workerEntryId
+        let refreshSearch = salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? worker.employeeCode
+            : salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        salaryAdvanceQuickBankSaving = true
+        defer { salaryAdvanceQuickBankSaving = false }
+
+        let detailRes = await directEntryService.fetchWorkerEntryDetail(entryId: entryId)
+        guard case .success(let entryDetail, _) = detailRes else {
+            salaryAdvanceQuickBankError = "Không đọc được phiên bản hồ sơ NLĐ để cập nhật STK. Vui lòng thử lại."
+            return false
+        }
+
+        let editRes = await directEntryService.submitPrivilegedEdit(
+            entryId: entryId,
+            expectedEntryVersion: entryDetail.version,
+            patch: patch,
+            reason: "Cập nhật nhanh STK nhận tiền từ màn hình ứng lương"
+        )
+        switch editRes {
+        case .success:
+            showBanner("Đã cập nhật STK cho \(worker.displayName) · STK \(validated.sanitizedAccountNumber).")
+            await loadSalaryAdvanceProjectWorkers(projectId: projectId, search: refreshSearch, cursor: nil, append: false)
+            return true
+        case .failure(let message, let httpStatus, let errorCode, _):
+            let code = (errorCode ?? "").uppercased()
+            if code == "FORBIDDEN" || httpStatus == 403 {
+                salaryAdvanceQuickBankError = "Tài khoản hiện tại không có quyền cập nhật trực tiếp hồ sơ NLĐ này."
+            } else if code == "ENTRY_VERSION_CONFLICT" || httpStatus == 409 {
+                salaryAdvanceQuickBankError = "Hồ sơ NLĐ vừa có thay đổi mới, vui lòng bấm «Lưu STK vào hồ sơ NLĐ» lại."
+            } else {
+                salaryAdvanceQuickBankError = message.isEmpty
+                    ? "Không thể cập nhật STK vào hồ sơ NLĐ. Vui lòng kiểm tra lại thông tin."
+                    : message
+            }
+            return false
+        }
+    }
+
+    public func uploadSalaryAdvanceQuickBankQr(
+        data: Data,
+        fileName: String,
+        mimeType: String
+    ) async -> Bool {
+        guard let worker = selectedSalaryAdvanceWorker,
+              let projectId = salaryAdvanceSelectedProjectId, !projectId.isEmpty,
+              !salaryAdvanceQuickQrUploading else {
+            return false
+        }
+        salaryAdvanceQuickQrError = nil
+
+        let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanMime == "image/jpeg" || cleanMime == "image/png" else {
+            salaryAdvanceQuickQrError = "Ảnh mã QR chỉ chấp nhận định dạng JPEG hoặc PNG."
+            return false
+        }
+        guard data.count >= 1 && data.count <= SalaryAdvanceContract.evidenceMaxBytes else {
+            salaryAdvanceQuickQrError = "Ảnh mã QR phải lớn hơn 0 và không vượt quá 10 MB."
+            return false
+        }
+
+        let entryId = worker.workerEntryId
+        let refreshSearch = salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? worker.employeeCode
+            : salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        salaryAdvanceQuickQrUploading = true
+        defer { salaryAdvanceQuickQrUploading = false }
+
+        let detailRes = await directEntryService.fetchWorkerEntryDetail(entryId: entryId)
+        guard case .success(let entryDetail, _) = detailRes else {
+            salaryAdvanceQuickQrError = "Không đọc được phiên bản hồ sơ NLĐ để tải ảnh mã QR. Vui lòng thử lại."
+            return false
+        }
+
+        let attachment = LocalAttachmentItem(fileName: fileName, mimeType: cleanMime, data: data)
+        let uploadRes = await directEntryService.uploadEntryDocumentAttachments(
+            entryIdUuid: entryId,
+            docType: DirectEntryContract.docTypeBankQr,
+            attachments: [attachment],
+            initialEntryVersion: entryDetail.version
+        )
+        switch uploadRes {
+        case .success:
+            showBanner("Đã tải ảnh mã QR nhận tiền (BANK_QR) cho \(worker.displayName).")
+            await loadSalaryAdvanceProjectWorkers(projectId: projectId, search: refreshSearch, cursor: nil, append: false)
+            return true
+        case .failure(let message, _, _, _):
+            salaryAdvanceQuickQrError = message.isEmpty
+                ? "Không thể tải ảnh mã QR nhận tiền. Vui lòng thử lại."
+                : message
+            return false
+        }
+    }
+
+    // MARK: - Quick WORKER_PORTRAIT Instant Upload on CASH Requests (BI commit 02955862)
+
+    public func uploadSalaryAdvanceQuickWorkerPortrait(
+        data: Data,
+        fileName: String,
+        mimeType: String
+    ) async -> Bool {
+        guard let worker = selectedSalaryAdvanceWorker,
+              let projectId = salaryAdvanceSelectedProjectId, !projectId.isEmpty,
+              !salaryAdvanceQuickPortraitUploading else {
+            return false
+        }
+        salaryAdvanceQuickPortraitError = nil
+
+        if let validationErr = SalaryAdvanceContract.validateQuickWorkerPortraitFile(
+            mimeType: mimeType,
+            sizeBytes: data.count
+        ) {
+            salaryAdvanceQuickPortraitError = validationErr
+            return false
+        }
+
+        let entryId = worker.workerEntryId
+        let refreshSearch = salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? worker.employeeCode
+            : salaryAdvanceWorkerSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        salaryAdvanceQuickPortraitUploading = true
+        defer { salaryAdvanceQuickPortraitUploading = false }
+
+        let detailRes = await directEntryService.fetchWorkerEntryDetail(entryId: entryId)
+        guard case .success(let entryDetail, _) = detailRes else {
+            salaryAdvanceQuickPortraitError = "Không đọc được phiên bản hồ sơ NLĐ để tải ảnh chân dung. Vui lòng thử lại."
+            return false
+        }
+
+        let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let attachment = LocalAttachmentItem(fileName: fileName, mimeType: cleanMime, data: data)
+        let uploadRes = await directEntryService.uploadEntryDocumentAttachments(
+            entryIdUuid: entryId,
+            docType: DirectEntryContract.docTypeWorkerPortrait,
+            attachments: [attachment],
+            initialEntryVersion: entryDetail.version,
+            reason: "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ từ màn hình ứng lương",
+            idempotencyKeyPrefix: "sa-qpt"
+        )
+        switch uploadRes {
+        case .success:
+            showBanner("Đã cập nhật ảnh chân dung hồ sơ NLĐ")
+            await loadSalaryAdvanceProjectWorkers(projectId: projectId, search: refreshSearch, cursor: nil, append: false)
+            return true
+        case .failure(let message, _, _, _):
+            salaryAdvanceQuickPortraitError = message.isEmpty
+                ? "Không thể tải ảnh chân dung hồ sơ NLĐ. Vui lòng thử lại."
+                : message
+            return false
+        }
+    }
+
+    public func uploadSalaryAdvanceDetailWorkerPortrait(
+        data: Data,
+        fileName: String,
+        mimeType: String
+    ) async -> Bool {
+        guard let activeDetail = salaryAdvanceActiveDetail,
+              !salaryAdvanceDetailPortraitUploading else {
+            return false
+        }
+        salaryAdvanceDetailPortraitError = nil
+
+        if let validationErr = SalaryAdvanceContract.validateQuickWorkerPortraitFile(
+            mimeType: mimeType,
+            sizeBytes: data.count
+        ) {
+            salaryAdvanceDetailPortraitError = validationErr
+            return false
+        }
+
+        let entryId = activeDetail.request.workerEntryId
+        let targetRequestId = activeDetail.request.requestId
+
+        salaryAdvanceDetailPortraitUploading = true
+        defer { salaryAdvanceDetailPortraitUploading = false }
+
+        let detailRes = await directEntryService.fetchWorkerEntryDetail(entryId: entryId)
+        guard case .success(let entryDetail, _) = detailRes else {
+            salaryAdvanceDetailPortraitError = "Không đọc được phiên bản hồ sơ NLĐ để tải ảnh chân dung. Vui lòng thử lại."
+            return false
+        }
+
+        let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let attachment = LocalAttachmentItem(fileName: fileName, mimeType: cleanMime, data: data)
+        let uploadRes = await directEntryService.uploadEntryDocumentAttachments(
+            entryIdUuid: entryId,
+            docType: DirectEntryContract.docTypeWorkerPortrait,
+            attachments: [attachment],
+            initialEntryVersion: entryDetail.version,
+            reason: "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ trên phiếu ứng lương tiền mặt",
+            idempotencyKeyPrefix: "sa-dpt"
+        )
+        switch uploadRes {
+        case .success:
+            showBanner("Đã cập nhật ảnh chân dung hồ sơ NLĐ")
+            if salaryAdvanceSelectedRequestId == targetRequestId {
+                await loadSalaryAdvanceRequestDetail(targetRequestId)
+            }
+            await loadSalaryAdvanceRequests(append: false, cursor: nil)
+            return true
+        case .failure(let message, _, _, _):
+            salaryAdvanceDetailPortraitError = message.isEmpty
+                ? "Không thể tải ảnh chân dung hồ sơ NLĐ. Vui lòng thử lại."
+                : message
+            return false
         }
     }
 
@@ -8181,6 +8674,64 @@ public final class MiniBiViewModel: ObservableObject {
         }
     }
 
+    public func setLeaveInboxSearch(_ query: String) {
+        let clean = String(query.replacingOccurrences(of: "\n", with: " ").prefix(120))
+        leaveInboxSearch = clean
+        leaveInboxPage = 1
+        leaveInboxSearchTask?.cancel()
+        leaveInboxSearchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.refreshLeaveApprovalInbox(statusFilter: self?.leaveInboxStatusFilter, page: 1)
+        }
+    }
+
+    public func setLeaveInboxLeaveTypeFilter(_ leaveType: String) {
+        let upper = leaveType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let resolved = (upper.isEmpty || upper == "ALL" || !LeaveContract.leaveTypes.contains(upper)) ? "ALL" : upper
+        guard leaveInboxLeaveTypeFilter != resolved else { return }
+        leaveInboxLeaveTypeFilter = resolved
+        leaveInboxPage = 1
+        Task {
+            await refreshLeaveApprovalInbox(statusFilter: leaveInboxStatusFilter, page: 1)
+        }
+    }
+
+    public func setLeaveInboxUnitKindFilter(_ unitKind: String) {
+        let upper = unitKind.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let resolved = (upper.isEmpty || upper == "ALL" || !LeaveContract.unitKinds.contains(upper)) ? "ALL" : upper
+        guard leaveInboxUnitKindFilter != resolved else { return }
+        leaveInboxUnitKindFilter = resolved
+        leaveInboxPage = 1
+        Task {
+            await refreshLeaveApprovalInbox(statusFilter: leaveInboxStatusFilter, page: 1)
+        }
+    }
+
+    public func setLeaveInboxDateRange(fromDate: String, toDate: String) {
+        let cleanFrom = fromDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTo = toDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        leaveInboxFromDate = LeaveContract.isValidIsoDate(cleanFrom) ? cleanFrom : ""
+        leaveInboxToDate = LeaveContract.isValidIsoDate(cleanTo) ? cleanTo : ""
+        leaveInboxPage = 1
+        Task {
+            await refreshLeaveApprovalInbox(statusFilter: leaveInboxStatusFilter, page: 1)
+        }
+    }
+
+    public func resetLeaveInboxFilters() {
+        leaveInboxSearchTask?.cancel()
+        leaveInboxSearch = ""
+        leaveInboxLeaveTypeFilter = "ALL"
+        leaveInboxUnitKindFilter = "ALL"
+        leaveInboxFromDate = ""
+        leaveInboxToDate = ""
+        leaveInboxPage = 1
+        Task {
+            await refreshLeaveApprovalInbox(statusFilter: leaveInboxStatusFilter, page: 1)
+        }
+    }
+
     public func setLeaveInboxPage(_ page: Int) {
         let safePage = max(page, 1)
         leaveInboxPage = safePage
@@ -8203,7 +8754,16 @@ public final class MiniBiViewModel: ObservableObject {
         let safePage = max(page ?? leaveInboxPage, 1)
         let limit = Self.leaveInboxPageSize
         let offset = (safePage - 1) * limit
-        let dedupeKey = "leave_inbox:\(effectiveFilter):\(safePage)"
+        let searchParam = leaveInboxSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : leaveInboxSearch
+        let typeParam = leaveInboxLeaveTypeFilter == "ALL" ? nil : leaveInboxLeaveTypeFilter
+        let unitParam = leaveInboxUnitKindFilter == "ALL" ? nil : leaveInboxUnitKindFilter
+        let fromParam = leaveInboxFromDate.isEmpty ? nil : leaveInboxFromDate
+        let toParam = leaveInboxToDate.isEmpty ? nil : leaveInboxToDate
+        if let f = fromParam, let t = toParam, f > t {
+            leaveInboxError = "Ngày bắt đầu không được lớn hơn ngày kết thúc."
+            return
+        }
+        let dedupeKey = "leave_inbox:\(effectiveFilter):\(safePage):\(searchParam ?? ""):\(typeParam ?? ""):\(unitParam ?? ""):\(fromParam ?? ""):\(toParam ?? "")"
 
         if captureSessionToken() != nil {
             await runDeduplicatedSessionTask(key: dedupeKey, force: true) { [weak self] token in
@@ -8218,7 +8778,12 @@ public final class MiniBiViewModel: ObservableObject {
                 let result = await self.leaveService.fetchApprovalInbox(
                     statusFilter: effectiveFilter,
                     limit: limit,
-                    offset: offset
+                    offset: offset,
+                    search: searchParam,
+                    leaveType: typeParam,
+                    unitKind: unitParam,
+                    fromDate: fromParam,
+                    toDate: toParam
                 )
                 guard !Task.isCancelled, self.isSessionValid(token) else { return }
 
@@ -8248,7 +8813,12 @@ public final class MiniBiViewModel: ObservableObject {
             let result = await leaveService.fetchApprovalInbox(
                 statusFilter: effectiveFilter,
                 limit: limit,
-                offset: offset
+                offset: offset,
+                search: searchParam,
+                leaveType: typeParam,
+                unitKind: unitParam,
+                fromDate: fromParam,
+                toDate: toParam
             )
             guard !Task.isCancelled else { return }
 
@@ -8281,12 +8851,22 @@ public final class MiniBiViewModel: ObservableObject {
         let nextOffset = currentInbox.items.count
         let limit = Self.leaveInboxPageSize
         let effectiveFilter = leaveInboxStatusFilter
+        let searchParam = leaveInboxSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : leaveInboxSearch
+        let typeParam = leaveInboxLeaveTypeFilter == "ALL" ? nil : leaveInboxLeaveTypeFilter
+        let unitParam = leaveInboxUnitKindFilter == "ALL" ? nil : leaveInboxUnitKindFilter
+        let fromParam = leaveInboxFromDate.isEmpty ? nil : leaveInboxFromDate
+        let toParam = leaveInboxToDate.isEmpty ? nil : leaveInboxToDate
 
         isLoadingMoreLeaveInbox = true
         let result = await leaveService.fetchApprovalInbox(
             statusFilter: effectiveFilter,
             limit: limit,
-            offset: nextOffset
+            offset: nextOffset,
+            search: searchParam,
+            leaveType: typeParam,
+            unitKind: unitParam,
+            fromDate: fromParam,
+            toDate: toParam
         )
         isLoadingMoreLeaveInbox = false
 
@@ -8297,12 +8877,107 @@ public final class MiniBiViewModel: ObservableObject {
             leaveApprovalInbox = LeaveApprovalInboxProjection(
                 asOfDate: pageData.asOfDate,
                 statusFilter: pageData.statusFilter,
+                search: pageData.search,
+                leaveType: pageData.leaveType,
+                unitKind: pageData.unitKind,
+                fromDate: pageData.fromDate,
+                toDate: pageData.toDate,
                 total: max(pageData.total, combined.count),
                 limit: limit,
                 offset: 0,
                 items: combined
             )
             leaveInboxPage = max(1, (combined.count + limit - 1) / limit)
+        }
+    }
+
+    // MARK: - Employee Leave History Sheet (PR #154 / #403)
+
+    public func openLeaveEmployeeHistory(appUserId: String, displayName: String) {
+        let cleanId = appUserId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanId.isEmpty else { return }
+        leaveEmployeeHistoryTargetUserId = cleanId
+        leaveEmployeeHistoryTargetName = displayName
+        leaveEmployeeHistoryYear = LeaveContract.currentVietnamLeaveYear()
+        leaveEmployeeHistoryYearMonth = ""
+        leaveEmployeeHistoryStatusFilter = "ALL"
+        leaveEmployeeHistoryPage = 1
+        leaveEmployeeHistoryData = nil
+        leaveEmployeeHistoryError = nil
+        leaveEmployeeHistoryOpen = true
+        Task {
+            await loadLeaveEmployeeHistory(page: 1)
+        }
+    }
+
+    public func closeLeaveEmployeeHistory() {
+        leaveEmployeeHistoryOpen = false
+        leaveEmployeeHistoryTargetUserId = nil
+        leaveEmployeeHistoryLoading = false
+        leaveEmployeeHistoryError = nil
+    }
+
+    public func setLeaveEmployeeHistoryYear(_ year: Int) {
+        guard year >= 2020 && year <= 2100 else { return }
+        leaveEmployeeHistoryYear = year
+        leaveEmployeeHistoryYearMonth = ""
+        leaveEmployeeHistoryPage = 1
+        Task {
+            await loadLeaveEmployeeHistory(page: 1)
+        }
+    }
+
+    public func setLeaveEmployeeHistoryMonth(_ yearMonth: String) {
+        let clean = yearMonth.trimmingCharacters(in: .whitespacesAndNewlines)
+        leaveEmployeeHistoryYearMonth = (clean.isEmpty || clean.uppercased() == "ALL") ? "" : clean
+        if leaveEmployeeHistoryYearMonth.count == 7, let y = Int(leaveEmployeeHistoryYearMonth.prefix(4)) {
+            leaveEmployeeHistoryYear = y
+        }
+        leaveEmployeeHistoryPage = 1
+        Task {
+            await loadLeaveEmployeeHistory(page: 1)
+        }
+    }
+
+    public func setLeaveEmployeeHistoryStatus(_ statusFilter: String) {
+        let clean = statusFilter.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard LeaveContract.requestStatusFilters.contains(clean) else { return }
+        leaveEmployeeHistoryStatusFilter = clean
+        leaveEmployeeHistoryPage = 1
+        Task {
+            await loadLeaveEmployeeHistory(page: 1)
+        }
+    }
+
+    public func loadLeaveEmployeeHistory(page: Int = 1) async {
+        guard let targetUserId = leaveEmployeeHistoryTargetUserId, !targetUserId.isEmpty else { return }
+        let safePage = max(1, page)
+        let pageSize = 10
+        let offset = (safePage - 1) * pageSize
+        leaveEmployeeHistorySeq &+= 1
+        let seq = leaveEmployeeHistorySeq
+        leaveEmployeeHistoryPage = safePage
+        leaveEmployeeHistoryLoading = true
+        leaveEmployeeHistoryError = nil
+
+        let result = await leaveService.fetchEmployeeLeaveHistory(
+            appUserId: targetUserId,
+            year: leaveEmployeeHistoryYearMonth.isEmpty ? leaveEmployeeHistoryYear : nil,
+            yearMonth: leaveEmployeeHistoryYearMonth.isEmpty ? nil : leaveEmployeeHistoryYearMonth,
+            statusFilter: leaveEmployeeHistoryStatusFilter,
+            limit: pageSize,
+            offset: offset
+        )
+        guard seq == leaveEmployeeHistorySeq else { return }
+        leaveEmployeeHistoryLoading = false
+
+        switch result {
+        case .success(let data, _):
+            leaveEmployeeHistoryData = data
+            leaveEmployeeHistoryError = nil
+        case .failure(let message, _, _, _):
+            guard !result.isCancelledRequest else { return }
+            leaveEmployeeHistoryError = message
         }
     }
 

@@ -570,6 +570,11 @@ public struct LeaveMeSummaryProjection: Equatable, Sendable {
 public struct LeaveApprovalInboxProjection: Equatable, Sendable {
     public let asOfDate: String
     public let statusFilter: String
+    public let search: String?
+    public let leaveType: String?
+    public let unitKind: String?
+    public let fromDate: String?
+    public let toDate: String?
     public let total: Int
     public let limit: Int
     public let offset: Int
@@ -578,6 +583,11 @@ public struct LeaveApprovalInboxProjection: Equatable, Sendable {
     public init(
         asOfDate: String = "",
         statusFilter: String = "PENDING",
+        search: String? = nil,
+        leaveType: String? = nil,
+        unitKind: String? = nil,
+        fromDate: String? = nil,
+        toDate: String? = nil,
         total: Int = 0,
         limit: Int = 50,
         offset: Int = 0,
@@ -585,7 +595,55 @@ public struct LeaveApprovalInboxProjection: Equatable, Sendable {
     ) {
         self.asOfDate = asOfDate
         self.statusFilter = statusFilter
+        self.search = search
+        self.leaveType = leaveType
+        self.unitKind = unitKind
+        self.fromDate = fromDate
+        self.toDate = toDate
         self.total = total
+        self.limit = limit
+        self.offset = offset
+        self.items = items
+    }
+}
+
+public struct LeaveEmployeeHistoryProjection: Equatable, Sendable {
+    public let asOfDate: String
+    public let leaveYear: Int
+    public let yearMonth: String?
+    public let statusFilter: String
+    public let account: LeaveAccountProjection?
+    public let routing: LeaveRoutingProjection
+    public let balance: LeaveBalanceProjection
+    public let total: Int
+    public let totalApprovedUnits: Int
+    public let limit: Int
+    public let offset: Int
+    public let items: [LeaveRequestProjection]
+
+    public init(
+        asOfDate: String = "",
+        leaveYear: Int = LeaveContract.currentVietnamLeaveYear(),
+        yearMonth: String? = nil,
+        statusFilter: String = "ALL",
+        account: LeaveAccountProjection? = nil,
+        routing: LeaveRoutingProjection = LeaveRoutingProjection(),
+        balance: LeaveBalanceProjection,
+        total: Int = 0,
+        totalApprovedUnits: Int = 0,
+        limit: Int = 10,
+        offset: Int = 0,
+        items: [LeaveRequestProjection] = []
+    ) {
+        self.asOfDate = asOfDate
+        self.leaveYear = leaveYear
+        self.yearMonth = yearMonth
+        self.statusFilter = statusFilter
+        self.account = account
+        self.routing = routing
+        self.balance = balance
+        self.total = total
+        self.totalApprovedUnits = totalApprovedUnits
         self.limit = limit
         self.offset = offset
         self.items = items
@@ -647,6 +705,14 @@ public struct LeaveRequestDraftEvaluation: Equatable, Sendable {
 public enum LeaveContract {
     public static let sessionCodes: [String] = ["FULL", "AM", "PM"]
     public static let leaveTypes: [String] = ["ANNUAL", "BEREAVEMENT", "MARRIAGE", "SICK", "UNPAID"]
+    public static let unitKinds: [String] = [
+        "UNCLASSIFIED",
+        "RECRUITMENT",
+        "MARKETING",
+        "IT",
+        "ACCOUNTING",
+        "MANAGEMENT_BOD"
+    ]
     public static let leaveTypeMaxUnitsPerRequest: [String: Int] = [
         "BEREAVEMENT": 6,
         "MARRIAGE": 6,
@@ -1842,6 +1908,75 @@ public enum LeaveContract {
         return .success(summary)
     }
 
+    public static func buildApprovalInboxQueryItems(
+        statusFilter: String = "PENDING",
+        limit: Int = 15,
+        offset: Int = 0,
+        search: String? = nil,
+        leaveType: String? = nil,
+        unitKind: String? = nil,
+        fromDate: String? = nil,
+        toDate: String? = nil
+    ) -> [URLQueryItem] {
+        let upperStatus = statusFilter.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanStatus = requestStatusFilters.contains(upperStatus) ? upperStatus : "PENDING"
+        let safeLimit = min(max(limit, 1), 200)
+        let safeOffset = max(offset, 0)
+
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "status", value: cleanStatus),
+            URLQueryItem(name: "limit", value: String(safeLimit)),
+            URLQueryItem(name: "offset", value: String(safeOffset))
+        ]
+        if let cleanSearch = search?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanSearch.isEmpty {
+            queryItems.append(URLQueryItem(name: "search", value: String(cleanSearch.prefix(120))))
+        }
+        if let rawType = leaveType?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           !rawType.isEmpty, rawType != "ALL", leaveTypes.contains(rawType) {
+            queryItems.append(URLQueryItem(name: "leave_type", value: rawType))
+        }
+        if let rawUnit = unitKind?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           !rawUnit.isEmpty, rawUnit != "ALL", unitKinds.contains(rawUnit) {
+            queryItems.append(URLQueryItem(name: "unit_kind", value: rawUnit))
+        }
+        if let rawFrom = fromDate?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawFrom.isEmpty, isValidIsoDate(rawFrom) {
+            queryItems.append(URLQueryItem(name: "from_date", value: rawFrom))
+        }
+        if let rawTo = toDate?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawTo.isEmpty, isValidIsoDate(rawTo) {
+            queryItems.append(URLQueryItem(name: "to_date", value: rawTo))
+        }
+        return queryItems
+    }
+
+    public static func buildEmployeeLeaveHistoryQueryItems(
+        year: Int? = nil,
+        yearMonth: String? = nil,
+        statusFilter: String = "ALL",
+        limit: Int = 10,
+        offset: Int = 0
+    ) -> [URLQueryItem] {
+        let upperStatus = statusFilter.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanStatus = requestStatusFilters.contains(upperStatus) ? upperStatus : "ALL"
+        let safeLimit = min(max(limit, 1), 100)
+        let safeOffset = max(offset, 0)
+
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "status", value: cleanStatus),
+            URLQueryItem(name: "limit", value: String(safeLimit)),
+            URLQueryItem(name: "offset", value: String(safeOffset))
+        ]
+        if let ym = yearMonth?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ym.isEmpty, ym.uppercased() != "ALL",
+           ym.range(of: #"^\d{4}-(0[1-9]|1[0-2])$"#, options: .regularExpression) != nil {
+            queryItems.append(URLQueryItem(name: "year_month", value: ym))
+        } else if let y = year, y >= 2020 && y <= 2100 {
+            queryItems.append(URLQueryItem(name: "year", value: String(y)))
+        }
+        return queryItems
+    }
+
     public static func parseApprovalInbox(_ envelopeJson: [String: Any]) -> MiniBiApiResult<LeaveApprovalInboxProjection> {
         guard let dataObj = envelopeJson["data"] as? [String: Any] else {
             return .failure(
@@ -1854,12 +1989,44 @@ public enum LeaveContract {
         let inbox = LeaveApprovalInboxProjection(
             asOfDate: dataObj.optString("as_of_date"),
             statusFilter: dataObj.optString("status_filter", defaultValue: "PENDING"),
+            search: dataObj.optNullableString("search"),
+            leaveType: dataObj.optNullableString("leave_type"),
+            unitKind: dataObj.optNullableString("unit_kind"),
+            fromDate: dataObj.optNullableString("from_date"),
+            toDate: dataObj.optNullableString("to_date"),
             total: dataObj.optInt("total", defaultValue: items.count),
             limit: dataObj.optInt("limit", defaultValue: 50),
             offset: dataObj.optInt("offset", defaultValue: 0),
             items: items
         )
         return .success(inbox)
+    }
+
+    public static func parseEmployeeLeaveHistory(_ envelopeJson: [String: Any]) -> MiniBiApiResult<LeaveEmployeeHistoryProjection> {
+        guard let dataObj = envelopeJson["data"] as? [String: Any] else {
+            return .failure(
+                message: "Phản hồi máy chủ thiếu dữ liệu lịch sử nghỉ phép nhân sự.",
+                httpStatus: 200,
+                errorCode: "LEAVE_HISTORY_DATA_MISSING"
+            )
+        }
+        let leaveYear = dataObj.optInt("leave_year", defaultValue: currentVietnamLeaveYear())
+        let items = dataObj.optObjectArray("items").map { parseRequestProjection($0) }
+        let history = LeaveEmployeeHistoryProjection(
+            asOfDate: dataObj.optString("as_of_date"),
+            leaveYear: leaveYear,
+            yearMonth: dataObj.optNullableString("year_month"),
+            statusFilter: dataObj.optString("status_filter", defaultValue: "ALL"),
+            account: parseAccountProjection(dataObj["account"] as? [String: Any]),
+            routing: parseRoutingProjection(dataObj["routing"] as? [String: Any]),
+            balance: parseBalanceProjection(dataObj["balance"] as? [String: Any], defaultYear: leaveYear),
+            total: dataObj.optInt("total", defaultValue: items.count),
+            totalApprovedUnits: max(0, dataObj.optInt("total_approved_units", defaultValue: 0)),
+            limit: dataObj.optInt("limit", defaultValue: 10),
+            offset: dataObj.optInt("offset", defaultValue: 0),
+            items: items
+        )
+        return .success(history)
     }
 
     // MARK: - Payload Builders
@@ -2031,18 +2198,23 @@ public final class LeaveService: @unchecked Sendable {
     public func fetchApprovalInbox(
         statusFilter: String = "PENDING",
         limit: Int = 15,
-        offset: Int = 0
+        offset: Int = 0,
+        search: String? = nil,
+        leaveType: String? = nil,
+        unitKind: String? = nil,
+        fromDate: String? = nil,
+        toDate: String? = nil
     ) async -> MiniBiApiResult<LeaveApprovalInboxProjection> {
-        let upperStatus = statusFilter.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let cleanStatus = LeaveContract.requestStatusFilters.contains(upperStatus) ? upperStatus : "PENDING"
-        let safeLimit = min(max(limit, 1), 200)
-        let safeOffset = max(offset, 0)
-
-        let queryItems: [URLQueryItem] = [
-            URLQueryItem(name: "status", value: cleanStatus),
-            URLQueryItem(name: "limit", value: String(safeLimit)),
-            URLQueryItem(name: "offset", value: String(safeOffset))
-        ]
+        let queryItems = LeaveContract.buildApprovalInboxQueryItems(
+            statusFilter: statusFilter,
+            limit: limit,
+            offset: offset,
+            search: search,
+            leaveType: leaveType,
+            unitKind: unitKind,
+            fromDate: fromDate,
+            toDate: toDate
+        )
         let response = await httpClient.request(
             method: "GET",
             path: "/api/leave/approvals",
@@ -2068,6 +2240,56 @@ public final class LeaveService: @unchecked Sendable {
             )
         }
         return LeaveContract.parseApprovalInbox(root)
+    }
+
+    public func fetchEmployeeLeaveHistory(
+        appUserId: String,
+        year: Int? = nil,
+        yearMonth: String? = nil,
+        statusFilter: String = "ALL",
+        limit: Int = 10,
+        offset: Int = 0
+    ) async -> MiniBiApiResult<LeaveEmployeeHistoryProjection> {
+        let cleanUserId = appUserId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard LeaveContract.isValidUuid(cleanUserId) else {
+            return .failure(
+                message: LeaveContract.errorMessageForCode("LEAVE_TARGET_USER_NOT_FOUND"),
+                httpStatus: 400,
+                errorCode: "INVALID_REQUEST"
+            )
+        }
+        let queryItems = LeaveContract.buildEmployeeLeaveHistoryQueryItems(
+            year: year,
+            yearMonth: yearMonth,
+            statusFilter: statusFilter,
+            limit: limit,
+            offset: offset
+        )
+        let response = await httpClient.request(
+            method: "GET",
+            path: "/api/leave/employees/\(cleanUserId)/history",
+            queryItems: queryItems
+        )
+        guard response.isSuccess, let root = response.jsonObject else {
+            return .failure(
+                message: LeaveContract.errorMessageForCode(response.errorCode, fallbackMessage: response.errorMessage),
+                httpStatus: response.statusCode,
+                errorCode: response.errorCode,
+                rawBody: response.rawBody
+            )
+        }
+        if let ok = root["ok"] as? Bool, !ok {
+            let errObj = root["error"] as? [String: Any]
+            let code = errObj?.optNullableString("code") ?? root.optNullableString("code")
+            let msg = errObj?.optNullableString("message") ?? root.optNullableString("message")
+            return .failure(
+                message: LeaveContract.errorMessageForCode(code, fallbackMessage: msg),
+                httpStatus: response.statusCode,
+                errorCode: code,
+                rawBody: response.rawBody
+            )
+        }
+        return LeaveContract.parseEmployeeLeaveHistory(root)
     }
 
     public func decideLeaveRequest(

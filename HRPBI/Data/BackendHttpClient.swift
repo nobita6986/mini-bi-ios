@@ -342,8 +342,10 @@ public final class BackendHttpClient: @unchecked Sendable {
         "EPISODE_NOT_SUBMITTED": "Chỉ có thể xóa đợt làm việc đã hoàn tất gửi lên hệ thống.",
         "EPISODE_DELETE_INVALID_INPUT": "Thông tin yêu cầu xóa đợt làm việc không hợp lệ. Vui lòng kiểm tra lại lý do xóa.",
         "EPISODE_DELETE_UNAVAILABLE": "Chức năng xóa đợt làm việc hiện chưa khả dụng. Vui lòng thử lại sau.",
-        "SALARY_ADVANCE_MESSAGE_REQUIRED": "Vui lòng nhập nội dung yêu cầu bổ sung thông tin (1–2.000 ký tự).",
-        "SALARY_ADVANCE_REASON_REQUIRED": "Vui lòng nhập lý do từ chối hoặc yêu cầu chụp lại chứng từ (1–1.000 ký tự).",
+        "SALARY_ADVANCE_MESSAGE_REQUIRED": "Nội dung tin nhắn không hợp lệ (1–2.000 ký tự).",
+        "SALARY_ADVANCE_REASON_REQUIRED": "Lý do không hợp lệ (tối đa 1.000 ký tự).",
+        "SALARY_ADVANCE_NOTE_INVALID": "Ghi chú hoặc lý do không hợp lệ (tối đa 1.000–2.000 ký tự).",
+        "SALARY_ADVANCE_CONTENT_INVALID": "Nội dung đề nghị ứng lương không hợp lệ (tối đa 2.000 ký tự).",
         "SALARY_ADVANCE_REASON_TOO_LONG": "Lý do không được vượt quá 1.000 ký tự.",
         "SALARY_ADVANCE_PORTRAIT_LOCK_INVALID": "Thông tin đối chiếu ảnh chân dung NLĐ không hợp lệ với loại chứng từ đã tải lên.",
         "SELF_REQUESTER_IS_APPROVER": "Người đề xuất là cấp duyệt bước này"

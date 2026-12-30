@@ -2386,19 +2386,18 @@ extension HRPBTests {
             )
         )
 
-        // RETAKE_REQUIRED requires 1..1000 char note
-        XCTAssertThrowsError(
-            try SalaryAdvanceContract.buildReviewEvidencePayload(
-                expectedVersion: 5,
-                evidenceVersion: 2,
-                decision: "RETAKE_REQUIRED",
-                evidenceKind: "CASH_HANDOVER_PHOTO",
-                expectedWorkerPortraitDocumentId: "doc-portrait-88",
-                expectedWorkerPortraitVersion: 3,
-                note: "   ",
-                idempotencyKey: "idem-ev-rev-retake-empty"
-            )
+        // RETAKE_REQUIRED note is optional under BI PR #154 (#404), but still enforces max 1000 chars
+        let cashRetakeBlank = try SalaryAdvanceContract.buildReviewEvidencePayload(
+            expectedVersion: 5,
+            evidenceVersion: 2,
+            decision: "RETAKE_REQUIRED",
+            evidenceKind: "CASH_HANDOVER_PHOTO",
+            expectedWorkerPortraitDocumentId: "doc-portrait-88",
+            expectedWorkerPortraitVersion: 3,
+            note: "   ",
+            idempotencyKey: "idem-ev-rev-retake-empty"
         )
+        XCTAssertNotNil(cashRetakeBlank["note"] as? NSNull)
         XCTAssertThrowsError(
             try SalaryAdvanceContract.buildReviewEvidencePayload(
                 expectedVersion: 5,
@@ -2441,15 +2440,14 @@ extension HRPBTests {
         XCTAssertNotNil(bankReceiptReviewed["expected_worker_portrait_document_id"] as? NSNull)
         XCTAssertNotNil(bankReceiptReviewed["expected_worker_portrait_version"] as? NSNull)
 
-        // 1c. REJECT (1..1000), REQUEST_INFO (1..2000), and image/webp rejection
-        XCTAssertThrowsError(
-            try SalaryAdvanceContract.buildTransitionActionPayload(
-                action: "REJECT",
-                expectedVersion: 2,
-                messageText: "",
-                idempotencyKey: "idem-rej-empty-01"
-            )
+        // 1c. REJECT (optional, max 1000), REQUEST_INFO (optional, max 2000), and image/webp rejection
+        let rejectBlank = try SalaryAdvanceContract.buildTransitionActionPayload(
+            action: "REJECT",
+            expectedVersion: 2,
+            messageText: "",
+            idempotencyKey: "idem-rej-empty-01"
         )
+        XCTAssertNotNil(rejectBlank["message_text"] as? NSNull)
         XCTAssertThrowsError(
             try SalaryAdvanceContract.buildTransitionActionPayload(
                 action: "REJECT",
@@ -2458,14 +2456,13 @@ extension HRPBTests {
                 idempotencyKey: "idem-rej-long-01"
             )
         )
-        XCTAssertThrowsError(
-            try SalaryAdvanceContract.buildTransitionActionPayload(
-                action: "REQUEST_INFO",
-                expectedVersion: 2,
-                messageText: "   ",
-                idempotencyKey: "idem-info-empty-01"
-            )
+        let infoBlank = try SalaryAdvanceContract.buildTransitionActionPayload(
+            action: "REQUEST_INFO",
+            expectedVersion: 2,
+            messageText: "   ",
+            idempotencyKey: "idem-info-empty-01"
         )
+        XCTAssertNotNil(infoBlank["message_text"] as? NSNull)
         XCTAssertThrowsError(
             try SalaryAdvanceContract.buildTransitionActionPayload(
                 action: "REQUEST_INFO",
@@ -2694,5 +2691,793 @@ extension HRPBTests {
         XCTAssertEqual(t.zoomScale, 1.0, accuracy: 0.0001)
         XCTAssertEqual(t.rotationDegrees, 0)
         XCTAssertEqual(t.panOffset, .zero)
+    }
+
+    // MARK: - BI PR #154 (1cb9fc97) Nhóm 1 Sync Tests
+
+    func testPr154Sync_SalaryAdvanceOptionalContentAndReasons() throws {
+        // 1. Create payload allows blank `initial_content` -> "", still rejects > 2000 chars
+        let blankCreate = try SalaryAdvanceContract.buildCreateRequestPayload(
+            projectId: "proj-154",
+            workerEntryId: "w-154",
+            requestedAmountRaw: "1000000",
+            paymentMethod: "CASH",
+            initialContent: "   ",
+            idempotencyKey: "idem-create-blank-154"
+        )
+        XCTAssertEqual(blankCreate["initial_content"] as? String, "")
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildCreateRequestPayload(
+                projectId: "proj-154",
+                workerEntryId: "w-154",
+                requestedAmountRaw: "1000000",
+                paymentMethod: "CASH",
+                initialContent: String(repeating: "C", count: 2001),
+                idempotencyKey: "idem-create-long-154"
+            )
+        )
+
+        // 2. All transition actions accept blank `message_text` -> NSNull(), enforcing max lengths
+        for action in ["REQUEST_INFO", "PROVIDE_INFO", "REJECT", "WITHDRAW", "APPROVE", "CONFIRM_DISBURSED"] {
+            let payload = try SalaryAdvanceContract.buildTransitionActionPayload(
+                action: action,
+                expectedVersion: 3,
+                messageText: "  ",
+                idempotencyKey: "idem-tr-\(action.lowercased())"
+            )
+            XCTAssertEqual(payload["action"] as? String, action)
+            XCTAssertNotNil(payload["message_text"] as? NSNull, "\(action) should send null for blank note")
+        }
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildTransitionActionPayload(
+                action: "PROVIDE_INFO",
+                expectedVersion: 3,
+                messageText: String(repeating: "P", count: 2001),
+                idempotencyKey: "idem-pi-too-long"
+            )
+        )
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildTransitionActionPayload(
+                action: "CONFIRM_DISBURSED",
+                expectedVersion: 3,
+                messageText: String(repeating: "D", count: 1001),
+                idempotencyKey: "idem-cd-too-long"
+            )
+        )
+
+        // 3. Review evidence note optional for both REVIEWED and RETAKE_REQUIRED
+        let blankReviewed = try SalaryAdvanceContract.buildReviewEvidencePayload(
+            expectedVersion: 4,
+            evidenceVersion: 1,
+            decision: "REVIEWED",
+            evidenceKind: "BANK_TRANSFER_RECEIPT",
+            expectedWorkerPortraitDocumentId: nil,
+            expectedWorkerPortraitVersion: nil,
+            note: "",
+            idempotencyKey: "idem-rev-blank-ok"
+        )
+        XCTAssertNotNil(blankReviewed["note"] as? NSNull)
+    }
+
+    func testPr154Sync_SalaryAdvanceDisbursementUiStateHideOutsideBiAndApprovedHistory() throws {
+        // 1. Active filter list hides HANDLED_EXTERNALLY, while historical label is preserved
+        XCTAssertFalse(
+            SalaryAdvanceContract.requestStateFilterOptions.contains(where: { $0.key == "HANDLED_EXTERNALLY" })
+        )
+        XCTAssertEqual(SalaryAdvanceContract.requestStateShortLabel("HANDLED_EXTERNALLY"), "Xử lý ngoài BI")
+        XCTAssertEqual(SalaryAdvanceContract.eventTypeLabel("HANDLED_EXTERNALLY_MARKED"), "Đánh dấu xử lý ngoài hệ thống")
+
+        // 2. resolveTransitionDisbursementUiState mirrors BI `salary-advance-ui-model.ts`
+        let confirmUnchecked = SalaryAdvanceContract.resolveTransitionDisbursementUiState(
+            action: "CONFIRM_DISBURSED",
+            paymentMethod: "BANK_TRANSFER",
+            canDisburse: true,
+            confirmDisbursedChecked: false,
+            selectedFileCount: 0,
+            remainingEvidenceSlots: 5,
+            defaultSubmitLabel: "Xác nhận đã chi tiền"
+        )
+        XCTAssertTrue(confirmUnchecked.showDisbursementSection)
+        XCTAssertTrue(confirmUnchecked.requireDisbursedCheckboxToSubmit)
+        XCTAssertTrue(confirmUnchecked.submitBlockedByCheckbox)
+        XCTAssertFalse(confirmUnchecked.uploadButtonEnabled)
+        XCTAssertEqual(confirmUnchecked.uploadSectionLabel, "Bill chuyển khoản hoặc Phiếu chi (tùy chọn)")
+
+        let confirmCheckedWithFiles = SalaryAdvanceContract.resolveTransitionDisbursementUiState(
+            action: "CONFIRM_DISBURSED",
+            paymentMethod: "CASH",
+            canDisburse: true,
+            confirmDisbursedChecked: true,
+            selectedFileCount: 2,
+            remainingEvidenceSlots: 5,
+            defaultSubmitLabel: "Xác nhận đã chi tiền"
+        )
+        XCTAssertFalse(confirmCheckedWithFiles.submitBlockedByCheckbox)
+        XCTAssertTrue(confirmCheckedWithFiles.uploadButtonEnabled)
+        XCTAssertEqual(confirmCheckedWithFiles.uploadSectionLabel, "Phiếu chi hoặc Bill chuyển khoản (tùy chọn)")
+        XCTAssertEqual(confirmCheckedWithFiles.submitLabel, "Xác nhận đã chi & Tải chứng từ")
+
+        // Strict role separation (#405): Project Accountant who is NOT Disbursing Accountant sees no inline disburse section on APPROVE
+        let approveNonDisburser = SalaryAdvanceContract.resolveTransitionDisbursementUiState(
+            action: "APPROVE",
+            paymentMethod: "BANK_TRANSFER",
+            canDisburse: false,
+            confirmDisbursedChecked: false,
+            selectedFileCount: 0,
+            remainingEvidenceSlots: 5,
+            defaultSubmitLabel: "Chấp thuận yêu cầu"
+        )
+        XCTAssertFalse(approveNonDisburser.showDisbursementSection)
+        XCTAssertFalse(approveNonDisburser.submitBlockedByCheckbox)
+
+        let approveDisburserWithFile = SalaryAdvanceContract.resolveTransitionDisbursementUiState(
+            action: "APPROVE",
+            paymentMethod: "BANK_TRANSFER",
+            canDisburse: true,
+            confirmDisbursedChecked: true,
+            selectedFileCount: 1,
+            remainingEvidenceSlots: 5,
+            defaultSubmitLabel: "Chấp thuận yêu cầu"
+        )
+        XCTAssertTrue(approveDisburserWithFile.showDisbursementSection)
+        XCTAssertFalse(approveDisburserWithFile.requireDisbursedCheckboxToSubmit)
+        XCTAssertEqual(approveDisburserWithFile.submitLabel, "Chấp thuận, Xác nhận chi & Tải chứng từ")
+
+        // 3. `is_disbursing_accountant`, `is_qr_only`, and `qualifying_rule = "APPROVED"`
+        let ctx = SalaryAdvanceContract.parseContextResponse([
+            "data": [
+                "app_user_id": "u-disb",
+                "display_name": "Kế toán chi tiền",
+                "is_project_manager": false,
+                "is_project_accountant": false,
+                "is_disbursing_accountant": true,
+                "is_supervisory_viewer": false
+            ]
+        ])
+        XCTAssertTrue(ctx.isDisbursingAccountant)
+        XCTAssertTrue(SalaryAdvanceContract.canOpenSalaryAdvanceWorkspace(ctx))
+        XCTAssertEqual(SalaryAdvanceContract.availableQueues(for: ctx).first?.key, "ACCOUNTANT")
+        XCTAssertEqual(SalaryAdvanceContract.availableQueues(for: ctx).first?.label, "Chi tiền & Up bill")
+
+        let workersPage = SalaryAdvanceContract.parseProjectWorkersPage([
+            "data": [
+                "project_id": "proj-qr",
+                "workers": [
+                    [
+                        "worker_entry_id": "w-qr-1",
+                        "employee_code": "hrp-qr-1",
+                        "display_name": "Trần Mã QR",
+                        "is_eligible": true,
+                        "bank_transfer_eligible": true,
+                        "bank_account": [
+                            "has_bank_account": false,
+                            "is_self_owned": true,
+                            "is_qr_only": true
+                        ],
+                        "advance_30d_summary": [
+                            "window_days": 30,
+                            "qualifying_rule": "APPROVED",
+                            "total_count": 3,
+                            "total_amount_vnd": "4500000"
+                        ]
+                    ]
+                ]
+            ]
+        ])
+        let qrWorker = try XCTUnwrap(workersPage.workers.first)
+        XCTAssertEqual(qrWorker.bankAccount?.isQrOnly, true)
+        XCTAssertEqual(qrWorker.advance30dSummary?.qualifyingRule, "APPROVED")
+        XCTAssertTrue(SalaryAdvanceContract.describeWorkerBankTransferEligibility(qrWorker).statusLabel.contains("BANK_QR"))
+
+        let hist = SalaryAdvanceContract.parseWorkerHistoryResponse([
+            "data": [
+                "worker_entry_id": "w-qr-1",
+                "qualifying_rule": "APPROVED",
+                "total_count": 2,
+                "total_amount_vnd": "3000000",
+                "items": []
+            ]
+        ])
+        XCTAssertEqual(hist.qualifyingRule, "APPROVED")
+        XCTAssertTrue(SalaryAdvanceContract.historyQualifyingRuleDescription(hist.qualifyingRule).contains("APPROVED"))
+    }
+
+    func testPr154Sync_SalaryAdvanceQuickBankAccountValidationPatchAndBankQrFallback() throws {
+        // 1. Catalog bank patch -> `patch.payment` with `bank_id` and `bank_name: NSNull()`
+        let catalogPatch = try SalaryAdvanceContract.buildQuickBankPrivilegedEditPatch(
+            bankId: "VCB",
+            customBankName: "",
+            accountNumber: " 99MM 25362M123 ",
+            accountHolderName: "  Nguyễn Văn A  "
+        )
+        let paymentCat = try XCTUnwrap(catalogPatch["payment"] as? [String: Any])
+        XCTAssertEqual(paymentCat["state"] as? String, "provided")
+        XCTAssertEqual(paymentCat["bank_id"] as? String, "VCB")
+        XCTAssertNotNil(paymentCat["bank_name"] as? NSNull)
+        XCTAssertEqual(paymentCat["account_number"] as? String, "99MM25362M123")
+        XCTAssertEqual(paymentCat["account_holder_name"] as? String, "Nguyễn Văn A")
+
+        // 2. Custom bank patch -> `bank_id: NSNull()` and `bank_name: "ZaloPay"`
+        let customPatch = try SalaryAdvanceContract.buildQuickBankPrivilegedEditPatch(
+            bankId: "__OTHER__",
+            customBankName: "ZaloPay",
+            accountNumber: "19031234567890",
+            accountHolderName: "Trần Thị B"
+        )
+        let paymentCustom = try XCTUnwrap(customPatch["payment"] as? [String: Any])
+        XCTAssertNotNil(paymentCustom["bank_id"] as? NSNull)
+        XCTAssertEqual(paymentCustom["bank_name"] as? String, "ZaloPay")
+
+        // 3. Rejects diacritics / symbols / empty holder / missing bank
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildQuickBankPrivilegedEditPatch(
+                bankId: "VCB",
+                customBankName: "",
+                accountNumber: "123-456-Đ",
+                accountHolderName: "Nguyễn Văn A"
+            )
+        )
+        XCTAssertThrowsError(
+            try SalaryAdvanceContract.buildQuickBankPrivilegedEditPatch(
+                bankId: "",
+                customBankName: "",
+                accountNumber: "12345678",
+                accountHolderName: "Nguyễn Văn A"
+            )
+        )
+
+        // 4. Fallback bank-transfer message mentions STK & BANK_QR
+        let missingBankWorker = SalaryAdvanceWorkerOption(
+            workerEntryId: "w-no-bank",
+            employeeCode: "hrp-nb-1",
+            displayName: "Lê Chưa Có STK",
+            bankTransferEligible: false,
+            bankIneligibleReason: "BANK_ACCOUNT_MISSING"
+        )
+        let bankDesc = SalaryAdvanceContract.describeWorkerBankTransferEligibility(missingBankWorker)
+        XCTAssertFalse(bankDesc.canUseBankTransfer)
+        let msg = try XCTUnwrap(bankDesc.blockingMessage)
+        XCTAssertTrue(msg.contains("STK"))
+        XCTAssertTrue(msg.contains("BANK_QR"))
+    }
+
+    func testPr154Sync_LeaveApprovalAdvancedFiltersAndEmployeeHistoryEndpoint() async throws {
+        // 1. Strict query key check for `/api/leave/approvals`
+        let allowedApprovalKeys: Set<String> = ["status", "limit", "offset", "search", "leave_type", "unit_kind", "from_date", "to_date"]
+        let qItems = LeaveContract.buildApprovalInboxQueryItems(
+            statusFilter: "APPROVED",
+            limit: 20,
+            offset: 10,
+            search: "  Nguyễn An  ",
+            leaveType: "ANNUAL",
+            unitKind: "RECRUITMENT",
+            fromDate: "2026-12-01",
+            toDate: "2026-12-31"
+        )
+        let qMap = Dictionary(uniqueKeysWithValues: qItems.map { ($0.name, $0.value ?? "") })
+        XCTAssertTrue(Set(qMap.keys).isSubset(of: allowedApprovalKeys))
+        XCTAssertEqual(qMap["status"], "APPROVED")
+        XCTAssertEqual(qMap["limit"], "20")
+        XCTAssertEqual(qMap["offset"], "10")
+        XCTAssertEqual(qMap["search"], "Nguyễn An")
+        XCTAssertEqual(qMap["leave_type"], "ANNUAL")
+        XCTAssertEqual(qMap["unit_kind"], "RECRUITMENT")
+        XCTAssertEqual(qMap["from_date"], "2026-12-01")
+        XCTAssertEqual(qMap["to_date"], "2026-12-31")
+
+        // Empty / "ALL" values omitted
+        let qDefault = LeaveContract.buildApprovalInboxQueryItems(
+            statusFilter: "PENDING",
+            limit: 15,
+            offset: 0,
+            search: "  ",
+            leaveType: "ALL",
+            unitKind: "ALL",
+            fromDate: "invalid",
+            toDate: ""
+        )
+        XCTAssertEqual(Set(qDefault.map(\.name)), Set(["status", "limit", "offset"]))
+
+        // 2. Strict query key check & HTTP call for `/api/leave/employees/{appUserId}/history`
+        let targetUserId = "11111111-2222-3333-4444-555555555555"
+        let baseUrl = "https://leave-pr154-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let client = makeMockHttpClientForHost(baseUrl)
+        let leaveService = LeaveService(httpClient: client)
+        MockURLProtocol.resetRecordedUrls()
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/leave/employees/\(targetUserId)/history" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {
+                      "ok": true,
+                      "data": {
+                        "as_of_date": "2026-12-29",
+                        "leave_year": 2026,
+                        "year_month": "2026-12",
+                        "status_filter": "APPROVED",
+                        "account": {
+                          "app_user_id": "\(targetUserId)",
+                          "display_name": "Nguyễn Thị Hoa",
+                          "personnel_code": "NV-099",
+                          "account_enabled": true
+                        },
+                        "routing": {
+                          "route_kind": "TEAM_LEADER",
+                          "unit_kind": "RECRUITMENT",
+                          "team_name": "Team Alpha"
+                        },
+                        "balance": {
+                          "leave_year": 2026,
+                          "available_units": 10,
+                          "consumed_units": 6,
+                          "reserved_units": 2,
+                          "pending_annual_units": 1
+                        },
+                        "total": 1,
+                        "total_approved_units": 4,
+                        "limit": 10,
+                        "offset": 0,
+                        "items": [
+                          {
+                            "request_id": "req-leave-h1",
+                            "app_user_id": "\(targetUserId)",
+                            "status": "APPROVED",
+                            "requested_units": 4,
+                            "reason": "Việc gia đình",
+                            "submitted_at": "2026-12-02T02:00:00Z",
+                            "row_version": 2,
+                            "days": [
+                              { "request_day_id": "d1", "leave_date": "2026-12-10", "session_code": "FULL", "leave_type": "ANNUAL", "half_day_units": 2, "is_active": true },
+                              { "request_day_id": "d2", "leave_date": "2026-12-11", "session_code": "FULL", "leave_type": "ANNUAL", "half_day_units": 2, "is_active": true }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                    """
+                )
+            }
+            return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false}"#)
+        }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
+
+        let histRes = await leaveService.fetchEmployeeLeaveHistory(
+            appUserId: targetUserId,
+            year: 2026,
+            yearMonth: "2026-12",
+            statusFilter: "APPROVED",
+            limit: 10,
+            offset: 0
+        )
+        guard case .success(let hist, _) = histRes else {
+            XCTFail("Expected fetchEmployeeLeaveHistory to succeed")
+            return
+        }
+        XCTAssertEqual(hist.leaveYear, 2026)
+        XCTAssertEqual(hist.yearMonth, "2026-12")
+        XCTAssertEqual(hist.statusFilter, "APPROVED")
+        XCTAssertEqual(hist.account?.displayName, "Nguyễn Thị Hoa")
+        XCTAssertEqual(hist.routing.unitKind, "RECRUITMENT")
+        XCTAssertEqual(hist.balance.availableUnits, 10)
+        XCTAssertEqual(hist.total, 1)
+        XCTAssertEqual(hist.totalApprovedUnits, 4)
+        XCTAssertEqual(hist.items.count, 1)
+
+        let recorded = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: {
+                $0.url.contains("/api/leave/employees/\(targetUserId)/history")
+            })
+        )
+        let components = try XCTUnwrap(URLComponents(string: recorded.url))
+        let sentKeys = Set((components.queryItems ?? []).map(\.name))
+        let allowedHistoryKeys: Set<String> = ["year", "year_month", "status", "limit", "offset"]
+        XCTAssertTrue(sentKeys.isSubset(of: allowedHistoryKeys))
+        XCTAssertTrue(sentKeys.contains("year_month"))
+    }
+
+    // MARK: - BI PR #155 (25f84d04) Two-Stage Evidence Separation, Multi-Bill Batch & Simplified QLDA UI
+
+    func testPr155Sync_TwoStageEvidenceSeparationBatchBillsAndViewerPresentation() throws {
+        let events: [SalaryAdvanceEventItem] = [
+            SalaryAdvanceEventItem(
+                eventId: "ev-kt-1",
+                eventSeq: 1,
+                eventType: "EVIDENCE_UPLOADED",
+                actorUserId: "u-kt",
+                actorDisplayName: "Nguyễn Thị Thúy Quỳnh",
+                actorRole: "PROJECT_ACCOUNTANT",
+                evidenceVersion: 1,
+                evidenceKind: "BANK_TRANSFER_RECEIPT",
+                createdAt: "2026-12-29T01:00:00Z"
+            ),
+            SalaryAdvanceEventItem(
+                eventId: "ev-pm-2",
+                eventSeq: 2,
+                eventType: "EVIDENCE_UPLOADED",
+                actorUserId: "u-pm",
+                actorDisplayName: "Đỗ Đức Thuận",
+                actorRole: "PROJECT_MANAGER",
+                evidenceVersion: 2,
+                evidenceKind: "BANK_TRANSFER_RECEIPT", // Even on BANK_TRANSFER_RECEIPT, PM MUST stay in QLDA stage!
+                createdAt: "2026-12-29T01:10:00Z"
+            ),
+            SalaryAdvanceEventItem(
+                eventId: "ev-bod-3",
+                eventSeq: 3,
+                eventType: "EVIDENCE_UPLOADED",
+                actorUserId: "u-bod",
+                actorDisplayName: "Ban Giám đốc",
+                actorRole: "ADMIN_BOD",
+                evidenceVersion: 3,
+                evidenceKind: "CASH_HANDOVER_PHOTO",
+                createdAt: "2026-12-29T01:20:00Z"
+            ),
+            SalaryAdvanceEventItem(
+                eventId: "ev-pm-4",
+                eventSeq: 4,
+                eventType: "EVIDENCE_UPLOADED",
+                actorUserId: "u-pm",
+                actorDisplayName: "Đỗ Đức Thuận",
+                actorRole: "PROJECT_MANAGER",
+                evidenceVersion: 4,
+                evidenceKind: "CASH_HANDOVER_PHOTO",
+                createdAt: "2026-12-29T01:30:00Z"
+            )
+        ]
+
+        // 1. Strict actor_role separation for CASH
+        let cashDetail = SalaryAdvanceRequestDetail(
+            request: SalaryAdvanceRequestSummary(
+                requestId: "req-pr155-cash",
+                projectId: "proj-155",
+                projectDisplayName: "Luxshare BG",
+                workerEntryId: "w-155",
+                workerEmployeeCode: "hrp-155",
+                workerDisplayName: "Lê Văn A",
+                requestedAmountVnd: "2000000",
+                paymentMethod: "CASH",
+                initialContent: "",
+                requestState: "APPROVED",
+                evidenceReviewState: "PENDING_REVIEW",
+                version: 5,
+                createdByUserId: "u-pm",
+                createdByDisplayName: "Đỗ Đức Thuận",
+                workerAdvance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary(),
+                allowedActions: SalaryAdvanceAllowedActions(canUploadEvidence: true),
+                lastActivityAt: "2026-12-29T01:30:00Z",
+                createdAt: "2026-12-29T00:50:00Z",
+                updatedAt: "2026-12-29T01:30:00Z",
+                disbursedAt: "2026-12-29T01:00:00Z"
+            ),
+            events: events,
+            evidenceVersions: [],
+            workerAdvance30dSummary: nil,
+            replayed: false
+        )
+
+        let cashAcctBills = SalaryAdvanceContract.extractSingleDisbursementAccountantBills(cashDetail)
+        let cashQldaPhotos = SalaryAdvanceContract.extractQldaHandoverEvidenceItems(cashDetail)
+        XCTAssertEqual(cashAcctBills.map(\.evidenceVersion), [3, 1]) // descending newest-first
+        XCTAssertEqual(cashQldaPhotos.map(\.evidenceVersion), [2, 4]) // ascending for "Ảnh #1", "Ảnh #2"
+        XCTAssertEqual(cashQldaPhotos.first?.uploadedByDisplayName, "Đỗ Đức Thuận")
+        XCTAssertEqual(cashAcctBills.first?.previewUrl, "/api/salary-advance/requests/req-pr155-cash/evidence/3/preview")
+
+        // 2. Strict actor_role separation for BANK_TRANSFER (PM BANK_TRANSFER_RECEIPT MUST NOT leak to KT bills!)
+        let bankDetail = SalaryAdvanceContract.parseRequestDetail([
+            "ok": true,
+            "data": [
+                "request": [
+                    "request_id": "req-pr155-bank",
+                    "project_id": "proj-155",
+                    "project_display_name": "Luxshare BG",
+                    "worker_entry_id": "w-155",
+                    "worker_employee_code": "hrp-155",
+                    "worker_display_name": "Lê Văn A",
+                    "requested_amount_vnd": "3000000",
+                    "payment_method": "BANK_TRANSFER",
+                    "request_state": "APPROVED",
+                    "evidence_review_state": "REVIEWED",
+                    "version": 6,
+                    "disbursed_at": "2026-12-29T01:00:00Z",
+                    "disbursement_batch": [
+                        "batch_id": "batch-155",
+                        "batch_code": "CHI-20261229-01",
+                        "recipient_user_id": "u-pm",
+                        "recipient_display_name": "Đỗ Đức Thuận",
+                        "total_amount_vnd": "5000000",
+                        "request_count": 2,
+                        "has_bill": true,
+                        "bill_count": 2,
+                        "disbursed_at": "2026-12-29T01:00:00Z",
+                        "bills": [
+                            [
+                                "bill_id": "bill-a1",
+                                "bill_mime_type": "image/jpeg",
+                                "bill_size_bytes": 123456,
+                                "uploaded_at": "2026-12-29T01:01:00Z",
+                                "uploaded_by_user_id": "u-kt",
+                                "uploaded_by_display_name": "Nguyễn Thị Thúy Quỳnh"
+                            ],
+                            [
+                                "bill_id": "bill-b2",
+                                "bill_mime_type": "image/png",
+                                "bill_size_bytes": 65432,
+                                "uploaded_at": "2026-12-29T01:02:00Z",
+                                "uploaded_by_user_id": "u-kt",
+                                "uploaded_by_display_name": "Nguyễn Thị Thúy Quỳnh"
+                            ]
+                        ]
+                    ]
+                ],
+                "events": [
+                    [
+                        "event_id": "ev-b-1",
+                        "event_seq": 1,
+                        "event_type": "EVIDENCE_UPLOADED",
+                        "actor_user_id": "u-kt",
+                        "actor_display_name": "Nguyễn Thị Thúy Quỳnh",
+                        "actor_role": "PROJECT_ACCOUNTANT",
+                        "evidence_version": 1,
+                        "evidence_kind": "BANK_TRANSFER_RECEIPT",
+                        "created_at": "2026-12-29T01:00:00Z"
+                    ],
+                    [
+                        "event_id": "ev-b-2",
+                        "event_seq": 2,
+                        "event_type": "EVIDENCE_UPLOADED",
+                        "actor_user_id": "u-pm",
+                        "actor_display_name": "Đỗ Đức Thuận",
+                        "actor_role": "PROJECT_MANAGER",
+                        "evidence_version": 2,
+                        "evidence_kind": "BANK_TRANSFER_RECEIPT",
+                        "created_at": "2026-12-29T01:05:00Z"
+                    ]
+                ]
+            ]
+        ])
+
+        let bankAcctBills = SalaryAdvanceContract.extractSingleDisbursementAccountantBills(bankDetail)
+        let bankQldaPhotos = SalaryAdvanceContract.extractQldaHandoverEvidenceItems(bankDetail)
+        XCTAssertEqual(bankAcctBills.map(\.evidenceVersion), [1])
+        XCTAssertEqual(bankQldaPhotos.map(\.evidenceVersion), [2])
+
+        // 3. Multi-bill batch parsing & `?bill_id=` stream URL + `/bill` fallback
+        let batch = try XCTUnwrap(bankDetail.request.disbursementBatch)
+        XCTAssertEqual(batch.batchId, "batch-155")
+        XCTAssertEqual(batch.batchCode, "CHI-20261229-01")
+        XCTAssertEqual(batch.requestCount, 2)
+        XCTAssertEqual(batch.totalAmountVnd, "5000000")
+        XCTAssertEqual(batch.billCount, 2)
+        XCTAssertEqual(batch.bills.count, 2)
+        XCTAssertTrue(batch.hasBill)
+        XCTAssertEqual(
+            SalaryAdvanceContract.buildDisbursementBatchBillPath(batchId: "batch-155", billId: "bill-a1"),
+            "/api/salary-advance/disbursement-batches/batch-155/bill?bill_id=bill-a1"
+        )
+        XCTAssertEqual(
+            SalaryAdvanceContract.buildDisbursementBatchBillPath(batchId: "batch-155", billId: nil),
+            "/api/salary-advance/disbursement-batches/batch-155/bill"
+        )
+
+        // 4. Viewer presentation gating (`isPureQldaViewer` vs `hideRedundantDisburserUploadForm`)
+        let purePmCtx = SalaryAdvanceActorContext(
+            appUserId: "u-pm",
+            displayName: "Đỗ Đức Thuận",
+            isProjectManager: true,
+            isProjectAccountant: false,
+            isDisbursingAccountant: false,
+            isSupervisoryViewer: false,
+            managedProjects: [SalaryAdvanceManagedProjectOption(projectId: "proj-155", displayName: "Luxshare BG")]
+        )
+        let purePmPresentation = SalaryAdvanceContract.resolveViewerPresentation(detail: cashDetail, context: purePmCtx)
+        XCTAssertTrue(purePmPresentation.isCurrentRequestProjectManager)
+        XCTAssertTrue(purePmPresentation.isPureQldaViewer)
+        XCTAssertFalse(purePmPresentation.hideRedundantDisburserUploadForm)
+
+        let disburserCtx = SalaryAdvanceActorContext(
+            appUserId: "u-disb",
+            displayName: "Kế toán chi tiền",
+            isProjectManager: false,
+            isProjectAccountant: false,
+            isDisbursingAccountant: true,
+            isSupervisoryViewer: false
+        )
+        let disburserPresentation = SalaryAdvanceContract.resolveViewerPresentation(detail: cashDetail, context: disburserCtx)
+        XCTAssertFalse(disburserPresentation.isPureQldaViewer)
+        XCTAssertTrue(disburserPresentation.hideRedundantDisburserUploadForm)
+
+        // 5. Simple status labels for QLDA
+        XCTAssertEqual(SalaryAdvanceContract.evidenceSimpleStatusLabel("PENDING_REVIEW"), "Chờ Kế toán xác nhận")
+        XCTAssertEqual(SalaryAdvanceContract.evidenceSimpleStatusLabel("REVIEWED"), "Đã đối chiếu")
+        XCTAssertEqual(SalaryAdvanceContract.evidenceSimpleStatusLabel("RETAKE_REQUIRED"), "Cần chụp lại")
+    }
+
+    // MARK: - BI PR #155 Delta (02955862, cce5cab3, 27ae3d15, 67bd81da)
+
+    func testPr155Delta_QuickPortraitValidationPostReviewedBillsAndRoleScopedCompletionFilter() async throws {
+        // 1. Quick `WORKER_PORTRAIT` validation (JPEG/PNG, 1..10 MB) + Direct Entry upload contract (`sa-qpt` / `sa-dpt`)
+        XCTAssertNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/jpeg", sizeBytes: 1024))
+        XCTAssertNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/png", sizeBytes: 10 * 1024 * 1024))
+        XCTAssertNotNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/webp", sizeBytes: 1024))
+        XCTAssertNotNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/jpeg", sizeBytes: 0))
+        XCTAssertNotNil(SalaryAdvanceContract.validateQuickWorkerPortraitFile(mimeType: "image/png", sizeBytes: 10 * 1024 * 1024 + 1))
+
+        let baseUrl = "https://sa-portrait-\(UUID().uuidString.prefix(8).lowercased()).test"
+        let client = makeMockHttpClientForHost(baseUrl)
+        let deService = DirectEntryService(httpClient: client)
+        MockURLProtocol.resetRecordedUrls()
+        let fakeJpeg = Self.makeTinyJpegData()
+        let entryId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        MockURLProtocol.requestHandler = { req in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            if path == "/api/direct-entry/entries/\(entryId)/documents" && method == "POST" {
+                return Self.makeJsonResponse(
+                    req,
+                    statusCode: 200,
+                    json: """
+                    {"ok":true,"document_id":"doc-pt-1","entry_version":4,"upload":{"url":"\(baseUrl)/r2-put/doc-pt-1","headers":{}}}
+                    """
+                )
+            }
+            if path == "/r2-put/doc-pt-1" && method == "PUT" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: "{}")
+            }
+            if path == "/api/direct-entry/entries/\(entryId)/documents/doc-pt-1/finalize" && method == "POST" {
+                return Self.makeJsonResponse(req, statusCode: 200, json: #"{"ok":true,"entry_version":5}"#)
+            }
+            return Self.makeJsonResponse(req, statusCode: 404, json: #"{"ok":false}"#)
+        }
+        defer { MockURLProtocol.requestHandler = nil; MockURLProtocol.resetRecordedUrls() }
+
+        let ptUpload = await deService.uploadEntryDocumentAttachments(
+            entryIdUuid: entryId,
+            docType: DirectEntryContract.docTypeWorkerPortrait,
+            attachments: [LocalAttachmentItem(fileName: "portrait.jpg", mimeType: "image/jpeg", data: fakeJpeg)],
+            initialEntryVersion: 3,
+            reason: "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ từ màn hình ứng lương",
+            idempotencyKeyPrefix: "sa-qpt"
+        )
+        guard case .success(let docId, _) = ptUpload else {
+            if case .failure(let message, let httpStatus, let errorCode, _) = ptUpload {
+                XCTFail("Expected WORKER_PORTRAIT upload to succeed (status=\(httpStatus ?? -1), code=\(errorCode ?? "nil"), message=\(message))")
+            } else {
+                XCTFail("Expected WORKER_PORTRAIT upload to succeed")
+            }
+            return
+        }
+        XCTAssertEqual(docId, "doc-pt-1")
+        let reserveReq = try XCTUnwrap(
+            Self.recordedRequests(forBaseUrl: baseUrl).first(where: {
+                $0.method == "POST" && $0.url.hasSuffix("/api/direct-entry/entries/\(entryId)/documents")
+            })
+        )
+        XCTAssertTrue((Self.headerValue(reserveReq.headers, name: "Idempotency-Key") ?? "").hasPrefix("sa-qpt-"))
+        let reserveJson = try XCTUnwrap(Self.parseJsonDictionary(reserveReq.bodyString))
+        XCTAssertEqual(reserveJson["document_type"] as? String, "WORKER_PORTRAIT")
+        XCTAssertEqual(reserveJson["expected_entry_version"] as? Int, 3)
+
+        // 2. Post-REVIEWED bill upload & `hasSalaryAdvanceDisbursementBill` / `isSalaryAdvanceRequestMissingBill`
+        let sampleEvidence = SalaryAdvanceCurrentEvidenceMeta(
+            evidenceVersion: 1,
+            evidenceKind: "BANK_TRANSFER_RECEIPT",
+            mimeType: "image/jpeg",
+            sizeBytes: 1024,
+            checksumSha256: "abc",
+            uploadedByUserId: "u-kt",
+            uploadedByDisplayName: "KT",
+            uploadedAt: "2026-12-29T01:00:00Z",
+            reviewedByUserId: nil,
+            reviewedByDisplayName: nil,
+            reviewedAt: nil,
+            reviewNote: nil,
+            reviewedWorkerPortraitDocumentId: nil,
+            reviewedWorkerPortraitVersion: nil
+        )
+        func makeReq(
+            id: String,
+            method: String = "BANK_TRANSFER",
+            state: String = "APPROVED",
+            evState: String = "NOT_UPLOADED",
+            disbursedAt: String? = nil,
+            evidence: SalaryAdvanceCurrentEvidenceMeta? = nil,
+            batchHasBill: Bool? = nil,
+            canUploadEvidence: Bool = false
+        ) -> SalaryAdvanceRequestSummary {
+            SalaryAdvanceRequestSummary(
+                requestId: id,
+                projectId: "p1",
+                projectDisplayName: "DA 1",
+                workerEntryId: "w1",
+                workerEmployeeCode: "hrp-1",
+                workerDisplayName: "NLĐ 1",
+                requestedAmountVnd: "1000000",
+                paymentMethod: method,
+                initialContent: "",
+                requestState: state,
+                evidenceReviewState: evState,
+                version: 1,
+                createdByUserId: "u-pm",
+                createdByDisplayName: "PM",
+                currentEvidence: evidence,
+                workerAdvance30dSummary: SalaryAdvanceWorkerRollingAdvanceSummary(),
+                allowedActions: SalaryAdvanceAllowedActions(canUploadEvidence: canUploadEvidence),
+                lastActivityAt: "2026-12-29T01:00:00Z",
+                createdAt: "2026-12-29T00:00:00Z",
+                updatedAt: "2026-12-29T01:00:00Z",
+                disbursedAt: disbursedAt,
+                disbursementBatch: batchHasBill.map {
+                    SalaryAdvanceDisbursementBatchBadge(batchId: "b1", batchCode: "CHI-1", hasBill: $0)
+                }
+            )
+        }
+
+        let disbursedNoBill = makeReq(id: "r-nobill", disbursedAt: "2026-12-29T02:00:00Z", evidence: nil, batchHasBill: false)
+        let disbursedWithSingleBill = makeReq(id: "r-single", disbursedAt: "2026-12-29T02:00:00Z", evidence: sampleEvidence)
+        let disbursedWithBatchBill = makeReq(id: "r-batch", disbursedAt: "2026-12-29T02:00:00Z", batchHasBill: true)
+        let reviewedNoBillPostUpload = makeReq(id: "r-rev-nobill", evState: "REVIEWED", disbursedAt: "2026-12-29T02:00:00Z", evidence: nil, canUploadEvidence: true)
+
+        XCTAssertFalse(SalaryAdvanceContract.hasSalaryAdvanceDisbursementBill(disbursedNoBill))
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(disbursedNoBill))
+        XCTAssertTrue(SalaryAdvanceContract.hasSalaryAdvanceDisbursementBill(disbursedWithSingleBill))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(disbursedWithSingleBill))
+        XCTAssertTrue(SalaryAdvanceContract.hasSalaryAdvanceDisbursementBill(disbursedWithBatchBill))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(disbursedWithBatchBill))
+        XCTAssertTrue(reviewedNoBillPostUpload.allowedActions.canUploadEvidence)
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(reviewedNoBillPostUpload))
+
+        // 3. All 5 role modes + exact `DISBURSING_ONLY` hint + `BANK_TRANSFER` pre-`REVIEWED` visibility
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "PM", isDisbursingAccountant: true, isProjectAccountant: true), .pm)
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "SUPERVISORY", isDisbursingAccountant: true, isProjectAccountant: true), .supervisory)
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "ACCOUNTANT", isDisbursingAccountant: true, isProjectAccountant: false), .disbursingOnly)
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "ACCOUNTANT", isDisbursingAccountant: true, isProjectAccountant: true), .projectAccountantAndDisbursing)
+        XCTAssertEqual(SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(queue: "ACCOUNTANT", isDisbursingAccountant: false, isProjectAccountant: true), .projectAccountant)
+        XCTAssertEqual(
+            SalaryAdvanceContract.getSalaryAdvanceCompletionFilterCopy(.disbursingOnly).pendingHint,
+            "Tự ẩn đơn đã chi tiền và đã có bill"
+        )
+
+        // BANK_TRANSFER disbursed with bill but NOT yet REVIEWED:
+        // - DISBURSING_ONLY -> COMPLETED (done disbursing + bill attached)
+        // - PM / PROJECT_ACCOUNTANT / COMBINED / SUPERVISORY -> NOT completed (never auto-hide before REVIEWED!)
+        let bankDisbursedPendingReview = makeReq(
+            id: "r-bt-pend",
+            method: "BANK_TRANSFER",
+            state: "APPROVED",
+            evState: "PENDING_REVIEW",
+            disbursedAt: "2026-12-29T02:00:00Z",
+            evidence: sampleEvidence
+        )
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .disbursingOnly))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .pm))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .projectAccountant))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .projectAccountantAndDisbursing))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, roleMode: .supervisory))
+
+        // Disbursed WITHOUT bill stays PENDING for DISBURSING_ONLY, COMBINED, and SUPERVISORY even if REVIEWED
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .disbursingOnly))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .projectAccountantAndDisbursing))
+        XCTAssertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .supervisory))
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .pm))
+        XCTAssertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(reviewedNoBillPostUpload, roleMode: .projectAccountant))
+
+        let filteredPending = SalaryAdvanceContract.filterSalaryAdvanceRequests(
+            requests: [disbursedNoBill, disbursedWithSingleBill, bankDisbursedPendingReview],
+            completionFilter: .pending,
+            roleMode: .disbursingOnly
+        )
+        XCTAssertEqual(filteredPending.pendingCount, 1)
+        XCTAssertEqual(filteredPending.completedCount, 2)
+        XCTAssertEqual(filteredPending.visibleRequests.map(\.requestId), ["r-nobill"])
+
+        let filteredAll = SalaryAdvanceContract.filterSalaryAdvanceRequests(
+            requests: [disbursedNoBill, disbursedWithSingleBill, bankDisbursedPendingReview],
+            completionFilter: .all,
+            roleMode: .disbursingOnly
+        )
+        XCTAssertEqual(filteredAll.visibleRequests.count, 3)
     }
 }
