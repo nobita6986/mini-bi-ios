@@ -3582,5 +3582,8 @@ extension HRPBTests {
         XCTAssertTrue(defaultAccess.managedBranchIds.isEmpty)
         XCTAssertTrue(defaultAccess.managedBranches.isEmpty)
         XCTAssertNil(defaultAccess.branchLeaderBadgeText)
+
+        // 5. SA Create worker picker visible cap constant
+        XCTAssertEqual(SalaryAdvanceContract.workerPickerMaxVisibleCount, 3)
     }
 }

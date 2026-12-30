@@ -1142,6 +1142,7 @@ public enum SalaryAdvanceContract {
     public static let paymentMethods: [String] = [paymentMethodCash, paymentMethodBankTransfer]
     public static let evidenceMaxBytes: Int = 10 * 1024 * 1024 // 10 MB
     public static let evidenceMaxPhotosPerBatch: Int = 5
+    public static let workerPickerMaxVisibleCount: Int = 3
     public static let qualifyingRuleApproved = "APPROVED"
     public static let qualifyingRuleApprovedAndEvidenceReviewed = "APPROVED_AND_EVIDENCE_REVIEWED"
     public static let historyApprovedRuleNoteVi = "Tính tất cả các yêu cầu ứng lương đã được Kế toán chấp thuận (APPROVED), tính theo ngày duyệt ứng (múi giờ Việt Nam)."
