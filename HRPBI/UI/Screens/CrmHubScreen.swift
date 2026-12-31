@@ -262,6 +262,28 @@ public struct CrmHubScreen: View {
             CrmBodExecutiveSummaryView(viewModel: viewModel)
         } else {
             VStack(spacing: 0) {
+                if let branchBadge = viewModel.crmAccess.branchLeaderBadgeText {
+                    HStack(spacing: 6) {
+                        Image(systemName: "building.2.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(Color(hex: 0x1D4ED8))
+                        Text(branchBadge)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(Color(hex: 0x1D4ED8))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color(hex: 0xEFF6FF))
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .fill(Color(hex: 0xBFDBFE))
+                            .frame(height: 0.75)
+                    }
+                    .accessibilityIdentifier("crm_branch_leader_badge")
+                }
+
                 HrpUnderlineTabs(
                     items: visibleSubTabs,
                     selection: subTabBinding,
@@ -1445,6 +1467,64 @@ private struct CrmLeadCardView: View {
 
                     if !lead.tags.isEmpty {
                         tagsRow
+                    }
+
+                    // BI PR #161: Compact lead timestamps (Vào / Giao / Chạm) in Asia/Ho_Chi_Minh
+                    let sourceIso: String? = {
+                        if let s = lead.latestSourceAt?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                            return s
+                        }
+                        let c = lead.createdAt.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return c.isEmpty ? nil : c
+                    }()
+                    let sourceFormatted = CrmContract.formatHcmShortDateTime(sourceIso)
+                    let sourceAge = CrmContract.formatHcmRelativeAge(sourceIso)
+                    let assignedFormatted = CrmContract.formatHcmShortDateTime(lead.assignedAt)
+                    let touchIso: String? = {
+                        if let a = lead.lastAttemptAt?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
+                            return a
+                        }
+                        if let m = lead.lastMeaningfulTouchAt?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+                            return m
+                        }
+                        return nil
+                    }()
+                    let touchFormatted = CrmContract.formatHcmShortDateTime(touchIso)
+                    if sourceFormatted != nil || assignedFormatted != nil || touchFormatted != nil || lead.queueState == .assigned {
+                        HrpFlowLayout(spacing: 8, rowSpacing: 2) {
+                        if let sourceFormatted {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 10))
+                                    Text({
+                                        if let sourceAge {
+                                            return "Vào: \(sourceFormatted) (\(sourceAge))"
+                                        }
+                                        return "Vào: \(sourceFormatted)"
+                                    }())
+                                        .font(.caption2)
+                                        .monospacedDigit()
+                                }
+                                .foregroundColor(SemanticColors.textMuted)
+                            }
+                            if let assignedFormatted {
+                                Text("Giao: \(assignedFormatted)")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundColor(SemanticColors.textMuted)
+                            }
+                            if let touchFormatted {
+                                Text("Chạm: \(touchFormatted)")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundColor(SemanticColors.textMuted)
+                            } else if lead.queueState == .assigned {
+                                Text("Chưa liên hệ")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(SemanticColors.warningText)
+                            }
+                        }
+                        .accessibilityIdentifier("crm_lead_timestamps_\(lead.careCycleId)")
                     }
                 }
                 .contentShape(Rectangle())

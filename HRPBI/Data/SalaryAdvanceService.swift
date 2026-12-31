@@ -1142,6 +1142,7 @@ public enum SalaryAdvanceContract {
     public static let paymentMethods: [String] = [paymentMethodCash, paymentMethodBankTransfer]
     public static let evidenceMaxBytes: Int = 10 * 1024 * 1024 // 10 MB
     public static let evidenceMaxPhotosPerBatch: Int = 5
+    public static let workerPickerMaxVisibleCount: Int = 3
     public static let qualifyingRuleApproved = "APPROVED"
     public static let qualifyingRuleApprovedAndEvidenceReviewed = "APPROVED_AND_EVIDENCE_REVIEWED"
     public static let historyApprovedRuleNoteVi = "Tính tất cả các yêu cầu ứng lương đã được Kế toán chấp thuận (APPROVED), tính theo ngày duyệt ứng (múi giờ Việt Nam)."
@@ -1195,10 +1196,10 @@ public enum SalaryAdvanceContract {
         switch roleMode {
         case .disbursingOnly:
             return SalaryAdvanceCompletionFilterCopy(
-                pendingLabel: "Chờ chi tiền & up bill",
+                pendingLabel: "Chờ chi tiền",
                 completedLabel: "Đã chi xong",
                 allLabel: "Tất cả",
-                pendingHint: "Tự ẩn đơn đã chi tiền và đã có bill"
+                pendingHint: "Tự ẩn đơn đã xác nhận chi tiền (tải bill là tùy chọn)"
             )
         case .pm:
             return SalaryAdvanceCompletionFilterCopy(
@@ -1212,7 +1213,7 @@ public enum SalaryAdvanceContract {
                 pendingLabel: "Chờ xử lý & đối soát",
                 completedLabel: "Đã xong",
                 allLabel: "Tất cả",
-                pendingHint: "Giữ hiện đơn chờ duyệt và đơn còn chờ đối soát chứng từ"
+                pendingHint: "Giữ hiện đơn chờ duyệt và đơn còn chờ đối soát ảnh"
             )
         case .supervisory:
             return SalaryAdvanceCompletionFilterCopy(
@@ -1246,17 +1247,12 @@ public enum SalaryAdvanceContract {
             let isReviewed = request.evidenceReviewState.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "REVIEWED"
             switch roleMode {
             case .disbursingOnly:
-                if hasDisbursedAt {
-                    return hasSalaryAdvanceDisbursementBill(request)
-                }
-                return isReviewed
-            case .pm, .projectAccountant:
-                // Never auto-hide BANK_TRANSFER or CASH before REVIEWED for PM & Project Accountant.
-                return isReviewed
-            case .projectAccountantAndDisbursing, .supervisory:
-                if hasDisbursedAt && !hasSalaryAdvanceDisbursementBill(request) {
-                    return false
-                }
+                // BI PR #156: Bill upload is optional for Disbursing Accountant.
+                // Once disbursed (or legacy REVIEWED), move to "Đã chi xong" while still allowing optional bill upload later.
+                return hasDisbursedAt || isReviewed
+            case .pm, .projectAccountant, .projectAccountantAndDisbursing, .supervisory:
+                // All other roles close the request once evidence is REVIEWED (both CASH and BANK_TRANSFER),
+                // regardless of whether Disbursing Accountant uploaded a bill.
                 return isReviewed
             }
         }
@@ -2184,6 +2180,14 @@ public enum SalaryAdvanceContract {
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+    }
+
+    public static func matchesVietnameseSearch(_ haystack: String?, query: String?) -> Bool {
+        let normalizedQuery = normalizeVietnameseForSearch(query)
+        if normalizedQuery.isEmpty { return true }
+        let normalizedHaystack = normalizeVietnameseForSearch(haystack)
+        guard !normalizedHaystack.isEmpty else { return false }
+        return normalizedHaystack.contains(normalizedQuery)
     }
 
     public static func matchesWorkerSearchQuery(

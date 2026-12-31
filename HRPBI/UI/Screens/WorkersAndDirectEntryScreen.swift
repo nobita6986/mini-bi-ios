@@ -2044,8 +2044,8 @@ struct DirectEntrySearchablePickerSheet: View {
         let filtered = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? items
             : items.filter {
-                $0.label.localizedCaseInsensitiveContains(searchText) ||
-                $0.id.localizedCaseInsensitiveContains(searchText)
+                SalaryAdvanceContract.matchesVietnameseSearch($0.label, query: searchText) ||
+                SalaryAdvanceContract.matchesVietnameseSearch($0.id, query: searchText)
             }
 
         NavigationStack {
@@ -2843,7 +2843,7 @@ public struct WorkersScreen: View {
                 return true
             }
             if !recLabelFilter.isEmpty
-                && worker.nguoiTuyen.trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveContains(recLabelFilter) {
+                && SalaryAdvanceContract.matchesVietnameseSearch(worker.nguoiTuyen, query: recLabelFilter) {
                 return true
             }
             return false
@@ -7756,107 +7756,26 @@ struct SalaryAdvanceWorkspaceView: View {
                                             .font(.caption)
                                             .foregroundColor(SemanticColors.textSecondary)
                                             .padding(.vertical, 6)
+                                    } else if matchingWorkers.count > SalaryAdvanceContract.workerPickerMaxVisibleCount {
+                                        ScrollView(.vertical, showsIndicators: true) {
+                                            LazyVStack(spacing: 6) {
+                                                ForEach(matchingWorkers) { item in
+                                                    salaryAdvanceWorkerPickerRow(item: item, theme: theme)
+                                                }
+                                                salaryAdvanceWorkersLoadMoreButton(trimmedQuery: trimmedQuery, theme: theme)
+                                            }
+                                            .padding(.trailing, 10)
+                                        }
+                                        .scrollIndicators(.visible, axes: .vertical)
+                                        .frame(height: 320)
+                                        .id("\(selectedProject?.projectId ?? "")|\(trimmedQuery)|\(viewModel.salaryAdvanceWorkerEligibilityFilter)")
+                                        .accessibilityIdentifier("salary_advance_worker_list_scroll_container")
                                     } else {
                                         VStack(spacing: 6) {
                                             ForEach(matchingWorkers) { item in
-                                                let isSelected = viewModel.salaryAdvanceSelectedWorkerId == item.workerEntryId
-                                                let eligibilityDesc = SalaryAdvanceContract.describeWorkerEligibility(item)
-                                                let recLabel = SalaryAdvanceContract.formatWorkerRecruiterLabel(item)
-                                                let workDateLabel = SalaryAdvanceContract.formatWorkDateVi(item.firstWorkDate)
-                                                let codeJoin = [item.workerCode, item.employeeCode]
-                                                    .compactMap { ($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-                                                    .filter { !$0.isEmpty }
-                                                    .joined(separator: " · ")
-                                                let badgeLabel = eligibilityDesc.isEligible
-                                                    ? (eligibilityDesc.isWarningTone ? eligibilityDesc.statusLabel : "Đủ điều kiện")
-                                                    : "Chưa đủ ĐK"
-                                                let badgeBg = (eligibilityDesc.isEligible && !eligibilityDesc.isWarningTone)
-                                                    ? SemanticColors.successBg
-                                                    : SemanticColors.warningBg
-                                                let badgeFg = (eligibilityDesc.isEligible && !eligibilityDesc.isWarningTone)
-                                                    ? SemanticColors.successText
-                                                    : SemanticColors.warningText
-                                                Button {
-                                                    KeyboardDismissal.dismiss()
-                                                    viewModel.selectSalaryAdvanceWorker(item.workerEntryId)
-                                                } label: {
-                                                    VStack(alignment: .leading, spacing: 4) {
-                                                        HStack {
-                                                            Text(codeJoin.isEmpty ? item.displayName : "\(item.displayName) · \(codeJoin)")
-                                                                .font(.caption.weight(.bold))
-                                                                .foregroundColor(SemanticColors.textPrimary)
-                                                                .lineLimit(1)
-                                                            Spacer()
-                                                            Text(badgeLabel)
-                                                                .font(.caption2.weight(.bold))
-                                                                .padding(.horizontal, 7)
-                                                                .padding(.vertical, 2)
-                                                                .background(badgeBg)
-                                                                .foregroundColor(badgeFg)
-                                                                .clipShape(Capsule())
-                                                        }
-                                                        let bankDesc = SalaryAdvanceContract.describeWorkerBankTransferEligibility(item)
-                                                        let bankStatusLabel = bankDesc.pickerStatusLabel
-                                                        if let borrowedBadge = SalaryAdvanceContract.formatBorrowedIdBadge(item) {
-                                                            HStack(spacing: 4) {
-                                                                Image(systemName: "person.text.rectangle.fill")
-                                                                    .font(.system(size: 9))
-                                                                Text(borrowedBadge)
-                                                                    .font(.caption2.weight(.semibold))
-                                                                    .fixedSize(horizontal: false, vertical: true)
-                                                            }
-                                                            .padding(.horizontal, 7)
-                                                            .padding(.vertical, 2)
-                                                            .background(SemanticColors.warningBg)
-                                                            .foregroundColor(SemanticColors.warningText)
-                                                            .clipShape(Capsule())
-                                                        }
-                                                        Text("Ngày đầu: \(workDateLabel) · Tuyển: \(recLabel)")
-                                                            .font(.caption2)
-                                                            .foregroundColor(SemanticColors.textSecondary)
-                                                            .lineLimit(1)
-                                                        Text("\(eligibilityDesc.portraitStatusLabel) · \(bankStatusLabel)")
-                                                            .font(.caption2)
-                                                            .foregroundColor(SemanticColors.textSecondary)
-                                                            .lineLimit(2)
-                                                        if !eligibilityDesc.isEligible, let blockingMsg = eligibilityDesc.blockingMessage {
-                                                            Text(blockingMsg)
-                                                                .font(.caption2.weight(.semibold))
-                                                                .foregroundColor(SemanticColors.dangerText)
-                                                        }
-                                                    }
-                                                    .padding(10)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                                    .background(isSelected ? theme.primaryLight : Color.white)
-                                                    .overlay(
-                                                        RoundedRectangle(cornerRadius: 8)
-                                                            .stroke(isSelected ? theme.primary : SemanticColors.borderSubtle, lineWidth: isSelected ? 1.5 : 1)
-                                                    )
-                                                    .cornerRadius(8)
-                                                }
-                                                .buttonStyle(.plain)
+                                                salaryAdvanceWorkerPickerRow(item: item, theme: theme)
                                             }
-
-                                            if viewModel.salaryAdvanceWorkersHasMore {
-                                                Button {
-                                                    Task { await viewModel.loadMoreSalaryAdvanceWorkers() }
-                                                } label: {
-                                                    HStack {
-                                                        if viewModel.salaryAdvanceWorkersLoadingMore {
-                                                            ProgressView().scaleEffect(0.8)
-                                                        }
-                                                        Text(trimmedQuery.isEmpty ? "Tải thêm người lao động..." : "Tải thêm kết quả tìm kiếm...")
-                                                            .font(.caption.weight(.bold))
-                                                    }
-                                                    .frame(maxWidth: .infinity)
-                                                    .padding(.vertical, 8)
-                                                    .background(Color.white)
-                                                    .foregroundColor(theme.primary)
-                                                    .cornerRadius(8)
-                                                }
-                                                .buttonStyle(.plain)
-                                                .disabled(viewModel.salaryAdvanceWorkersLoadingMore)
-                                            }
+                                            salaryAdvanceWorkersLoadMoreButton(trimmedQuery: trimmedQuery, theme: theme)
                                         }
                                     }
                                 }
@@ -8262,6 +8181,110 @@ struct SalaryAdvanceWorkspaceView: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func salaryAdvanceWorkerPickerRow(item: SalaryAdvanceWorkerOption, theme: MiniBiThemePalette) -> some View {
+        let isSelected = viewModel.salaryAdvanceSelectedWorkerId == item.workerEntryId
+        let eligibilityDesc = SalaryAdvanceContract.describeWorkerEligibility(item)
+        let recLabel = SalaryAdvanceContract.formatWorkerRecruiterLabel(item)
+        let workDateLabel = SalaryAdvanceContract.formatWorkDateVi(item.firstWorkDate)
+        let codeJoin = [item.workerCode, item.employeeCode]
+            .compactMap { ($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        let badgeLabel = eligibilityDesc.isEligible
+            ? (eligibilityDesc.isWarningTone ? eligibilityDesc.statusLabel : "Đủ điều kiện")
+            : "Chưa đủ ĐK"
+        let badgeBg = (eligibilityDesc.isEligible && !eligibilityDesc.isWarningTone)
+            ? SemanticColors.successBg
+            : SemanticColors.warningBg
+        let badgeFg = (eligibilityDesc.isEligible && !eligibilityDesc.isWarningTone)
+            ? SemanticColors.successText
+            : SemanticColors.warningText
+        Button {
+            KeyboardDismissal.dismiss()
+            viewModel.selectSalaryAdvanceWorker(item.workerEntryId)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(codeJoin.isEmpty ? item.displayName : "\(item.displayName) · \(codeJoin)")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(SemanticColors.textPrimary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(badgeLabel)
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(badgeBg)
+                        .foregroundColor(badgeFg)
+                        .clipShape(Capsule())
+                }
+                let bankDesc = SalaryAdvanceContract.describeWorkerBankTransferEligibility(item)
+                let bankStatusLabel = bankDesc.pickerStatusLabel
+                if let borrowedBadge = SalaryAdvanceContract.formatBorrowedIdBadge(item) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.text.rectangle.fill")
+                            .font(.system(size: 9))
+                        Text(borrowedBadge)
+                            .font(.caption2.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(SemanticColors.warningBg)
+                    .foregroundColor(SemanticColors.warningText)
+                    .clipShape(Capsule())
+                }
+                Text("Ngày đầu: \(workDateLabel) · Tuyển: \(recLabel)")
+                    .font(.caption2)
+                    .foregroundColor(SemanticColors.textSecondary)
+                    .lineLimit(1)
+                Text("\(eligibilityDesc.portraitStatusLabel) · \(bankStatusLabel)")
+                    .font(.caption2)
+                    .foregroundColor(SemanticColors.textSecondary)
+                    .lineLimit(2)
+                if !eligibilityDesc.isEligible, let blockingMsg = eligibilityDesc.blockingMessage {
+                    Text(blockingMsg)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(SemanticColors.dangerText)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isSelected ? theme.primaryLight : Color.white)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(isSelected ? theme.primary : SemanticColors.borderSubtle, lineWidth: isSelected ? 1.5 : 1)
+            )
+            .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func salaryAdvanceWorkersLoadMoreButton(trimmedQuery: String, theme: MiniBiThemePalette) -> some View {
+        if viewModel.salaryAdvanceWorkersHasMore {
+            Button {
+                Task { await viewModel.loadMoreSalaryAdvanceWorkers() }
+            } label: {
+                HStack {
+                    if viewModel.salaryAdvanceWorkersLoadingMore {
+                        ProgressView().scaleEffect(0.8)
+                    }
+                    Text(trimmedQuery.isEmpty ? "Tải thêm người lao động..." : "Tải thêm kết quả tìm kiếm...")
+                        .font(.caption.weight(.bold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(Color.white)
+                .foregroundColor(theme.primary)
+                .cornerRadius(8)
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.salaryAdvanceWorkersLoadingMore)
         }
     }
 
